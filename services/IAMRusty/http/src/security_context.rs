@@ -15,6 +15,7 @@ use crate::{
 
 /// Validated dependencies shared by every router of one IAM application.
 pub struct IamHttpSecurityContext {
+    pub(crate) verified_address: Option<crate::verified_address::AddressCheck>,
     hive_peer: Option<Arc<crate::handlers::work_administration::HivePeer>>,
     pub(crate) directory_enrollment: Option<crate::directory_enrollment::DirectoryEnrollment>,
     platform_issuer: PlatformIssuer,
@@ -38,6 +39,7 @@ impl IamHttpSecurityContext {
         totp: Arc<dyn LoginUseCase>,
     ) -> Self {
         Self {
+            verified_address: None,
             hive_peer: None,
             directory_enrollment: None,
             platform_issuer,
@@ -86,6 +88,28 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn hive_peer(&self) -> Option<Arc<crate::handlers::work_administration::HivePeer>> {
         self.hive_peer.clone()
+    }
+
+    /// # Errors
+    /// Refuses a standalone peer without a dedicated, authenticated client identity.
+    pub fn with_verified_address(
+        mut self,
+        config: &iam_configuration::AppConfig,
+        authority: Arc<dyn iam_domain::port::verified_address::VerifiedAddressAuthority>,
+    ) -> Result<Self, &'static str> {
+        self.verified_address = Some(crate::verified_address::AddressCheck::new(
+            config, authority,
+        )?);
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn verified_address(
+        &self,
+    ) -> Option<Arc<dyn iam_domain::port::verified_address::VerifiedAddressAuthority>> {
+        self.verified_address
+            .as_ref()
+            .map(|check| check.authority.clone())
     }
 
     /// # Errors

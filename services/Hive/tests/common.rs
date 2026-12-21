@@ -63,6 +63,9 @@ pub use rustycog::permission::{Permission, ResourceRef, Subject};
 #[path = "fixtures/mod.rs"]
 pub mod fixtures;
 
+#[path = "fixtures/invitation.rs"]
+pub mod invitation;
+
 static APP: std::sync::Mutex<Option<hive_setup::app::Application>> = std::sync::Mutex::new(None);
 static BROWSER_SERVER: std::sync::Mutex<Option<(rustycog::http::OwnedHttpServer, String, Client)>> =
     std::sync::Mutex::new(None);
@@ -80,7 +83,15 @@ impl ServiceTestDescriptor<HiveTestFixture> for HiveTestDescriptor {
         _server_config: ServerConfig,
     ) -> anyhow::Result<()> {
         browser_gateway::configure(&mut config.auth)?;
-        let app = AppBuilder::new(config).build().await?;
+        config.delivery_public_key =
+            Some(delivery_envelope::fixture_key().public_key().to_base64());
+        let app = AppBuilder::new(config)
+            .with_outbound(hive_setup::HiveOutboundOverrides {
+                verified_address: Some(Arc::new(invitation::Addresses)),
+                ..Default::default()
+            })
+            .build_recording_only()
+            .await?;
         let browser = browser_gateway::start(
             axum::Router::new().nest(SERVICE_PREFIX, app.router()),
             SERVICE_PREFIX,

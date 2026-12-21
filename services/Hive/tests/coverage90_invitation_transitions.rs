@@ -59,9 +59,8 @@ async fn cancellation_of_an_http_created_invitation_prevents_membership_and_pres
     let owner_token = owner;
     let created = invite(&client, &base, &owner_token, org.id).await;
     let id = invitation_id(&created);
-    let secret = created["token"]
-        .as_str()
-        .expect("create returns invitation secret");
+    let secret = common::invitation::delivered(&fixture, &created).await;
+    common::invitation::grant(invitee, created["email"].as_str().unwrap(), None);
     let cancel_url = format!("{base}/api/organizations/{}/invitations/{id}", org.id);
     let cancelled = client
         .delete(&cancel_url)
@@ -78,15 +77,13 @@ async fn cancellation_of_an_http_created_invitation_prevents_membership_and_pres
     assert_eq!(before.status, "Cancelled");
     assert!(before.accepted_at.is_none());
 
-    let accept = client
-        .post(format!("{base}/api/invitations/{secret}/accept"))
+    let accept = common::invitation::submit(&client, &base, &secret)
         .browser_as(invitee)
         .send()
         .await
         .unwrap();
-    // Current Hive command errors map to HTTP 500. Persistence is the primary
-    // oracle: a cancelled bearer secret cannot consume an invitation or add a user.
-    assert_eq!(accept.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // Cancelled, consumed, expired and absent links share the same response.
+    assert_eq!(accept.status(), StatusCode::NOT_FOUND);
     let after = organization_invitations::Entity::find_by_id(id)
         .one(fixture.db().as_ref())
         .await
@@ -121,9 +118,9 @@ async fn accepted_invitation_cannot_be_cancelled_and_keeps_the_original_membersh
     let token = owner;
     let created = invite(&client, &base, &token, org.id).await;
     let id = invitation_id(&created);
-    let secret = created["token"].as_str().expect("invitation secret");
-    let accepted = client
-        .post(format!("{base}/api/invitations/{secret}/accept"))
+    let secret = common::invitation::delivered(&fixture, &created).await;
+    common::invitation::grant(invitee, created["email"].as_str().unwrap(), None);
+    let accepted = common::invitation::submit(&client, &base, &secret)
         .browser_as(invitee)
         .send()
         .await
@@ -240,7 +237,7 @@ async fn write_on_another_organization_cannot_cancel_a_foreign_invitation() {
     let public_error = mismatch.to_string();
     for secret in [
         before.aggregate_id.as_str(),
-        before.token.as_str(),
+        before.token_digest.as_str(),
         victim_org.name.as_str(),
     ] {
         assert!(

@@ -17,7 +17,7 @@ use crate::Role;
 // =============================================================================
 
 /// Event published when a member is invited to an organization
-/// This triggers an email notification via Telegraph
+/// This informational event carries no capability. Only `invitation_created` delivers a link.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberInvitedEvent {
     #[serde(flatten)]
@@ -28,7 +28,6 @@ pub struct MemberInvitedEvent {
     pub email: String,
     pub roles: Vec<Role>,
     pub invited_by_user_id: Uuid,
-    pub invitation_token: String,
     pub expires_at: DateTime<Utc>,
     pub message: Option<String>,
     /// Trust-domain issuer of the principal when known (ADR-0305).
@@ -89,7 +88,6 @@ pub struct MemberInvitedEventData {
     pub email: String,
     pub roles: Vec<Role>,
     pub invited_by_user_id: Uuid,
-    pub invitation_token: String,
     pub expires_at: DateTime<Utc>,
     pub message: Option<String>,
 }
@@ -102,14 +100,14 @@ impl MemberInvitedEvent {
     #[must_use]
     pub fn new(data: MemberInvitedEventData) -> Self {
         Self {
-            base: BaseEvent::new("member_invited".to_string(), data.organization_id),
+            base: BaseEvent::new("member_invited".to_string(), data.organization_id)
+                .with_version(2),
             organization_id: data.organization_id,
             organization_name: data.organization_name,
             invitation_id: data.invitation_id,
             email: data.email,
             roles: data.roles,
             invited_by_user_id: data.invited_by_user_id,
-            invitation_token: data.invitation_token,
             expires_at: data.expires_at,
             message: data.message,
             issuer: None,

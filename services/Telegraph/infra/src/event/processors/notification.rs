@@ -30,6 +30,9 @@ impl DatabaseNotificationProcessor {
         &self,
         event: &EventContext,
     ) -> Result<(), DomainError> {
+        if telegraph_domain::is_private_delivery(event.event.event_type()) {
+            return Err(DomainError::InvalidMessage("Email-only delivery".into()));
+        }
         let notification_communication = self
             .communication_factory
             .build_notification_communication(event)

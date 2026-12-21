@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+delivery-envelope = { path = "../../../crates/delivery-envelope" }
+zeroize = "=1.8.2"
 # Internal crates
 iam-domain = { path = "../domain" }
 iam-configuration = { path = "../configuration" }

@@ -59,7 +59,10 @@ notification_created = ["sentinel-sync-events"]
 
 # Telegraph-specific queue → event routing
 [queues.telegraph-events]
-events = ["user_signed_up", "password_reset_requested", "user_email_verified", "profile_email_verification_requested", "authenticator_changed"]
+events = ["user_signed_up", "password_reset_requested", "user_email_verified", "profile_email_verification_requested", "authenticator_changed", "invitation_created"]
+
+[queues.telegraph-events.invitation_created]
+modes = ["email"]
 
 [queues.telegraph-events.user_signed_up]
 modes = ["email"]

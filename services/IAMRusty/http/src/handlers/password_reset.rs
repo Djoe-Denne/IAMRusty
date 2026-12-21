@@ -32,13 +32,20 @@ pub struct RequestPasswordResetResponse {
 }
 
 /// Validate reset token request
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
 pub struct ValidateResetTokenRequest {
     #[validate(custom(
         function = "crate::validation::validate_reset_token_format",
         message = "Invalid token format"
     ))]
     pub token: String,
+}
+
+impl std::fmt::Debug for ValidateResetTokenRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidateResetTokenRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Validate reset token response
@@ -50,7 +57,7 @@ pub struct ValidateResetTokenResponse {
 }
 
 /// Reset password unauthenticated request
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
 pub struct ResetPasswordUnauthenticatedRequest {
     #[validate(custom(
         function = "crate::validation::validate_reset_token_format",
@@ -62,6 +69,13 @@ pub struct ResetPasswordUnauthenticatedRequest {
         message = "Password must be at least 8 characters and contain both letters and numbers"
     ))]
     pub new_password: String,
+}
+
+impl std::fmt::Debug for ResetPasswordUnauthenticatedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResetPasswordUnauthenticatedRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reset password authenticated request

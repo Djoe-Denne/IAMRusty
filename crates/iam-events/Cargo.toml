@@ -7,6 +7,7 @@ description = "Shared IAM domain events for microservices communication"
 license.workspace = true
 
 [dependencies]
+delivery-envelope = { path = "../delivery-envelope" }
 # Events abstraction
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
@@ -22,5 +23,6 @@ chrono = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+delivery-envelope = { path = "../delivery-envelope", features = ["test-keys"] }
 tokio = { workspace = true, features = ["test-util"] }
-serde_json = { workspace = true } 
+serde_json = { workspace = true }

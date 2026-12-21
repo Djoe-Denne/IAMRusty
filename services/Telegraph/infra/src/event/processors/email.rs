@@ -40,7 +40,6 @@ impl EmailEventProcessor {
         info!(
             event_id = %event.event_id,
             event_type = event.event_type.clone(),
-            user_id = %event.recipient.user_id.unwrap_or_default(),
             "Processing email event"
         );
 
@@ -51,7 +50,10 @@ impl EmailEventProcessor {
             .await;
 
         if event.event_type == PASSWORD_RESET_REQUESTED {
-            let email_communication = email_communication.map_err(|_| {
+            let email_communication = email_communication.map_err(|error| {
+                if matches!(error, DomainError::InfrastructureError(_)) {
+                    return DomainError::InfrastructureError("Reset delivery unavailable".into());
+                }
                 DomainError::EventProcessingError("Failed to build password reset email".to_owned())
             })?;
             return self
@@ -73,7 +75,16 @@ impl EmailEventProcessor {
             })?;
 
         // Send the email using the communication content
-        self.email_service.send_email(&email_communication).await?;
+        self.email_service
+            .send_email(&email_communication)
+            .await
+            .map_err(|error| {
+                if telegraph_domain::is_private_delivery(&event.event_type) {
+                    DomainError::InfrastructureError("Private email submission failed".into())
+                } else {
+                    error
+                }
+            })?;
 
         info!(
             event_id = %event.event_id,

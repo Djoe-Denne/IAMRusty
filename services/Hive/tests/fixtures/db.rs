@@ -210,6 +210,12 @@ impl OrganizationInvitationFixtureBuilder {
     }
 
     #[must_use]
+    pub fn proof(mut self, proof: &str) -> Self {
+        proof.clone_into(&mut self.token);
+        self
+    }
+
+    #[must_use]
     pub fn expired(mut self) -> Self {
         self.expires_at = Utc::now() - chrono::Duration::seconds(1);
         self
@@ -255,7 +261,7 @@ impl OrganizationInvitationFixtureBuilder {
             aggregate_id: Set(self.aggregate_id),
             invited_by_user_id: Set(invited_by_user_id),
             role_permissions: Set(role_permissions),
-            token: Set(self.token),
+            token_digest: Set(hive_domain::OrganizationInvitation::digest(&self.token)),
             status: Set(self.status),
             expires_at: Set(self.expires_at),
             accepted_at: Set(self.accepted_at),

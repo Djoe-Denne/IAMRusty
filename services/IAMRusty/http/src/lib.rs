@@ -29,6 +29,7 @@ pub mod public_routes;
 pub mod rate_limit;
 pub mod security_context;
 pub mod validation;
+mod verified_address;
 
 #[cfg(test)]
 mod browser_admission_route_tests;
@@ -242,6 +243,11 @@ pub fn create_prefixed_router(
     let router = create_router(state, idp, signer, security);
     let router = if let Some(enrollment) = &security.directory_enrollment {
         router.merge(enrollment.standalone_router())
+    } else {
+        router
+    };
+    let router = if let Some(check) = &security.verified_address {
+        router.merge(check.standalone_router())
     } else {
         router
     };

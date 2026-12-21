@@ -28,6 +28,7 @@ pub mod user_email_read;
 pub mod user_email_write;
 pub mod user_read;
 pub mod user_write;
+pub mod verified_address;
 pub mod work_connection;
 
 pub use authentication_session::SeaOrmAuthenticationSessionWriter;

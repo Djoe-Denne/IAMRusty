@@ -109,12 +109,37 @@ impl DomainEvent for BadEvent {
 
 fn password_reset_requested_event() -> IamDomainEvent {
     let user_id = Uuid::new_v4();
-    IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
-        user_id,
-        format!("outbox-{user_id}@example.com"),
-        "raw-reset-token".to_string(),
-        chrono::Utc::now() + chrono::Duration::hours(1),
-    ))
+    IamDomainEvent::PasswordResetRequested(
+        PasswordResetRequestedEvent::new(
+            user_id,
+            format!("outbox-{user_id}@example.com"),
+            "raw-reset-token",
+            chrono::Utc::now() + chrono::Duration::hours(1),
+            &delivery_envelope::fixture_key().public_key(),
+        )
+        .expect("seal test proof"),
+    )
+}
+
+#[tokio::test]
+async fn disabled_or_legacy_delivery_cannot_be_marked_published() {
+    use iam_infra::event_adapter::IamOutboxPublisher;
+
+    let transport = Arc::new(TestPublisher::success());
+    let disabled = IamOutboxPublisher::new(transport.clone(), false);
+    let mut event = password_reset_requested_event();
+    assert!(disabled.publish(&event).await.is_err());
+    assert!(transport.published_event_ids.lock().unwrap().is_empty());
+    let live = IamOutboxPublisher::new(transport.clone(), true);
+    live.publish(&event).await.unwrap();
+    if let IamDomainEvent::PasswordResetRequested(ref mut reset) = event {
+        reset.base.version = 1;
+    }
+    assert!(live.publish(&event).await.is_err());
+    assert_eq!(
+        *transport.published_event_ids.lock().unwrap(),
+        vec![event.event_id()]
+    );
 }
 
 #[tokio::test]
@@ -144,6 +169,16 @@ async fn iam_outbox_uow_and_dispatcher_regressions() {
     assert_eq!(pending_row.status, STATUS_PENDING);
     assert_eq!(pending_row.aggregate_id, pending_aggregate_id);
     assert_eq!(pending_row.event_type, "password_reset_requested");
+    assert!(!pending_row
+        .payload_json
+        .to_string()
+        .contains("raw-reset-token"));
+    let proof = delivery_envelope::open_fixture(
+        &pending_row.payload_json,
+        delivery_envelope::Purpose::PasswordReset,
+    )
+    .expect("sealed reset delivery");
+    assert_eq!(proof.as_str(), "raw-reset-token");
 
     let bad_event_id = Uuid::new_v4();
     let error = uow

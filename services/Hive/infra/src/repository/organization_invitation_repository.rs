@@ -21,6 +21,16 @@ use super::entity::{organization_invitations, prelude::OrganizationInvitations};
 pub struct OrganizationInvitationMapper;
 
 impl OrganizationInvitationMapper {
+    // The existing SQL state machine uses title case; API status labels are lowercase.
+    const fn stored_status(status: &InvitationStatus) -> &'static str {
+        match status {
+            InvitationStatus::Pending => "Pending",
+            InvitationStatus::Accepted => "Accepted",
+            InvitationStatus::Expired => "Expired",
+            InvitationStatus::Cancelled => "Cancelled",
+        }
+    }
+
     /// Maps a persisted invitation row to the domain entity.
     ///
     /// # Errors
@@ -52,7 +62,7 @@ impl OrganizationInvitationMapper {
                 DomainError::invalid_input(&format!("Invalid role permissions: {e}"))
             })?,
             invited_by_user_id: model.invited_by_user_id,
-            token: model.token,
+            token_digest: model.token_digest,
             status,
             expires_at: model.expires_at,
             accepted_at: model.accepted_at,
@@ -69,12 +79,7 @@ impl OrganizationInvitationMapper {
     pub fn to_active_model(
         invitation: &OrganizationInvitation,
     ) -> Result<organization_invitations::ActiveModel, DomainError> {
-        let status_str = match invitation.status {
-            InvitationStatus::Pending => "Pending",
-            InvitationStatus::Accepted => "Accepted",
-            InvitationStatus::Expired => "Expired",
-            InvitationStatus::Cancelled => "Cancelled",
-        };
+        let status_str = Self::stored_status(&invitation.status);
         let role_permissions = serde_json::to_value(&invitation.role_permissions)
             .map_err(|error| DomainError::internal_error(&error.to_string()))?;
 
@@ -84,7 +89,7 @@ impl OrganizationInvitationMapper {
             aggregate_id: ActiveValue::Set(invitation.aggregate_id.clone()),
             role_permissions: ActiveValue::Set(role_permissions),
             invited_by_user_id: ActiveValue::Set(invitation.invited_by_user_id),
-            token: ActiveValue::Set(invitation.token.clone()),
+            token_digest: ActiveValue::Set(invitation.token_digest.clone()),
             status: ActiveValue::Set(status_str.to_string()),
             expires_at: ActiveValue::Set(invitation.expires_at),
             accepted_at: ActiveValue::Set(invitation.accepted_at),
@@ -130,7 +135,10 @@ impl OrganizationInvitationReadRepository for OrganizationInvitationReadReposito
         debug!("Finding organization invitation by token");
 
         let invitation = OrganizationInvitations::find()
-            .filter(organization_invitations::Column::Token.eq(token))
+            .filter(
+                organization_invitations::Column::TokenDigest
+                    .eq(OrganizationInvitation::digest(token)),
+            )
             .one(self.db.as_ref())
             .await
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
@@ -168,10 +176,7 @@ impl OrganizationInvitationReadRepository for OrganizationInvitationReadReposito
         &self,
         aggregate_id: &str,
     ) -> Result<Vec<OrganizationInvitation>, DomainError> {
-        debug!(
-            "Finding organization invitations by aggregate id: {}",
-            aggregate_id
-        );
+        debug!("Finding organization invitations by target");
 
         let invitations = OrganizationInvitations::find()
             .filter(organization_invitations::Column::AggregateId.eq(aggregate_id))
@@ -193,15 +198,21 @@ impl OrganizationInvitationReadRepository for OrganizationInvitationReadReposito
         aggregate_id: &str,
         status: &InvitationStatus,
     ) -> Result<Option<OrganizationInvitation>, DomainError> {
-        debug!(
-            "Finding invitation by org {} and aggregate id {} and status {:?}",
-            organization_id, aggregate_id, status
-        );
+        debug!(%organization_id, ?status, "Finding invitation by organization and target");
 
-        let invitation = OrganizationInvitations::find()
+        let mut query = OrganizationInvitations::find()
             .filter(organization_invitations::Column::OrganizationId.eq(*organization_id))
             .filter(organization_invitations::Column::AggregateId.eq(aggregate_id))
-            .filter(organization_invitations::Column::Status.eq(status.as_str()))
+            .filter(
+                organization_invitations::Column::Status
+                    .eq(OrganizationInvitationMapper::stored_status(status)),
+            );
+        if matches!(status, InvitationStatus::Pending) {
+            query = query
+                .filter(organization_invitations::Column::ExpiresAt.gt(Utc::now()))
+                .order_by(organization_invitations::Column::CreatedAt, Order::Desc);
+        }
+        let invitation = query
             .one(self.db.as_ref())
             .await
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
@@ -218,12 +229,7 @@ impl OrganizationInvitationReadRepository for OrganizationInvitationReadReposito
     ) -> Result<Vec<OrganizationInvitation>, DomainError> {
         debug!("Finding organization invitations by status: {:?}", status);
 
-        let status_str = match status {
-            InvitationStatus::Pending => "Pending",
-            InvitationStatus::Accepted => "Accepted",
-            InvitationStatus::Expired => "Expired",
-            InvitationStatus::Cancelled => "Cancelled",
-        };
+        let status_str = OrganizationInvitationMapper::stored_status(status);
 
         let invitations = OrganizationInvitations::find()
             .filter(organization_invitations::Column::Status.eq(status_str))

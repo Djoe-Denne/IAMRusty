@@ -1,6 +1,9 @@
 use chrono::{DateTime, Duration, Utc};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::entity::role_permission::RolePermission;
 use rustycog::core::error::DomainError;
@@ -14,7 +17,7 @@ pub struct OrganizationInvitation {
     pub aggregate_id: String,
     pub role_permissions: Vec<RolePermission>,
     pub invited_by_user_id: Uuid,
-    pub token: String,
+    pub token_digest: String,
     pub status: InvitationStatus,
     pub expires_at: DateTime<Utc>,
     pub accepted_at: Option<DateTime<Utc>>,
@@ -39,7 +42,7 @@ impl OrganizationInvitation {
     ///
     /// # Errors
     ///
-    /// Reserved for future validation; currently always returns `Ok`.
+    /// Returns an error when the OS random source is unavailable.
     pub fn new(
         organization_id: Uuid,
         aggregate_id: String,
@@ -47,24 +50,50 @@ impl OrganizationInvitation {
         invited_by_user_id: Uuid,
         message: Option<String>,
     ) -> Result<Self, DomainError> {
+        Self::issue(
+            organization_id,
+            aggregate_id,
+            role_permissions,
+            invited_by_user_id,
+            message,
+        )
+        .map(|(invitation, _)| invitation)
+    }
+
+    /// Return the proof separately so the persistable entity never contains it.
+    ///
+    /// # Errors
+    /// Returns an error when the OS random source is unavailable.
+    pub fn issue(
+        organization_id: Uuid,
+        aggregate_id: String,
+        role_permissions: Vec<RolePermission>,
+        invited_by_user_id: Uuid,
+        message: Option<String>,
+    ) -> Result<(Self, Zeroizing<String>), DomainError> {
         let now = Utc::now();
         let expires_at = now + Duration::days(Self::DEFAULT_EXPIRY_DAYS);
-        let token = Self::generate_token();
+        let mut bytes = Zeroizing::new([0_u8; 32]);
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut *bytes)
+            .map_err(|_| DomainError::internal_error("Invitation randomness unavailable"))?;
+        let token = Zeroizing::new(hex::encode(*bytes));
 
-        Ok(Self {
+        let invitation = Self {
             id: Uuid::new_v4(),
             organization_id,
             organization_name: None,
             aggregate_id,
             role_permissions,
             invited_by_user_id,
-            token,
+            token_digest: Self::digest(&token),
             status: InvitationStatus::Pending,
             expires_at,
             accepted_at: None,
             message,
             created_at: now,
-        })
+        };
+        Ok((invitation, token))
     }
 
     /// Accept the invitation
@@ -124,7 +153,7 @@ impl OrganizationInvitation {
     /// Check if invitation is expired
     #[must_use]
     pub fn is_expired(&self) -> bool {
-        Utc::now() > self.expires_at
+        Utc::now() >= self.expires_at
     }
 
     /// Check if invitation is pending and not expired
@@ -146,13 +175,9 @@ impl OrganizationInvitation {
         }
     }
 
-    /// Generate a secure random token for the invitation
-    fn generate_token() -> String {
-        // TODO: In a real implementation, this would use a cryptographically secure random generator
-        // For now, we'll use a UUID-based approach
-        let uuid1 = Uuid::new_v4();
-        let uuid2 = Uuid::new_v4();
-        format!("{}{}", uuid1.simple(), uuid2.simple())[..64].to_string()
+    #[must_use]
+    pub fn digest(proof: &str) -> String {
+        hex::encode(Sha256::digest(proof.as_bytes()))
     }
 
     pub fn update_organization_name(&mut self, organization_name: &str) {
@@ -169,5 +194,36 @@ impl InvitationStatus {
             Self::Expired => "expired",
             Self::Cancelled => "cancelled",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issuing_separates_the_deliverable_proof_from_durable_state() {
+        let (invitation, raw) = OrganizationInvitation::issue(
+            Uuid::new_v4(),
+            "invitee@example.test".into(),
+            vec![],
+            Uuid::new_v4(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(raw.len(), 64);
+        assert_eq!(
+            invitation.token_digest,
+            OrganizationInvitation::digest(&raw)
+        );
+        assert_ne!(invitation.token_digest, *raw);
+        assert!(!serde_json::to_string(&invitation)
+            .unwrap()
+            .contains(raw.as_str()));
+        assert!(!format!("{invitation:?}").contains(raw.as_str()));
+        assert_ne!(
+            OrganizationInvitation::digest(&invitation.token_digest),
+            invitation.token_digest
+        );
     }
 }

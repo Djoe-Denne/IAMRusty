@@ -20,6 +20,7 @@ rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["ful
 sea-orm = { workspace = true }
 
 # Events
+delivery-envelope = { path = "../../../crates/delivery-envelope", features = ["telegraph"] }
 iam-events = { path = "../../../crates/iam-events" }
 telegraph-events = { path = "../../../crates/telegraph-events" }
 

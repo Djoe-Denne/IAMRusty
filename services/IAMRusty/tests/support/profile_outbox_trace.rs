@@ -66,6 +66,62 @@ async fn wait_until_published(
     }
 }
 
+async fn record_private_intent(
+    fixture: &TestFixture,
+    user: Uuid,
+    link: &str,
+    metadata_marker: &str,
+) -> (Uuid, serde_json::Value) {
+    let metadata = json!({"private_trace_fixture": metadata_marker});
+    let event = ProfileEmailVerificationRequested::new(
+        user,
+        "profile-trace@example.invalid".to_owned(),
+        link,
+        chrono::Utc::now() + chrono::Duration::hours(24),
+        &delivery_envelope::fixture_key().public_key(),
+    )
+    .expect("seal test proof");
+    let event_id = event.event_id();
+    let db = fixture.db();
+    let pool = fixture
+        .database
+        .as_ref()
+        .expect("fixture database")
+        .pool
+        .clone();
+    IamOutboxUnitOfWorkImpl::new(pool, OutboxRecorder)
+        .record_event(Box::new(event))
+        .await
+        .unwrap_or_else(|_| panic!("record dedicated event through the real outbox recorder"));
+    let row = OutboxEvents::find()
+        .filter(Column::EventId.eq(event_id))
+        .one(db.as_ref())
+        .await
+        .unwrap_or_else(|_| panic!("read recorded event"))
+        .expect("recorded event exists before the dispatcher starts");
+    assert_eq!(row.status, STATUS_PENDING);
+    assert!(!row
+        .payload_json
+        .to_string()
+        .contains(link.split_once('#').unwrap().1));
+    let opened = delivery_envelope::open_fixture(
+        &row.payload_json,
+        delivery_envelope::Purpose::ProfileVerification,
+    )
+    .expect("open persisted test delivery");
+    assert_eq!(opened.as_str(), link);
+    let changed = db
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE rustycog_outbox_events SET metadata_json = $1 WHERE event_id = $2",
+            [metadata.into(), event_id.into()],
+        ))
+        .await
+        .unwrap_or_else(|_| panic!("seed private metadata on the recorded fixture row"));
+    assert_eq!(changed.rows_affected(), 1);
+    (event_id, row.payload_json)
+}
+
 #[test]
 #[serial]
 fn persisted_profile_link_is_private_at_the_normal_publisher() {
@@ -97,51 +153,13 @@ fn persisted_profile_link_is_private_at_the_normal_publisher() {
     let fragment = format!("inert-profile-trace-{}", Uuid::new_v4().simple());
     let link = format!("https://profile-trace.example.invalid/confirm#{fragment}");
     let metadata_marker = format!("inert-metadata-{}", Uuid::new_v4().simple());
-    let metadata = json!({"private_trace_fixture": metadata_marker});
-    let event = ProfileEmailVerificationRequested::new(
-        user,
-        "profile-trace@example.invalid".to_owned(),
-        link.clone(),
-    );
-    let event_id = event.event_id();
     let db = fixture.db();
-    let expected_payload = runtime.block_on(async {
-        let pool = fixture
-            .database
-            .as_ref()
-            .expect("fixture database")
-            .pool
-            .clone();
-        IamOutboxUnitOfWorkImpl::new(pool, OutboxRecorder)
-            .record_event(Box::new(event))
-            .await
-            .unwrap_or_else(|_| panic!("record dedicated event through the real outbox recorder"));
-        let row = OutboxEvents::find()
-            .filter(Column::EventId.eq(event_id))
-            .one(db.as_ref())
-            .await
-            .unwrap_or_else(|_| panic!("read recorded event"))
-            .expect("recorded event exists before the dispatcher starts");
-        assert_eq!(row.status, STATUS_PENDING);
-        let persisted_link_matches =
-            row.payload_json["verification_url"].as_str() == Some(link.as_str());
-        assert!(
-            persisted_link_matches,
-            "the persisted capability link must match"
-        );
-        // The current event supplies empty metadata. Seed a private marker in
-        // the persisted row to exercise forwarding and logging of nonempty metadata.
-        let changed = db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "UPDATE rustycog_outbox_events SET metadata_json = $1 WHERE event_id = $2",
-                [metadata.clone().into(), event_id.into()],
-            ))
-            .await
-            .unwrap_or_else(|_| panic!("seed private metadata on the recorded fixture row"));
-        assert_eq!(changed.rows_affected(), 1);
-        row.payload_json
-    });
+    let (event_id, expected_payload) = runtime.block_on(record_private_intent(
+        &fixture,
+        user,
+        &link,
+        &metadata_marker,
+    ));
 
     let capture = PrivateCapture::default();
     let writer = capture.clone();
@@ -181,10 +199,10 @@ fn persisted_profile_link_is_private_at_the_normal_publisher() {
     assert_eq!(delivered.event_id, event_id);
     assert_eq!(delivered.aggregate_id, user);
     assert_eq!(delivered.event_type, PROFILE_EMAIL_VERIFICATION_REQUESTED);
-    assert_eq!(delivered.version, 1);
+    assert_eq!(delivered.version, 2);
     assert!(
         delivered.parse_json().ok().as_ref() == Some(&expected_payload),
-        "transport must receive the original payload, including the private URL"
+        "transport must receive the same sealed payload"
     );
     assert!(
         delivered.metadata.len() == 1
@@ -192,6 +210,16 @@ fn persisted_profile_link_is_private_at_the_normal_publisher() {
         "transport must receive the original private metadata"
     );
 
+    assert_private_capture(&capture, event_id, &link, &fragment, &metadata_marker);
+}
+
+fn assert_private_capture(
+    capture: &PrivateCapture,
+    event_id: Uuid,
+    link: &str,
+    fragment: &str,
+    metadata_marker: &str,
+) {
     let event_id = event_id.to_string();
     let bytes = capture.0.lock().expect("capture lock");
     let complete = bytes.len() < CAPTURE_LIMIT;
@@ -205,7 +233,7 @@ fn persisted_profile_link_is_private_at_the_normal_publisher() {
             && line.contains(&event_id)
     });
     let private_data_absent =
-        !logs.contains(&link) && !logs.contains(&fragment) && !logs.contains(&metadata_marker);
+        !logs.contains(link) && !logs.contains(fragment) && !logs.contains(metadata_marker);
     drop(bytes);
     assert!(complete, "trace capture must not truncate");
     assert!(adapter_reached, "normal publisher INFO witness missing");

@@ -1,7 +1,9 @@
 mod creation;
+mod invitation;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use delivery_envelope::SealingKey;
 use hive_application::{ApplicationError, HiveOutboxUnitOfWork};
 use hive_domain::{
     port::repository::directory_enrollment::PENDING_DELETION_RULE, Organization,
@@ -16,73 +18,43 @@ use sea_orm::{
     QuerySelect, Statement,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 use uuid::Uuid;
 
 use crate::repository::{
-    entity::organization_invitations, ExternalLinkWriteRepositoryImpl,
-    MemberRoleWriteRepositoryImpl, OrganizationInvitationMapper,
-    OrganizationInvitationWriteRepositoryImpl, OrganizationMemberReadRepositoryImpl,
-    OrganizationMemberWriteRepositoryImpl, OrganizationReadRepositoryImpl,
-    OrganizationWriteRepositoryImpl, PermissionReadRepositoryImpl, ResourceReadRepositoryImpl,
-    RolePermissionReadRepositoryImpl, RolePermissionWriteRepositoryImpl,
-    SyncJobWriteRepositoryImpl,
+    ExternalLinkWriteRepositoryImpl, MemberRoleWriteRepositoryImpl,
+    OrganizationMemberReadRepositoryImpl, OrganizationMemberWriteRepositoryImpl,
+    OrganizationReadRepositoryImpl, OrganizationWriteRepositoryImpl, PermissionReadRepositoryImpl,
+    ResourceReadRepositoryImpl, RolePermissionReadRepositoryImpl,
+    RolePermissionWriteRepositoryImpl, SyncJobWriteRepositoryImpl,
 };
 
 #[derive(Clone)]
 pub struct HiveOutboxUnitOfWorkImpl {
     db: DbConnectionPool,
     outbox: OutboxRecorder,
+    delivery: Option<SealingKey>,
 }
 
 impl HiveOutboxUnitOfWorkImpl {
     pub const fn new(db: DbConnectionPool, outbox: OutboxRecorder) -> Self {
-        Self { db, outbox }
+        Self {
+            db,
+            outbox,
+            delivery: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_delivery(mut self, key: Option<SealingKey>) -> Self {
+        self.delivery = key;
+        self
     }
 
     async fn begin(&self) -> Result<DatabaseTransaction, ApplicationError> {
         self.db.begin_write_transaction().await.map_err(|e| {
             ApplicationError::internal_error(&format!("failed to begin write transaction: {e}"))
         })
-    }
-
-    async fn read_invitation_by_token<C>(
-        db: &C,
-        token: &str,
-    ) -> Result<OrganizationInvitation, ApplicationError>
-    where
-        C: ConnectionTrait,
-    {
-        let row = organization_invitations::Entity::find()
-            .filter(organization_invitations::Column::Token.eq(token))
-            .one(db)
-            .await
-            .map_err(|e| ApplicationError::Domain(DomainError::internal_error(&e.to_string())))?
-            .ok_or_else(|| {
-                ApplicationError::Domain(DomainError::entity_not_found(
-                    "organization_invitation",
-                    "[redacted]",
-                ))
-            })?;
-        OrganizationInvitationMapper::to_domain(row).map_err(ApplicationError::Domain)
-    }
-
-    async fn lock_invitation_by_token(
-        txn: &DatabaseTransaction,
-        token: &str,
-    ) -> Result<OrganizationInvitation, ApplicationError> {
-        let row = organization_invitations::Entity::find()
-            .filter(organization_invitations::Column::Token.eq(token))
-            .lock_exclusive()
-            .one(txn)
-            .await
-            .map_err(|e| ApplicationError::Domain(DomainError::internal_error(&e.to_string())))?
-            .ok_or_else(|| {
-                ApplicationError::Domain(DomainError::entity_not_found(
-                    "organization_invitation",
-                    "[redacted]",
-                ))
-            })?;
-        OrganizationInvitationMapper::to_domain(row).map_err(ApplicationError::Domain)
     }
 
     async fn lock_organization_shared(
@@ -129,62 +101,19 @@ impl HiveOutboxUnitOfWorkImpl {
         Ok(OrganizationMapper::to_domain(row))
     }
 
-    fn validate_locked_invitation(
-        invitation: &OrganizationInvitation,
-        user_id: Uuid,
-    ) -> Result<(), ApplicationError> {
-        if Uuid::parse_str(&invitation.aggregate_id)
-            .is_ok_and(|expected_user| expected_user != user_id)
-        {
-            return Err(ApplicationError::Domain(
-                DomainError::business_rule_violation("Invitation is bound to a different user"),
-            ));
-        }
-        if invitation.status != hive_domain::InvitationStatus::Pending {
-            return Err(ApplicationError::Domain(
-                DomainError::business_rule_violation(&format!(
-                    "Invitation is not pending, but {:?}",
-                    invitation.status
-                )),
-            ));
-        }
-        if invitation.expires_at < Utc::now() {
-            return Err(ApplicationError::Domain(
-                DomainError::business_rule_violation(&format!(
-                    "Invitation has expired at {}",
-                    invitation.expires_at
-                )),
-            ));
-        }
-        if let Some(accepted_at) = invitation.accepted_at {
-            return Err(ApplicationError::Domain(
-                DomainError::business_rule_violation(&format!(
-                    "Invitation has already been accepted at {accepted_at}"
-                )),
-            ));
-        }
-        Ok(())
-    }
-
     async fn accept_invitation_in_txn(
         &self,
         txn: &DatabaseTransaction,
-        expected_organization_id: Uuid,
-        token: &str,
-        user_id: Uuid,
-        issuer: &str,
+        preflight: &invitation::Snapshot,
+        actor: &rustycog::permission::PrincipalRef,
+        deadline: Instant,
     ) -> Result<OrganizationMember, ApplicationError> {
-        let organization = Self::lock_organization_shared(txn, expected_organization_id).await?;
-        let mut invitation = Self::lock_invitation_by_token(txn, token).await?;
-        if invitation.organization_id != expected_organization_id {
-            return Err(ApplicationError::Domain(DomainError::entity_not_found(
-                "organization_invitation",
-                "[redacted]",
-            )));
-        }
-        Self::validate_locked_invitation(&invitation, user_id)?;
-        invitation.accept().map_err(ApplicationError::Domain)?;
-        OrganizationInvitationWriteRepositoryImpl::save_with_connection(txn, &invitation).await?;
+        let expected = &preflight.invitation;
+        let organization = Self::lock_organization_shared(txn, expected.organization_id).await?;
+        let mut invitation = preflight.recheck_locked(txn, deadline).await?;
+        let user_id = actor.subject;
+        let issuer = actor.issuer.as_str();
+        let accepted_at = invitation::consume(txn, &mut invitation).await?;
         let member = Self::persist_new_member_for_verified_org(
             txn,
             invitation.organization_id,
@@ -204,7 +133,6 @@ impl HiveOutboxUnitOfWorkImpl {
                 )
             })
             .collect();
-        let accepted_at = invitation.accepted_at.unwrap_or_else(Utc::now);
         let mut joined = hive_domain::MemberJoinedEvent::new(
             invitation.organization_id,
             organization.name.clone(),
@@ -215,18 +143,21 @@ impl HiveOutboxUnitOfWorkImpl {
         joined.issuer = Some(issuer.to_string());
         self.record(txn, &hive_domain::HiveDomainEvent::MemberJoined(joined))
             .await?;
-        let accepted = hive_domain::InvitationAcceptedEvent::new(
+        let mut accepted = hive_domain::InvitationAcceptedEvent::new(
             invitation.organization_id,
             organization.name,
             invitation.id,
             user_id,
             accepted_at,
         );
+        accepted.issuer = Some(actor.issuer.clone());
         self.record(
             txn,
             &hive_domain::HiveDomainEvent::InvitationAccepted(accepted),
         )
         .await?;
+        // Waiting for membership, role or outbox locks must not extend preflight.
+        invitation::validate_freshness(expected, deadline)?;
         Ok(member)
     }
 
@@ -1010,55 +941,29 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         .await
     }
 
-    async fn save_invitation(
-        &self,
-        mut invitation: OrganizationInvitation,
-        event: Box<dyn DomainEvent + 'static>,
-    ) -> Result<OrganizationInvitation, ApplicationError> {
-        let txn = self.begin().await?;
-        let result = async {
-            let resolved = Self::resolve_replacement_roles(
-                &txn,
-                invitation.organization_id,
-                &invitation.role_permissions,
-            )
-            .await?;
-            invitation.role_permissions = resolved;
-            let saved =
-                OrganizationInvitationWriteRepositoryImpl::save_with_connection(&txn, &invitation)
-                    .await?;
-            self.record(&txn, event.as_ref()).await?;
-            Ok(saved)
-        }
-        .await;
-        Self::finish(txn, result).await
-    }
-
     async fn accept_invitation(
         &self,
         token: &str,
         user_id: Uuid,
         issuer: &str,
-        directory: Option<&dyn hive_domain::port::directory::DirectoryAdmission>,
+        directory: &dyn hive_domain::port::directory::DirectoryAdmission,
+        addresses: &dyn hive_domain::port::invitation::VerifiedAddress,
     ) -> Result<OrganizationMember, ApplicationError> {
         let actor = rustycog::permission::PrincipalRef::new(issuer, user_id).map_err(|_| {
             ApplicationError::Domain(DomainError::permission_denied(
                 "Organization access unavailable",
             ))
         })?;
+        let digest = OrganizationInvitation::digest(token);
         let preflight =
-            Self::read_invitation_by_token(self.db.get_read_connection().as_ref(), token).await?;
-        Self::validate_locked_invitation(&preflight, user_id)?;
-        if let Some(directory) = directory {
-            if !directory.admitted(preflight.organization_id, &actor).await {
-                return Err(ApplicationError::Domain(DomainError::permission_denied(
-                    "Organization access unavailable",
-                )));
-            }
-        }
+            invitation::Snapshot::read(self.db.get_write_connection().as_ref(), &digest, false)
+                .await?;
+        // Both external checks finish before beginning the write transaction.
+        let deadline =
+            invitation::admit(&preflight.invitation, &actor, directory, addresses).await?;
         let txn = self.begin().await?;
         let result = self
-            .accept_invitation_in_txn(&txn, preflight.organization_id, token, user_id, issuer)
+            .accept_invitation_in_txn(&txn, &preflight, &actor, deadline)
             .await;
         Self::finish(txn, result).await
     }

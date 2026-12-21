@@ -2,7 +2,7 @@
 
 use crate::entity::{
     email_verification::EmailVerification,
-    events::{DomainEvent, UserEmailVerifiedEvent, UserLoggedInEvent, UserSignedUpEvent},
+    events::{DomainEvent, UserLoggedInEvent},
     user::User,
     user_email::UserEmail,
 };
@@ -20,11 +20,9 @@ use rustycog::events::event::EventPublisher;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use thiserror::Error;
-use tracing::debug;
 use uuid::Uuid;
 
-use super::IamOutboxUnitOfWork;
-use crate::utils;
+use super::{EmailConfirmation, IamOutboxUnitOfWork};
 
 /// Authentication service errors
 #[derive(Debug, Error)]
@@ -83,10 +81,16 @@ pub struct SignupRequest {
 }
 
 /// Verify email request
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct VerifyEmailRequest {
     pub email: String,
     pub verification_token: String,
+}
+
+impl std::fmt::Debug for VerifyEmailRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyEmailRequest").finish_non_exhaustive()
+    }
 }
 
 /// Verify email response
@@ -277,19 +281,6 @@ where
         }
         Ok(true)
     }
-
-    /// Generate a verification token using UUID v4
-    /// Simple, secure, and doesn't require crypto dependencies
-    /// In test/QA mode, returns a static token for predictable testing
-    fn generate_verification_token() -> String {
-        #[cfg(any(test, feature = "test-mode"))]
-        {
-            debug!("Generating test/QA verification token");
-            "VALIDATION_TOKEN".to_string()
-        }
-        #[cfg(not(any(test, feature = "test-mode")))]
-        Uuid::new_v4().to_string()
-    }
 }
 
 impl<UR, UER, EVR, PS, RTS, EP> AuthService<UR, UER, EVR, PS, RTS, EP>
@@ -301,23 +292,6 @@ where
     RTS: RegistrationTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
 {
-    async fn record_or_publish_event(
-        &self,
-        event: Box<dyn rustycog::events::event::DomainEvent + 'static>,
-    ) -> Result<(), String> {
-        if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
-            outbox_unit_of_work
-                .record_event(event)
-                .await
-                .map_err(|e| e.to_string())
-        } else {
-            self.event_publisher
-                .publish(event.as_ref())
-                .await
-                .map_err(|e| e.to_string())
-        }
-    }
-
     /// Start or resume an incomplete email/password registration.
     /// The returned credential is confined to the browser draft store.
     ///
@@ -386,11 +360,9 @@ where
             .await?;
         user.update_password(password_hash);
         let user_email = UserEmail::new(user.id, request.email.clone(), true, false);
-        let email_verification = EmailVerification::new(
-            request.email.clone(),
-            Self::generate_verification_token(),
-            24,
-        );
+        // The incomplete draft has a verifier but no deliverable link. Completion
+        // rotates it under the account lock and records the corresponding intent.
+        let (email_verification, _) = EmailVerification::issue(request.email.clone())?;
 
         let created_user = if let Some(signup_transaction) = &self.signup_transaction {
             signup_transaction
@@ -621,93 +593,18 @@ where
         &self,
         request: VerifyEmailRequest,
     ) -> Result<VerifyEmailResponse, AuthError> {
-        debug!("Verifying email: {}", request.email);
-        // Find verification token
-        let verification = self
-            .email_verification_repository
-            .find_by_email_and_token(&request.email, &request.verification_token)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?;
-
-        let Some(verification) = verification else {
-            return Err(self.verification_lookup_error(&request.email).await?);
-        };
-
-        // Check if token is expired
-        if verification.is_expired() {
-            return Err(AuthError::VerificationTokenExpired);
-        }
-
-        // Find user email
-        let mut user_email = self
-            .user_email_repository
-            .email_by_address(&request.email)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
-            .ok_or(AuthError::EmailNotFound)?;
-
-        // Check if already verified
-        if user_email.is_verified {
-            return Err(AuthError::EmailAlreadyVerified);
-        }
-
-        // Mark email as verified
-        user_email.verify();
-        let updated_email = self
-            .user_email_repository
-            .update(user_email)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?;
-
-        self.cleanup_used_verification_token(verification.id, &request.email)
-            .await;
-
-        // Publish UserEmailVerified event
-        let event = DomainEvent::UserEmailVerified(UserEmailVerifiedEvent::new(
-            updated_email.user_id,
-            request.email,
-        ));
-
-        if let Err(e) = self.record_or_publish_event(event.into()).await {
-            tracing::warn!("Failed to record/publish UserEmailVerified event: {}", e);
-            // Don't fail the verification for event publishing errors
-        }
-
-        Ok(VerifyEmailResponse {
-            message: "Email verified successfully".to_string(),
-        })
-    }
-
-    async fn verification_lookup_error(&self, email: &str) -> Result<AuthError, AuthError> {
-        let user_email_exists = self
-            .user_email_repository
-            .email_by_address(email)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
-            .is_some();
-        if user_email_exists {
-            Ok(AuthError::InvalidVerificationToken)
-        } else {
-            Ok(AuthError::EmailNotFound)
-        }
-    }
-
-    async fn cleanup_used_verification_token(&self, verification_id: Uuid, email: &str) {
-        if let Err(e) = self
-            .email_verification_repository
-            .delete_by_id(verification_id)
-            .await
-        {
-            tracing::warn!(
-                "Failed to delete verification token after successful verification: {e}"
-            );
-            if let Err(e2) = self
-                .email_verification_repository
-                .delete_by_email(email)
-                .await
-            {
-                tracing::error!("Failed to delete verification token by email as fallback: {e2}");
-            }
+        let writer = self.outbox_unit_of_work.as_ref().ok_or_else(|| {
+            DomainError::RepositoryError("Verification writer unavailable".into())
+        })?;
+        let digest = EmailVerification::digest(&request.verification_token);
+        match writer.confirm_email(&request.email, &digest).await? {
+            EmailConfirmation::Confirmed => Ok(VerifyEmailResponse {
+                message: "Email verified successfully".into(),
+            }),
+            EmailConfirmation::EmailNotFound => Err(AuthError::EmailNotFound),
+            EmailConfirmation::AlreadyVerified => Err(AuthError::EmailAlreadyVerified),
+            EmailConfirmation::Expired => Err(AuthError::VerificationTokenExpired),
+            EmailConfirmation::Invalid => Err(AuthError::InvalidVerificationToken),
         }
     }
 
@@ -715,38 +612,14 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`AuthError`] if the email lookup fails at the repository.
+    /// This operation always acknowledges the request without revealing eligibility.
     pub async fn resend_verification_email(
         &self,
         request: ResendVerificationEmailRequest,
     ) -> Result<ResendVerificationEmailResponse, AuthError> {
-        // Find user by email
-        let user_email_result = self
-            .user_email_repository
-            .email_by_address(&request.email)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?;
-
-        // For security reasons (prevent user enumeration), always return success response
-        // but only perform actions if the email exists and is unverified
-        match user_email_result {
-            Some(user_email) if !user_email.is_verified => {
-                self.resend_unverified_email(&request.email, user_email.user_id)
-                    .await;
-            }
-            Some(_) => {
-                // Email is already verified - log but don't reveal this information
-                tracing::debug!(
-                    "Resend verification requested for already verified email: {}",
-                    request.email
-                );
-            }
-            None => {
-                // Email not found - log but don't reveal this information
-                tracing::debug!(
-                    "Resend verification requested for non-existent email: {}",
-                    request.email
-                );
+        if let Some(writer) = &self.outbox_unit_of_work {
+            if writer.resend_verification(&request.email).await.is_err() {
+                tracing::warn!("Verification issuance unavailable");
             }
         }
 
@@ -756,64 +629,5 @@ where
                 "If your email is registered and unverified, a verification email has been sent."
                     .to_string(),
         })
-    }
-
-    async fn resend_unverified_email(&self, email: &str, user_id: Uuid) {
-        if let Err(e) = self
-            .email_verification_repository
-            .delete_by_email(email)
-            .await
-        {
-            tracing::warn!(
-                "Failed to delete existing verification tokens for {}: {}",
-                email,
-                e
-            );
-        }
-
-        let email_verification =
-            EmailVerification::new(email.to_string(), Self::generate_verification_token(), 24);
-
-        if let Err(e) = self
-            .email_verification_repository
-            .create(&email_verification)
-            .await
-        {
-            tracing::error!("Failed to create verification token: {}", e);
-            return;
-        }
-
-        self.publish_resend_verification_event(email, user_id, &email_verification)
-            .await;
-    }
-
-    async fn publish_resend_verification_event(
-        &self,
-        email: &str,
-        user_id: Uuid,
-        email_verification: &EmailVerification,
-    ) {
-        let Ok(Some(user)) = self.user_repository.find_by_id(user_id).await else {
-            return;
-        };
-
-        let Some(username) = user.username else {
-            return;
-        };
-
-        let event: Box<dyn rustycog::events::event::DomainEvent + 'static> =
-            DomainEvent::UserSignedUp(UserSignedUpEvent::new(
-                user_id,
-                email.to_string(),
-                username,
-                false,
-                Some(email_verification.verification_token.clone()),
-                Some(utils::UrlUtils::build_verification_url()),
-            ))
-            .into();
-
-        if let Err(e) = self.record_or_publish_event(event).await {
-            tracing::warn!("Failed to record/publish UserSignedUp event: {}", e);
-        }
     }
 }

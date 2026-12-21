@@ -33,7 +33,7 @@ impl SeaOrmEmailVerificationReadRepository {
         EmailVerification {
             id: model.id,
             email: model.email,
-            verification_token: model.verification_token,
+            token_digest: model.token_digest,
             expires_at: model.expires_at.into(),
             created_at: model.created_at.into(),
         }
@@ -51,7 +51,10 @@ impl EmailVerificationReadRepository for SeaOrmEmailVerificationReadRepository {
         // This ensures we get the latest token if somehow multiple exist
         let model = user_email_verification::Entity::find()
             .filter(user_email_verification::Column::Email.eq(email))
-            .filter(user_email_verification::Column::VerificationToken.eq(token))
+            .filter(
+                user_email_verification::Column::TokenDigest.eq(EmailVerification::digest(token)),
+            )
+            .filter(user_email_verification::Column::ConsumedAt.is_null())
             .order_by_desc(user_email_verification::Column::ExpiresAt)
             .one(self.db.as_ref())
             .await
@@ -67,6 +70,7 @@ impl EmailVerificationReadRepository for SeaOrmEmailVerificationReadRepository {
         // This ensures we get the latest token if multiple exist for the same email
         let model = user_email_verification::Entity::find()
             .filter(user_email_verification::Column::Email.eq(email))
+            .filter(user_email_verification::Column::ConsumedAt.is_null())
             .order_by_desc(user_email_verification::Column::ExpiresAt)
             .one(self.db.as_ref())
             .await
@@ -97,7 +101,10 @@ mod tests {
         let model = user_email_verification::Model {
             id,
             email: "test@example.com".to_string(),
-            verification_token: "token123".to_string(),
+            token_digest: EmailVerification::digest("token123"),
+            address_id: Some(Uuid::new_v4()),
+            user_id: Some(Uuid::new_v4()),
+            consumed_at: None,
             expires_at: expires_at.into(),
             created_at: now.into(),
         };
@@ -106,6 +113,8 @@ mod tests {
         // For now, just verify the model structure is correct
         assert_eq!(model.id, id);
         assert_eq!(model.email, "test@example.com");
-        assert_eq!(model.verification_token, "token123");
+        let row = SeaOrmEmailVerificationReadRepository::to_domain_entity(model);
+        assert!(row.matches_token("token123"));
+        assert!(!row.matches_token(&row.token_digest));
     }
 }

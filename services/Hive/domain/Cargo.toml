@@ -29,6 +29,9 @@ chrono = { workspace = true }
 # UUID
 uuid = { workspace = true }
 zeroize = "=1.8.2"
+rand.workspace = true
+sha2.workspace = true
+hex = "0.4"
 
 # Error handling
 thiserror = { workspace = true }

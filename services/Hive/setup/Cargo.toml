@@ -6,7 +6,11 @@ authors.workspace = true
 description = "Application setup and dependency injection for Hive service"
 license.workspace = true
 
+[features]
+test-utils = []
+
 [dependencies]
+delivery-envelope = { path = "../../../crates/delivery-envelope" }
 # All layers
 hive-domain = { path = "../domain" }
 hive-application = { path = "../application" }

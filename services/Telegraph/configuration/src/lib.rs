@@ -52,6 +52,14 @@ pub struct TelegraphConfig {
     #[serde(default)]
     pub reset_delivery: Option<ResetDeliveryConfig>,
 
+    /// X25519 private key files are mounted only on the email consumer.
+    #[serde(default)]
+    pub delivery_private_key_file: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub delivery_previous_key_file: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub invitation_landing_url: Option<String>,
+
     /// Database configuration
     #[serde(default)]
     pub database: DatabaseConfig,
@@ -261,6 +269,9 @@ impl Default for TelegraphConfig {
             queues: IndexMap::new(),
             communication: CommunicationConfig::default(),
             reset_delivery: None,
+            delivery_private_key_file: None,
+            delivery_previous_key_file: None,
+            invitation_landing_url: None,
             database: DatabaseConfig::default(),
             command: CommandConfig::default(),
             openfga: OpenFgaClientConfig::default(),

@@ -1,18 +1,11 @@
 use async_trait::async_trait;
 use std::sync::Arc;
 
-use super::IamOutboxUnitOfWork;
-use crate::entity::{
-    events::{DomainEvent, UserSignedUpEvent},
-    user_email::UserEmail,
-};
 use crate::error::DomainError;
 use crate::port::{
-    repository::{EmailVerificationRepository, UserEmailRepository, UserReadRepository},
+    repository::{AuthenticationSessionWriter, UserReadRepository},
     service::RegistrationTokenService,
 };
-use crate::utils;
-use rustycog::events::event::EventPublisher;
 use uuid::Uuid;
 
 /// Username check result
@@ -87,148 +80,33 @@ pub trait RegistrationService: Send + Sync {
 }
 
 /// Registration service implementation
-pub struct RegistrationServiceImpl<UR, UER, EVR, RTS, EP>
-where
-    UR: UserReadRepository,
-    UER: UserEmailRepository,
-    EVR: EmailVerificationRepository,
-    RTS: RegistrationTokenService,
-    EP: EventPublisher<DomainError>,
-{
+pub struct RegistrationServiceImpl<UR, RTS> {
     user_read_repo: Arc<UR>,
-    user_email_repo: Arc<UER>,
-    email_verification_repo: Arc<EVR>,
     registration_token_service: Arc<RTS>,
-    event_publisher: Arc<EP>,
-    outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
-    session_writer: Option<Arc<dyn crate::port::repository::AuthenticationSessionWriter>>,
+    session_writer: Arc<dyn AuthenticationSessionWriter>,
 }
 
-pub struct RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>
-where
-    UR: UserReadRepository,
-    UER: UserEmailRepository,
-    EVR: EmailVerificationRepository,
-    RTS: RegistrationTokenService,
-    EP: EventPublisher<DomainError>,
-{
-    pub user_read_repo: Arc<UR>,
-    pub user_email_repo: Arc<UER>,
-    pub email_verification_repo: Arc<EVR>,
-    pub registration_token_service: Arc<RTS>,
-    pub event_publisher: Arc<EP>,
-}
-
-impl<UR, UER, EVR, RTS, EP> RegistrationServiceImpl<UR, UER, EVR, RTS, EP>
-where
-    UR: UserReadRepository + Send + Sync,
-    UER: UserEmailRepository + Send + Sync,
-    EVR: EmailVerificationRepository + Send + Sync,
-    RTS: RegistrationTokenService + Send + Sync,
-    EP: EventPublisher<DomainError> + Send + Sync,
-{
+impl<UR, RTS> RegistrationServiceImpl<UR, RTS> {
     #[must_use]
-    pub fn new(dependencies: RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>) -> Self {
-        Self::from_parts(dependencies, None)
-    }
-
-    pub fn new_with_outbox_unit_of_work(
-        dependencies: RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>,
-        outbox_unit_of_work: Arc<dyn IamOutboxUnitOfWork>,
-    ) -> Self {
-        Self::from_parts(dependencies, Some(outbox_unit_of_work))
-    }
-
-    fn from_parts(
-        dependencies: RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>,
-        outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
+    pub fn new(
+        user_read_repo: Arc<UR>,
+        registration_token_service: Arc<RTS>,
+        session_writer: Arc<dyn AuthenticationSessionWriter>,
     ) -> Self {
         Self {
-            user_read_repo: dependencies.user_read_repo,
-            user_email_repo: dependencies.user_email_repo,
-            email_verification_repo: dependencies.email_verification_repo,
-            registration_token_service: dependencies.registration_token_service,
-            event_publisher: dependencies.event_publisher,
-            outbox_unit_of_work,
-            session_writer: None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_session_writer(
-        mut self,
-        writer: Arc<dyn crate::port::repository::AuthenticationSessionWriter>,
-    ) -> Self {
-        self.session_writer = Some(writer);
-        self
-    }
-
-    async fn record_or_publish_event(
-        &self,
-        event: Box<dyn rustycog::events::event::DomainEvent + 'static>,
-    ) -> Result<(), String> {
-        if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
-            outbox_unit_of_work
-                .record_event(event)
-                .await
-                .map_err(|e| e.to_string())
-        } else {
-            self.event_publisher
-                .publish(event.as_ref())
-                .await
-                .map_err(|e| e.to_string())
-        }
-    }
-
-    async fn record_user_signed_up(
-        &self,
-        user_id: uuid::Uuid,
-        user_email: &UserEmail,
-        username: &str,
-    ) {
-        let verification_token = if user_email.is_verified {
-            None
-        } else if let Ok(Some(verification)) = self
-            .email_verification_repo
-            .find_by_email(&user_email.email)
-            .await
-        {
-            Some(verification.verification_token)
-        } else {
-            tracing::warn!(
-                "No verification token found for unverified email: {}",
-                user_email.email
-            );
-            None
-        };
-
-        // Telegraph builds the verification link using this URL and token.
-        let event = DomainEvent::UserSignedUp(UserSignedUpEvent::new(
-            user_id,
-            user_email.email.clone(),
-            username.to_owned(),
-            user_email.is_verified,
-            verification_token,
-            Some(utils::UrlUtils::build_verification_url()),
-        ));
-
-        if let Err(e) = self.record_or_publish_event(event.into()).await {
-            tracing::warn!("Failed to record/publish UserSignedUp event: {}", e);
+            user_read_repo,
+            registration_token_service,
+            session_writer,
         }
     }
 }
 
 #[async_trait]
-impl<UR, UER, EVR, RTS, EP> RegistrationService for RegistrationServiceImpl<UR, UER, EVR, RTS, EP>
+impl<UR, RTS> RegistrationService for RegistrationServiceImpl<UR, RTS>
 where
     UR: UserReadRepository + Send + Sync,
-    UER: UserEmailRepository + Send + Sync,
-    EVR: EmailVerificationRepository + Send + Sync,
     RTS: RegistrationTokenService + Send + Sync,
-    EP: EventPublisher<DomainError> + Send + Sync,
     <UR as UserReadRepository>::Error: std::error::Error + Send + Sync + 'static,
-    <UER as UserEmailRepository>::Error: std::error::Error + Send + Sync + 'static,
-    <EVR as EmailVerificationRepository>::Error: std::error::Error + Send + Sync + 'static,
 {
     async fn complete_registration(
         &self,
@@ -273,29 +151,16 @@ where
             return Err(DomainError::UsernameTaken);
         }
 
-        // Get user's primary email
-        let user_email = self
-            .user_email_repo
-            .emails_for_user(user_id)
-            .await
-            .map_err(|e| DomainError::RepositoryError(e.to_string()))?
-            .into_iter()
-            .find(|email| email.is_primary)
-            .ok_or_else(|| DomainError::RepositoryError("Primary email not found".to_string()))?;
-
+        // The writer selects the current primary address and records delivery
+        // before committing the username. A stored verifier is never mailed.
         self.session_writer
-            .as_ref()
-            .ok_or_else(|| DomainError::RepositoryError("session writer not configured".into()))?
             .complete_registration(
                 user_id,
                 user.password_hash,
-                username.clone(),
+                username,
                 expected_password_epoch,
             )
             .await?;
-
-        self.record_user_signed_up(user_id, &user_email, &username)
-            .await;
 
         Ok(user_id)
     }

@@ -34,15 +34,15 @@ async fn test_user_signed_up_event_happy_path() {
     let test_username = "testuser";
 
     // Create a test UserSignedUp event
-    let user_signed_up_event = UserSignedUpEvent {
-        base: BaseEvent::new("user_signed_up".to_string(), user_id),
+    let user_signed_up_event = UserSignedUpEvent::verification(
         user_id,
-        email: test_email.to_string(),
-        username: test_username.to_string(),
-        email_verified: false,
-        verification_token: Some("test-verification-token-123".to_string()),
-        verification_url: Some("/api/auth/verify".to_string()), // Telegraph will build URL from environment variables
-    };
+        test_email.into(),
+        test_username.into(),
+        "test-verification-token-123",
+        chrono::Utc::now() + chrono::Duration::hours(24),
+        &delivery_envelope::fixture_key().public_key(),
+    )
+    .expect("seal signup proof");
 
     let iam_event = IamDomainEvent::UserSignedUp(user_signed_up_event);
 
@@ -87,7 +87,7 @@ async fn test_user_signed_up_event_happy_path() {
         .await
         .expect("Failed to get emails");
     let email = &emails[0];
-    let verification_url = "https://www.oodhive.org/api/auth/verify".to_string();
+    let verification_url = "https://www.oodhive.org/verify-email".to_string();
 
     // Verify email contains expected content
     assert!(
@@ -96,8 +96,7 @@ async fn test_user_signed_up_event_happy_path() {
     );
     assert!(
         email.text.contains(test_username),
-        "Email should contain username in content: {}",
-        email.text
+        "Email should contain username in content"
     );
     assert!(
         email.text.contains(&verification_url),
@@ -124,15 +123,15 @@ async fn test_user_signed_up_email_content_verification() {
     let test_email = "content.test@example.com";
     let test_username = "content_tester";
 
-    let user_signed_up_event = UserSignedUpEvent {
-        base: BaseEvent::new("user_signed_up".to_string(), user_id),
+    let user_signed_up_event = UserSignedUpEvent::verification(
         user_id,
-        email: test_email.to_string(),
-        username: test_username.to_string(),
-        email_verified: false,
-        verification_token: Some("test-verification-token-123".to_string()),
-        verification_url: None, // Telegraph will build URL from environment variables
-    };
+        test_email.into(),
+        test_username.into(),
+        "test-verification-token-123",
+        chrono::Utc::now() + chrono::Duration::hours(24),
+        &delivery_envelope::fixture_key().public_key(),
+    )
+    .expect("seal signup proof");
 
     let iam_event = IamDomainEvent::UserSignedUp(user_signed_up_event);
 
@@ -173,8 +172,7 @@ async fn test_user_signed_up_email_content_verification() {
     );
     assert!(
         email.text.contains(test_username),
-        "Email should contain username in content: {}",
-        email.text
+        "Email should contain username in content"
     );
     assert!(
         email.from.address.contains("noreply@telegraph.com"),
@@ -247,15 +245,15 @@ async fn test_event_type_support_verification() {
     let test_username = "testuser";
 
     // 1. UserSignedUp event - should trigger welcome email
-    let signup_event = iam_events::UserSignedUpEvent {
-        base: BaseEvent::new("user_signed_up".to_string(), user_id),
+    let signup_event = UserSignedUpEvent::verification(
         user_id,
-        email: test_email.to_string(),
-        username: test_username.to_string(),
-        email_verified: false,
-        verification_token: Some("test-verification-multi-token-789".to_string()),
-        verification_url: None, // Telegraph will build URL from environment variables
-    };
+        test_email.into(),
+        test_username.into(),
+        "test-verification-multi-token-789",
+        chrono::Utc::now() + chrono::Duration::hours(24),
+        &delivery_envelope::fixture_key().public_key(),
+    )
+    .expect("seal signup proof");
 
     let signup_iam_event = IamDomainEvent::UserSignedUp(signup_event);
     let result = test_event_publisher.send_event(&signup_iam_event).await;

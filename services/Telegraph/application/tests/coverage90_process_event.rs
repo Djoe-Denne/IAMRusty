@@ -7,14 +7,7 @@ use telegraph_application::{ProcessEventCommand, SendMessageRecipient};
 use uuid::Uuid;
 
 fn signup() -> UserSignedUpEvent {
-    UserSignedUpEvent::new(
-        Uuid::from_u128(42),
-        "ada@example.test".into(),
-        "ada".into(),
-        true,
-        None,
-        None,
-    )
+    UserSignedUpEvent::verified(Uuid::from_u128(42), "ada@example.test".into(), "ada".into())
 }
 
 fn command() -> ProcessEventCommand {

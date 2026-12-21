@@ -985,6 +985,12 @@ pub struct AppConfig {
     /// Exact authenticated Hive client certificate DNS SAN for the private RPC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_administration_hive_san: Option<String>,
+    /// Dedicated mTLS peer for the exact-address ownership check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_address_hive_san: Option<String>,
+    /// Unpadded base64url X25519 public key. No receiver secret on IAM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_public_key: Option<String>,
     /// Disabled until every serving S01 writer supports the enrollment fence.
     #[serde(default)]
     pub directory_enrollment: directory_enrollment::DirectoryEnrollmentConfig,
@@ -1140,6 +1146,8 @@ impl ConfigLoader<Self> for AppConfig {
             idp: IdpConfig::default(),
             work_connections: Vec::new(),
             work_administration_hive_san: None,
+            verified_address_hive_san: None,
+            delivery_public_key: None,
             directory_enrollment: directory_enrollment::DirectoryEnrollmentConfig::default(),
             jwt: JwtConfig {
                 secret: SecretStorage::PlainText {

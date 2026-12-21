@@ -2,8 +2,8 @@
 //! service; no database, provider transport, or testcontainer is started.
 use super::{require_auto_invite_owner, SyncService, SyncServiceImpl};
 use crate::entity::{
-    ExternalLink, Organization, OrganizationInvitation, OrganizationMember, RolePermission,
-    SyncJob, SyncJobStatus, SyncJobType,
+    ExternalLink, Organization, OrganizationInvitation, RolePermission, SyncJob, SyncJobStatus,
+    SyncJobType,
 };
 use crate::port::{
     service::{ExternalMember, ExternalOrganizationInfo, ExternalProviderClient},
@@ -403,36 +403,6 @@ impl InvitationService for Probe {
         self.invitation_creates.fetch_add(1, Ordering::SeqCst);
         assert_eq!(invited_by, self.organization.lock().unwrap().owner_user_id);
         OrganizationInvitation::new(organization_id, email, roles, invited_by, message)
-    }
-    async fn prepare_invitation_by_email(
-        &self,
-        _: Uuid,
-        _: String,
-        _: Vec<RolePermission>,
-        _: Uuid,
-        _: Option<String>,
-        _: Option<i64>,
-    ) -> Result<OrganizationInvitation, DomainError> {
-        unreachable!()
-    }
-    async fn create_invitation_by_user(
-        &self,
-        _: Uuid,
-        _: Uuid,
-        _: Vec<RolePermission>,
-        _: Uuid,
-        _: Option<String>,
-        _: Option<i64>,
-    ) -> Result<OrganizationInvitation, DomainError> {
-        unreachable!()
-    }
-    async fn accept_invitation(
-        &self,
-        _: String,
-        _: Uuid,
-        _: &str,
-    ) -> Result<OrganizationMember, DomainError> {
-        unreachable!()
     }
     async fn cancel_invitation(&self, _: Uuid, _: Uuid) -> Result<(), DomainError> {
         unreachable!()

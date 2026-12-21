@@ -33,7 +33,10 @@ impl SeaOrmEmailVerificationWriteRepository {
         user_email_verification::ActiveModel {
             id: ActiveValue::Set(verification.id),
             email: ActiveValue::Set(verification.email.clone()),
-            verification_token: ActiveValue::Set(verification.verification_token.clone()),
+            token_digest: ActiveValue::Set(verification.token_digest.clone()),
+            address_id: ActiveValue::NotSet,
+            user_id: ActiveValue::NotSet,
+            consumed_at: ActiveValue::NotSet,
             expires_at: ActiveValue::Set(verification.expires_at.into()),
             created_at: ActiveValue::Set(verification.created_at.into()),
         }
@@ -90,7 +93,10 @@ mod tests {
             EmailVerification::new("test@example.com".to_string(), "token123".to_string(), 24);
 
         assert_eq!(verification.email, "test@example.com");
-        assert_eq!(verification.verification_token, "token123");
+        assert_eq!(
+            verification.token_digest,
+            EmailVerification::digest("token123")
+        );
         assert!(!verification.is_expired());
     }
 }

@@ -77,17 +77,8 @@ impl PasswordResetToken {
     /// Generate a secure random token string
     #[must_use]
     pub fn generate_raw_token() -> String {
-        use rand::Rng;
-        const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        const TOKEN_LEN: usize = 32;
-
-        let mut rng = rand::thread_rng();
-        (0..TOKEN_LEN)
-            .map(|_| {
-                let idx = rng.gen_range(0..CHARSET.len());
-                CHARSET[idx] as char
-            })
-            .collect()
+        let bytes = zeroize::Zeroizing::new(rand::random::<[u8; 32]>());
+        hex::encode(*bytes)
     }
 }
 
@@ -148,8 +139,8 @@ mod tests {
         let token1 = PasswordResetToken::generate_raw_token();
         let token2 = PasswordResetToken::generate_raw_token();
 
-        assert_eq!(token1.len(), 32);
-        assert_eq!(token2.len(), 32);
+        assert_eq!(token1.len(), 64);
+        assert_eq!(token2.len(), 64);
         assert_ne!(token1, token2); // Should be different
 
         // Should only contain alphanumeric characters

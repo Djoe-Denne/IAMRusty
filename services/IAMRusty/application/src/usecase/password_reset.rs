@@ -62,9 +62,16 @@ pub struct RequestPasswordResetResponse {
 }
 
 /// Validate reset token request
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ValidateResetTokenRequest {
     pub reset_token: String,
+}
+
+impl std::fmt::Debug for ValidateResetTokenRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidateResetTokenRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Validate reset token response
@@ -77,11 +84,18 @@ pub struct ValidateResetTokenResponse {
 }
 
 /// Reset password request
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ResetPasswordRequest {
     pub email: Option<String>,       // Required for unauthenticated mode
     pub reset_token: Option<String>, // Required for unauthenticated mode
     pub new_password: String,
+}
+
+impl std::fmt::Debug for ResetPasswordRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResetPasswordRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reset password response
@@ -135,6 +149,7 @@ where
     _event_publisher: Arc<EP>,
     password_service: Arc<PS>,
     outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
+    delivery: Option<delivery_envelope::SealingKey>,
     session_writer: Option<Arc<dyn iam_domain::port::repository::AuthenticationSessionWriter>>,
 }
 
@@ -174,6 +189,7 @@ where
             _event_publisher: event_publisher,
             password_service,
             outbox_unit_of_work: None,
+            delivery: None,
             session_writer: None,
         }
     }
@@ -193,11 +209,19 @@ where
             _event_publisher: event_publisher,
             password_service,
             outbox_unit_of_work: Some(outbox_unit_of_work),
+            delivery: None,
             session_writer: None,
         }
     }
 
-    /// Atomic password mutation + reset-capability invalidation + session purge.
+    /// Only a configured public recipient key enables new reset delivery.
+    #[must_use]
+    pub const fn with_delivery(mut self, key: Option<delivery_envelope::SealingKey>) -> Self {
+        self.delivery = key;
+        self
+    }
+
+    /// Atomic password mutation, reset-capability invalidation and session purge.
     #[must_use]
     pub fn with_session_writer(
         mut self,
@@ -226,7 +250,7 @@ where
             message: "If your email is registered and has password authentication, you will receive a password reset link.".to_string(),
         };
 
-        let Some(outbox) = &self.outbox_unit_of_work else {
+        let (Some(outbox), Some(key)) = (&self.outbox_unit_of_work, &self.delivery) else {
             return Ok(response);
         };
         let Ok(Some(user_email)) = self
@@ -244,14 +268,19 @@ where
         }
 
         let normalized_email = user_email.normalized_reset_address();
-        let raw_token = PasswordResetToken::generate_raw_token();
+        let raw_token = zeroize::Zeroizing::new(PasswordResetToken::generate_raw_token());
         let reset_token = PasswordResetToken::new(user.id, &raw_token, 24);
-        let event = PasswordResetRequestedEvent::new(
+        let Ok(event) = PasswordResetRequestedEvent::new(
             user.id,
             user_email.email,
-            raw_token,
+            &raw_token,
             reset_token.expires_at,
-        );
+            key,
+        ) else {
+            tracing::warn!("Password reset delivery unavailable");
+            return Ok(response);
+        };
+        drop(raw_token);
         if outbox
             .issue_password_reset_email(&normalized_email, &reset_token, event)
             .await

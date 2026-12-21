@@ -65,6 +65,7 @@ max_retries = 3
 timeout_seconds = 30
 
 [queue.queues]
+invitation_created = ["test-telegraph-events"]
 organization_created = ["test-sentinel-sync-events"]
 organization_updated = ["test-sentinel-sync-events"]
 organization_deleted = ["test-sentinel-sync-events"]

@@ -91,6 +91,51 @@ async fn assert_pending_response(
     Ok(())
 }
 
+async fn signup_digest(
+    db: &sea_orm::DatabaseConnection,
+    user: uuid::Uuid,
+    email: &str,
+) -> anyhow::Result<String> {
+    let record = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT v.token_digest FROM user_email_verification v
+          JOIN user_emails e ON e.id=v.address_id AND e.user_id=v.user_id
+           AND e.email=v.email WHERE e.user_id=$1 AND e.email=$2 AND v.consumed_at IS NULL",
+            [user.into(), email.into()],
+        ))
+        .await?
+        .context("address-bound registration verification")?;
+    let digest: String = record.try_get("", "token_digest")?;
+    ensure!(digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit()));
+    Ok(digest)
+}
+
+async fn assert_signup_delivery(
+    db: &sea_orm::DatabaseConnection,
+    user: uuid::Uuid,
+    email: &str,
+    draft: &str,
+) -> anyhow::Result<()> {
+    let record = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT payload_json FROM rustycog_outbox_events
+          WHERE event_type='user_signed_up' AND aggregate_id=$1 AND version=2",
+            [user.into()],
+        ))
+        .await?
+        .context("sealed registration delivery")?;
+    let payload: serde_json::Value = record.try_get("", "payload_json")?;
+    let proof = delivery_envelope::open_fixture(&payload, delivery_envelope::Purpose::SignUp)?;
+    let digest = signup_digest(db, user, email).await?;
+    ensure!(payload["data"]["email"] == email);
+    ensure!(proof.as_str() != draft && digest != draft);
+    ensure!(!payload.to_string().contains(proof.as_str()));
+    ensure!(digest == iam_domain::entity::email_verification::EmailVerification::digest(&proof));
+    Ok(())
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn e2_email_signup_requires_username_then_verification_without_authentication(
@@ -113,6 +158,7 @@ async fn e2_email_signup_requires_username_then_verification_without_authenticat
                 .await?;
             assert_pending_response(&mut browser, signup, "username_required").await?;
             let owner = assert_registration_state(&fixture, email, None).await?;
+            let draft = signup_digest(&fixture.db(), owner, email).await?;
             let complete = browser
                 .signed(Method::POST, "signup/complete")
                 .await?
@@ -125,6 +171,7 @@ async fn e2_email_signup_requires_username_then_verification_without_authenticat
                     == owner,
                 "username completion must update the original account"
             );
+            assert_signup_delivery(&fixture.db(), owner, email, &draft).await?;
             let account = browser.request(Method::GET, "account").send().await?;
             error(account, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
             ensure!(

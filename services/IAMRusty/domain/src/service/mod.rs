@@ -18,9 +18,28 @@ pub enum PasswordResetRequestOutcome {
     Suppressed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailConfirmation {
+    Confirmed,
+    AlreadyVerified,
+    EmailNotFound,
+    Expired,
+    Invalid,
+}
+
 #[async_trait::async_trait]
 pub trait IamOutboxUnitOfWork: Send + Sync {
     async fn record_event(&self, event: Box<dyn DomainEvent + 'static>) -> Result<(), DomainError>;
+
+    /// Replace the digest and enqueue the matching sealed message together.
+    async fn resend_verification(&self, email: &str) -> Result<(), DomainError>;
+
+    /// Bind consumption to the current address row and record verification atomically.
+    async fn confirm_email(
+        &self,
+        email: &str,
+        digest: &str,
+    ) -> Result<EmailConfirmation, DomainError>;
 
     /// Require the exact recipient's verified ownership and password-bearing
     /// account on the primary writer before claiming cooldown or persisting

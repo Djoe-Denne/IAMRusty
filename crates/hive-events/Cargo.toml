@@ -7,6 +7,7 @@ description = "Domain events for Hive organization management service"
 license.workspace = true
 
 [dependencies]
+delivery-envelope = { path = "../delivery-envelope" }
 # Events abstraction
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
@@ -21,4 +22,4 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true } 
+tokio = { workspace = true }

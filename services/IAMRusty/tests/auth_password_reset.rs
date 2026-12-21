@@ -897,7 +897,14 @@ async fn verified_reset(
         .filter_map(|event| serde_json::from_str::<IamDomainEvent>(&event.json_data).ok())
         .find_map(|event| match event {
             IamDomainEvent::PasswordResetRequested(event) if event.user_id == owner => {
-                Some(event.reset_token)
+                let payload = serde_json::to_value(event).ok()?;
+                let proof = delivery_envelope::open_fixture(
+                    &payload,
+                    delivery_envelope::Purpose::PasswordReset,
+                )
+                .ok()?;
+                assert!(!payload.to_string().contains(proof.as_str()));
+                Some(proof.to_string())
             }
             _ => None,
         })

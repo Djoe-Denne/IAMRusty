@@ -20,12 +20,22 @@ const PASSWORD_FAILURE_LIMIT: i32 = 10;
 
 pub struct SeaOrmAuthenticationSessionWriter {
     writer: Arc<DatabaseConnection>,
+    delivery: Option<delivery_envelope::SealingKey>,
 }
 
 impl SeaOrmAuthenticationSessionWriter {
     #[must_use]
     pub const fn new(writer: Arc<DatabaseConnection>) -> Self {
-        Self { writer }
+        Self {
+            writer,
+            delivery: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_delivery(mut self, key: Option<delivery_envelope::SealingKey>) -> Self {
+        self.delivery = key;
+        self
     }
 }
 
@@ -161,6 +171,8 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
                 storage_error(error)
             }
         })?;
+        crate::transaction::verification::registration(&tx, user_id, self.delivery.as_ref())
+            .await?;
         tx.commit().await.map_err(storage_error)?;
         Ok(iam_domain::entity::user::User {
             id: updated.id,

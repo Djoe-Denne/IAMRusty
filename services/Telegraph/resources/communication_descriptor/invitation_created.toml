@@ -1,0 +1,4 @@
+[email]
+subject = "Your invitation to join an organization on oodhive"
+template = "invitation_created"
+mode = "html"

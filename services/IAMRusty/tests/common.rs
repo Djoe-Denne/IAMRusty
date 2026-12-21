@@ -195,6 +195,7 @@ pub fn writer_config(
     security: Option<iam_configuration::security::SecurityConfig>,
 ) -> anyhow::Result<AppConfig> {
     let mut config = load_config_fresh::<AppConfig>()?;
+    config.delivery_public_key = Some(delivery_envelope::fixture_key().public_key().to_base64());
     let explicit_security = security.is_some();
     if let Some(security) = security {
         config.security = security;

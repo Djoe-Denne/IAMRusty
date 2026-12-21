@@ -57,6 +57,8 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
+delivery-envelope = { path = "../../crates/delivery-envelope", features = ["test-keys"] }
+hive-events = { path = "../../crates/hive-events" }
 iam-configuration = { path = "../IAMRusty/configuration" }
 iam-domain = { path = "../IAMRusty/domain" }
 # The composed reset test boots IAM with its explicit isolated verifier.
