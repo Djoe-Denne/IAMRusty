@@ -3,9 +3,10 @@ id: STORY-041.01
 title: >-
   Publish reproducible Web manifests signed by offline hardware keys to Rekor
   and ship the Store verifier extension
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-20T20:13:14Z'
+updated_date: '2026-12-21T13:51:34Z'
 labels:
   - security
   - technical
@@ -13,6 +14,7 @@ dependencies: []
 documentation:
   - docs/adr/0511-production-fortress-defense-in-depth-hardening.md
   - docs/guides/frontend-delivery.md
+  - web/tooling/release/README.md
 parent_task_id: STORY-041
 priority: high
 type: task
@@ -49,3 +51,9 @@ Defeat targeted **split-view / equivocation attacks** on `runtime/web` by making
 - [ ] #2 E2 - The Manifest V3 verifier extension (pinned to the offline root public key and distributed out-of-band) verifies all HTML/JS assets in < 5 ms before script execution and blocks tampered split-view responses cold before any origin JS runs.
 - [ ] #3 E3 - Browsers without the extension operate with zero friction in Standard mode while external Rekor consistency monitors continuously audit served bundles.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+E1 unsigned portion at baseline 81bf63c06bd3080d4d377846c29ddc92984d216f. Compare two independent offline production builds and the smoke-tested Web artifact byte for byte. Backend k6 E2E: required for E1/E3 deployed manifest and header serving. This build-only slice does not publish or sign a release. E1 remains open for offline hardware signing, verified inclusion and deployed evidence. E2/E3 remain open for the independent verifier, distribution, monitoring and owner review.
+<!-- SECTION:NOTES:END -->
