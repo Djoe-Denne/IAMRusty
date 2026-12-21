@@ -1,7 +1,9 @@
-# Native OpenSSL issuance/reuse for the local lab. No deployment state or rotation.
+# Native OpenSSL issuance/reuse for the local lab. No deployment state or implicit rotation.
 param(
     [Parameter(Mandatory = $true)][string]$Directory,
-    [string]$OpenSslPath = $(if ($env:OPENSSL) { $env:OPENSSL } else { 'openssl.exe' })
+    [string]$OpenSslPath = $(if ($env:OPENSSL) { $env:OPENSSL } else { 'openssl.exe' }),
+    [switch]$RenewWorkloadLeaves,
+    [switch]$IncludeHiveAddress
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -21,8 +23,139 @@ function Invoke-OpenSsl {
     return $output
 }
 
+function Assert-KeyPair([string]$Key, [string]$Cert, [string]$Name) {
+    Set-KindPrivatePath $Key
+    Invoke-OpenSsl pkey -in $Key -check -noout | Out-Null
+    $keyPublic = (Invoke-OpenSsl pkey -in $Key -pubout) -join "`n"
+    $certPublic = (Invoke-OpenSsl x509 -in $Cert -noout -pubkey) -join "`n"
+    if (-not $keyPublic -or $keyPublic -cne $certPublic) { throw "Certificate/key mismatch: $Name. No rotation." }
+}
+
+function Get-WorkloadWindow([string]$Name, [string]$Cert, [string]$Key, [string]$Ca) {
+    Assert-KeyPair $Key $Cert $Name
+    $san = @(Invoke-OpenSsl x509 -in $Cert -noout -ext subjectAltName)
+    $eku = @(Invoke-OpenSsl x509 -in $Cert -noout -ext extendedKeyUsage)
+    $expected = 'DNS:hive-address'
+    $usage = 'TLS Web Client Authentication'
+    if ($Name -eq 'envoy-mesh') {
+        $expected = 'DNS:envoy-mesh, DNS:envoy-mesh.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
+        $usage = "TLS Web Server Authentication, $usage"
+    }
+    if ($san.Count -ne 2 -or $san[1].Trim() -cne $expected -or $eku.Count -ne 2 -or $eku[1].Trim() -cne $usage) {
+        throw "Unexpected workload SAN or purpose: $Name."
+    }
+    $dates = @(Invoke-OpenSsl x509 -in $Cert -noout -dateopt iso_8601 -dates)
+    if ($dates.Count -ne 2) { throw "Missing workload certificate dates: $Name." }
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $style = [Globalization.DateTimeStyles]::AssumeUniversal
+    $before = [DateTimeOffset]::ParseExact($dates[0], "'notBefore='yyyy-MM-dd HH:mm:ss'Z'", $culture, $style).ToUnixTimeSeconds()
+    $after = [DateTimeOffset]::ParseExact($dates[1], "'notAfter='yyyy-MM-dd HH:mm:ss'Z'", $culture, $style).ToUnixTimeSeconds()
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $duration = $after - $before
+    if ($before -gt $now -or $duration -le 0) { throw "Invalid workload interval: $Name." }
+    # An expired leaf must still authenticate under this CA before explicit
+    # renewal. It is never eligible for reuse or publication.
+    $at = if ($now -ge $after) { $before } else { $now }
+    $verify = @('verify', '-CAfile', "$Ca.crt", '-no-CApath', '-no-CAstore', '-attime', $at, '-verify_hostname', $Name)
+    Invoke-OpenSsl @verify -purpose sslclient $Cert | Out-Null
+    if ($Name -eq 'envoy-mesh') { Invoke-OpenSsl @verify -purpose sslserver $Cert | Out-Null }
+    return @{
+        Start = $before
+        Duration = $duration
+        Fresh = $duration -le 3600 -and $now -lt ($before + [Math]::Floor($duration / 2))
+    }
+}
+
+function New-WorkloadCertificate([string]$Name, [string]$Key, [string]$Ca, [string]$Stage) {
+    # Keep OpenSSL 3.0's required CA index and serial-named copies private.
+    # The existing gateway profile stays in local-full-certificates.cnf.
+    $issuer = Join-Path $Stage 'issuer.cnf'
+    @'
+[ca]
+default_ca = issuer
+[issuer]
+database = index
+new_certs_dir = .
+rand_serial = yes
+default_md = sha256
+policy = subject
+[subject]
+commonName = supplied
+[mesh/hive-address]
+basicConstraints = critical,CA:FALSE
+subjectAltName = DNS:hive-address
+keyUsage = critical,digitalSignature
+extendedKeyUsage = clientAuth
+'@ | Set-Content -LiteralPath $issuer -Encoding Ascii
+    $extension = if ($Name -eq 'envoy-mesh') { $configuration } else { $issuer }
+    Push-Location -LiteralPath $Stage
+    try {
+        [IO.File]::WriteAllText((Join-Path $Stage 'index'), '')
+        $request = Join-Path $Stage 'leaf.csr'
+        $output = Join-Path $Stage 'leaf.crt'
+        Invoke-OpenSsl req -new -key $Key -out $request -subj "/CN=$Name" -config $configuration | Out-Null
+        $start = [DateTimeOffset]::UtcNow
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $before = $start.ToString("yyyyMMddHHmmss'Z'", $culture)
+        $after = $start.AddHours(1).ToString("yyyyMMddHHmmss'Z'", $culture)
+        Invoke-OpenSsl ca -batch -notext -rand_serial -config $issuer -cert "$Ca.crt" -keyfile "$Ca.key" `
+            -in $request -out $output -startdate $before -enddate $after -extfile $extension -extensions "mesh/$Name" | Out-Null
+        return $start.ToUnixTimeSeconds()
+    } finally { Pop-Location }
+}
+
+function Prepare-WorkloadPair([string]$Name, [string]$Base) {
+    $ca = Join-Path $Directory 'mesh/ca'
+    $stage = "$Base.issuer"
+    # Exclusive creation: never adopt another writer's staging directory.
+    $null = New-Item -ItemType Directory -Path $stage -ErrorAction Stop
+    try {
+        Set-KindPrivatePath $stage -Folder
+        $key = "$Base.key"
+        $cert = "$Base.crt"
+        $existing = Test-Path -LiteralPath $cert
+        if ($existing -xor (Test-Path -LiteralPath $key)) {
+            throw "Incomplete workload pair: $Name. No overwrite."
+        }
+        if ($existing) {
+            foreach ($path in @($key, $cert)) {
+                $file = Get-Item -LiteralPath $path -Force
+                if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Unexpected workload path: $Name."
+                }
+            }
+            $current = Get-WorkloadWindow $Name $cert $key $ca
+            if ($current.Fresh) { return }
+            if (-not $RenewWorkloadLeaves) { throw "$Name requires explicit renewal (-RenewWorkloadLeaves)." }
+        } else {
+            $key = Join-Path $stage 'leaf.key'
+            Invoke-OpenSsl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $key | Out-Null
+            Set-KindPrivatePath $key
+        }
+        $issued = New-WorkloadCertificate $Name $key $ca $stage
+        $candidate = Join-Path $stage 'leaf.crt'
+        $window = Get-WorkloadWindow $Name $candidate $key $ca
+        if (-not $window.Fresh -or $window.Duration -ne 3600 -or $window.Start -ne $issued) {
+            throw "Unexpected issued workload lifetime: $Name."
+        }
+        if ($existing) {
+            [IO.File]::Replace($candidate, $cert, (Join-Path $stage 'previous.crt'))
+        } else {
+            [IO.File]::Move($key, "$Base.key")
+            Set-KindPrivatePath "$Base.key"
+            [IO.File]::Move($candidate, $cert)
+        }
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+}
+
 function Prepare-Pair([string]$Folder, [string]$Name, [string]$Section, [string]$Authority = '', [switch]$Client) {
     $base = Join-Path (Join-Path $Directory $Folder) $Name
+    if ($Folder -eq 'mesh' -and $Name -in @('envoy-mesh', 'hive-address')) {
+        Prepare-WorkloadPair $Name $base
+        return
+    }
     $key = "$base.key"
     $cert = "$base.crt"
     if ((Test-Path -LiteralPath $key) -xor (Test-Path -LiteralPath $cert)) {
@@ -41,12 +174,16 @@ function Prepare-Pair([string]$Folder, [string]$Name, [string]$Section, [string]
             Remove-Item -LiteralPath "$base.csr"
         }
     }
-    Set-KindPrivatePath $key
-    Invoke-OpenSsl pkey -in $key -check -noout | Out-Null
+    Assert-KeyPair $key $cert "$Folder/$Name"
+    if ($Authority -eq 'mesh') {
+        $san = @(Invoke-OpenSsl x509 -in $cert -noout -ext subjectAltName) -join ','
+        foreach ($reserved in @('envoy-mesh', 'envoy-mesh.aiforall-local-full.svc.cluster.local', 'hive-address')) {
+            if ($san -imatch "(^|[,\s])DNS:$([regex]::Escape($reserved))([,\s]|$)") {
+                throw "Reserved workload SAN in ${Folder}/${Name}: $reserved."
+            }
+        }
+    }
     Invoke-OpenSsl x509 -in $cert -noout -checkend 86400 | Out-Null
-    $keyPublic = (Invoke-OpenSsl pkey -in $key -pubout) -join "`n"
-    $certPublic = (Invoke-OpenSsl x509 -in $cert -noout -pubkey) -join "`n"
-    if ($keyPublic -cne $certPublic) { throw "Certificate/key mismatch: $Folder/$Name. No rotation." }
     $caCert = if ($Authority) { Join-Path (Join-Path $Directory $Authority) 'ca.crt' } else { $cert }
     Invoke-OpenSsl verify -CAfile $caCert $cert | Out-Null
     if ($Authority) {
@@ -69,6 +206,7 @@ foreach ($name in @('iam-service', 'hive-service', 'telegraph-service', 'manifes
                     'envoy-mesh', 'ext-authz', 'mesh-client')) {
     Prepare-Pair mesh $name "mesh/$name" mesh -Client
 }
+if ($IncludeHiveAddress) { Prepare-Pair mesh hive-address mesh/hive-address mesh -Client }
 foreach ($name in @('postgres', 'redis', 'openfga', 'localstack', 'zot')) {
     Prepare-Pair mesh $name "mesh/$name" mesh
 }
