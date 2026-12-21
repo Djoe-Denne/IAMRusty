@@ -1,10 +1,10 @@
 ---
 id: STORY-028.01
 title: Support managed browser SSO and its interactive fallback
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-21T07:44:38Z'
+updated_date: '2026-12-21T10:45:22Z'
 labels:
   - enterprise
   - technical
@@ -18,6 +18,9 @@ documentation:
   - docs/services/work-connect.md
   - docs/guides/enterprise-setup.md
   - https://dexidp.io/docs/connectors/authproxy/
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/product-evidence/enterprise-access-and-protection.md
 parent_task_id: STORY-028
 type: task
 ordinal: 62000
@@ -39,7 +42,7 @@ References: [Integrated browser authentication](https://www.chromium.org/develop
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 E1 - Record device, browser, provider and policy prerequisites, deployment burden and available evidence. Mark untested combinations unverified.
-- [ ] #2 E2 - Deliver and demonstrate the selected SSO and interactive fallback journeys on an authorized managed environment, including first use and required local factors. Without that evidence the profile remains unqualified.
+- [x] #2 E2 - Deliver and demonstrate the selected SSO and interactive fallback journeys on an authorized managed environment, including first use and required local factors. Without that evidence the profile remains unqualified.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -54,4 +57,6 @@ PR #162: Backend k6 E2E: required. E2: The five work-session Playwright cases us
 PR #162, E2. Backend k6 E2E: required. [Run 50698191666](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) used the deployed authorization-code flow with a synthetic Dex upstream for automatic return and a separate interactive consent control. It verified a failed navigation, a distinct password attempt, first-use refusal, explicit linking, local MFA and unrelated access denial. Five Playwright work-session cases also passed on the stateful Twin. The device-specific result remains unverified: the approved managed Windows, Edge and Entra environment was unavailable. The operator procedure records separate evidence for both controls.
 
 Owner decision 2026-12-21: the qualification target is an isolated Samba AD domain and a managed browser using an existing domain session. Demonstrate fallback, first use, local factors and access boundaries. Previous Windows and Entra prerequisites describe a separate unverified combination. Backend k6 E2E: required for E2.
+
+Backend k6 E2E: required and passed. [CI 50779329933](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933) and [deployed k6 50780055391](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391), attempt 1, verified PR #163 head 7fa2b2d1 on base 91d9397c as 9a8a267b. E2: The managed Ubuntu browser used a private non-forwardable Samba AD ticket. Kerberos authentication preceded four Dex callbacks. Removing the ticket left a fresh context challenged and an independent password sign-in still required local MFA. The Windows and Entra combinations were outside this qualification.
 <!-- SECTION:NOTES:END -->

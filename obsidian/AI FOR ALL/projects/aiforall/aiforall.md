@@ -4,6 +4,7 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/iamrusty/concepts/password-verification-and-rotation.md
   - docs/contracts/enterprise-delivery.md
@@ -42,13 +43,13 @@ sources:
   - docs/adr/0008-apparatus-p4-k8s-isolation-outside-manifesto.md
   - docs/adr/0007-closeout.md
 summary: >-
-  RustyCog services and runtime modes, with company setup, project keys, work sign-in, directory access, password rotation and delivery evidence.
+  RustyCog services and runtime modes, with Samba AD and Kerberos sign-in, directory withdrawal, private project processing, key rotation and delivery evidence.
 provenance:
   extracted: 0.91
   inferred: 0.07
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # oodhive
@@ -57,10 +58,11 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Key Ideas
 
+- [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023 evidence]] connects the user workflows to the tests for Samba AD, integrated browser sign-in, group grants and protected messages.
 - [[projects/aiforall/concepts/organization-project-protection|Organization and KMS setup]] follows the owner, administrator and operator through key selection, protected project publication, backup verification and partial loss.
 - [[projects/aiforall/concepts/enterprise-ldap-sign-in|Work sign-in and directory access]] explains when a verified identity becomes eligible for a group rule and how a departure blocks direct grants across sessions.
 - [[projects/iamrusty/concepts/password-verification-and-rotation|Password verification and rotation]] separates the account's verifier from the project key. Browser access requires a current session and a fresh proof.
-- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI test orchestration framework and attested artifact custody]] explains why oodhive avoids `actions/cache` `target/` sharing and `cargo-nextest`, how four immutable artifact families verify API `sha256:` digests before unzipping, how [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|PR #157 (P1–P6)]] cut full 46-job CI + Sonar from ~28m to 17m28s (IAM max shard 14m36s → 6m33s), and how [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|PR #158]] rebalanced k6 E2E into 5 `--local-daemon` shards with mechanical shard budget enforcement (`ops/ci/budget_check.py`).
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI and test evidence]] explains how five verified build inputs reach six k6 shards. [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|PR #157]] records the earlier CI benchmark and [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|PR #158]] introduced mechanical budgets before the separate AD shard.
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI flakiness and Sonar remediation (PR #149)]] documents why `auth-work-ldap`, `auth-oauth-browser`, Telegraph LocalStack SQS, and Web LCOV admission flaked or failed, and how they were fixed.
 - The workspace is a [[concepts/event-driven-microservice-platform]] with shared local infrastructure (Postgres, LocalStack, OpenFGA).
 - A top-level Docker Compose flow runs the services plus PostgreSQL, LocalStack, and OpenFGA.

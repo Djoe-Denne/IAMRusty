@@ -1,10 +1,10 @@
 ---
 id: STORY-028
 title: Reuse my managed work session for sign-in
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-21T07:44:38Z'
+updated_date: '2026-12-21T10:45:22Z'
 labels:
   - enterprise
   - business
@@ -18,6 +18,9 @@ documentation:
     https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-identity
   - docs/contracts/enterprise-delivery.md
   - https://www.chromium.org/developers/design-documents/http-authentication/
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/product-evidence/enterprise-access-and-protection.md
 ordinal: 49000
 ---
 
@@ -35,9 +38,9 @@ References: [Integrated browser authentication](https://www.chromium.org/develop
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - On a supported device, browser and provider combination, confirmed single sign-on (SSO) avoids the second password prompt. Additional proof is still required when policy demands it.
-- [ ] #2 E2 - If silent SSO is unavailable, I can use interactive provider sign-in or another available method. A username or device membership alone never opens a session.
-- [ ] #3 E3 - First use still requires explicit linking or signup. Successful SSO alone never merges accounts or grants organization access.
+- [x] #1 E1 - On a supported device, browser and provider combination, confirmed single sign-on (SSO) avoids the second password prompt. Additional proof is still required when policy demands it.
+- [x] #2 E2 - If silent SSO is unavailable, I can use interactive provider sign-in or another available method. A username or device membership alone never opens a session.
+- [x] #3 E3 - First use still requires explicit linking or signup. Successful SSO alone never merges accounts or grants organization access.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -50,4 +53,6 @@ PR #162: Backend k6 E2E: required. E1–E3: Playwright covers automatic and inte
 PR #162, E1-E3. Backend k6 E2E: required. The [deployed provider controls](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed automatic and interactive OIDC return through the gateway. The synthetic user could not skip explicit linking, local MFA or the organization access decision. An unavailable provider left the separate password option usable. None of these results establishes reuse of a Windows work session. The three managed-device examples remain unverified pending STORY-028.01.
 
 Owner decision 2026-12-21: qualify a managed browser with a pre-existing Samba AD domain session and an interactive control. This supersedes the requirement for a Microsoft organization, tenant and managed Windows device. Vendor-specific combinations require separate evidence. Backend k6 E2E: required for E1–E3; retain the Playwright journeys.
+
+Backend k6 E2E: required and passed. [CI 50779329933](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933) and [deployed k6 50780055391](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391), attempt 1, verified PR #163 head 7fa2b2d1 on base 91d9397c as 9a8a267b. E1–E3: The existing work session avoided another work password prompt. First use required linking; local MFA and current organization permissions remained in force. After ticket removal, the same person used a separate password and local factor. Six Playwright journeys independently exercised Web behavior against the contract Twin.
 <!-- SECTION:NOTES:END -->

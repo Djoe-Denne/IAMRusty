@@ -1,10 +1,10 @@
 ---
 id: STORY-023
 title: Enterprise sign-in, directory access and organization encryption
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-21T07:44:37Z'
+updated_date: '2026-12-21T10:45:23Z'
 labels:
   - enterprise
   - epic
@@ -14,6 +14,9 @@ documentation:
   - docs/adr/0314-principal-authority-through-openfga.md
   - docs/contracts/organization-custody.md
   - docs/contracts/enterprise-delivery.md
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/product-evidence/enterprise-access-and-protection.md
 ordinal: 44000
 ---
 
@@ -90,4 +93,6 @@ PR #162. Backend k6 E2E: required. [Run 50702147225](https://github.com/Djoe-Den
 2026-12-21: The owner approved all six revised organization confirmation views and requested that PR #162 remain open until Microsoft qualification. STORY-032 joins STORY-032.03 and STORY-035 as Done on merge. The PR now covers 9/12 business stories and 14/17 technical tasks. [CI 50706759747](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50706759747) and [k6 50708453388](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50708453388) passed on head 4c1b69bb, merge 794a9a87, including 122 Playwright journeys, 682 k6 checks and cleanup on all six shards. Remaining: STORY-025 / 025.01 and STORY-029 / 029.02 require an authorized isolated Microsoft domain controller. STORY-028 / 028.01 requires a managed Windows 11 device, Edge work profile, Entra tenant and interactive control. The synthetic protocol evidence remains separate. Resume in the same PR using docs/guides/enterprise-setup.md.
 
 Owner decision 2026-12-21: qualify the remaining directory and managed browser examples against an isolated Samba AD domain. This replaces the previous Microsoft lab prerequisite. Keep all access, identity, fallback and read-only synchronization checks. Vendor-specific certification remains outside this scope.
+
+Backend k6 E2E: required and passed. [CI 50779329933](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933) and [deployed k6 50780055391](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391), attempt 1, verified PR #163 head 7fa2b2d1 on base 91d9397c as 9a8a267b. All 12 business stories and 17 technical tasks are delivered within the approved scope. 18 scenarios, 690 named checks and 757 k6 HTTP requests passed across six shards, including certificate restoration and twelve cleanup receipts. Playwright passed 123 distinct journeys across four shards. Microsoft-specific certification remains outside the Samba AD scope.
 <!-- SECTION:NOTES:END -->

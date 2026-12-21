@@ -33,7 +33,9 @@ workflow is not implemented.
    have a separate recovery process.
 
 Developers and operators: [configure Hive, Manifesto, work access and the
-IAM password authority](docs/guides/enterprise-setup.md).
+IAM password authority](docs/guides/enterprise-setup.md). For a company
+directory, [choose between direct sign-in and managed browser SSO](docs/guides/enterprise-setup.md#choose-a-sign-in-path)
+before enabling synchronization.
 
 ## What is available today
 

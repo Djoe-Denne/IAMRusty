@@ -28,11 +28,21 @@ Do not send passwords, authenticator codes or private entry links to support.
 
 ## Using an organization identity provider
 
-For SAML or OpenID Connect, choose the named connection and complete sign-in
-on your organization's site. On a managed computer your provider may recognize
-your existing work session. If it asks you to sign in again, follow its
-instructions or choose another available method. Complete any local oodhive
-verification. A matching email or username cannot link an account.
+Your organization may offer both a directory connection and a sign-in
+provider. Choose the option your administrator named in the invitation:
+
+- **Directory:** enter your work credentials on the directory form. With
+  Samba AD, use your short login or the full sign-in name supplied by IT.
+  If IT renames the same directory account, use the new login. If IT
+  recreates it, ask the administrator to check your link before proceeding.
+- **Managed browser:** open the work link in your organization's approved
+  browser profile. Choose the provider even if you have already signed in
+  to the computer. You may return directly to oodhive. On first use, follow
+  the [linking or signup steps](#choose-the-right-action).
+
+For SAML or OpenID Connect, complete any provider prompts on your
+organization's site. When you return, complete any local verification
+oodhive requests. A matching email or username cannot link an account.
 
 ## When sign-in stops
 
@@ -47,6 +57,10 @@ verification. A matching email or username cannot link an account.
 - **Directory unavailable:** use another method already set up for your
   account if available. Local MFA still applies. This does not restore
   permissions that the organization has withdrawn.
+- **Signed in but access is denied:** check which organization you opened.
+  Ask its administrator to verify your account link, published directory
+  revision and group rule. Changing your password or creating a second
+  account will not restore a withdrawn grant.
 
 ## Manage a connection
 
@@ -114,6 +128,12 @@ See the [operator guide](../services/work-connect.md#directory-profiles-and-reco
 An import creates no personal accounts, invitations or access grants. For
 people without a confirmed link, check their [account association](#choose-the-right-action)
 and ask IT to verify the identity match. An email address alone is insufficient.
+
+**Example:** if the Research group disappears during an interrupted import,
+check the last complete revision. Keep the existing rules while IT restores
+the source, then synchronize again. After the new revision is complete,
+verify the member's actual access. Removal from Research and deactivation
+of the person's directory account have different consequences.
 
 ## Grant access from groups
 

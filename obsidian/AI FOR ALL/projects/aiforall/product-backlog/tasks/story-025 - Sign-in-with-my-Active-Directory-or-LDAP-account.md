@@ -1,10 +1,10 @@
 ---
 id: STORY-025
 title: Sign in with my Active Directory or LDAP account
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:30Z'
-updated_date: '2026-12-21T00:22:23Z'
+updated_date: '2026-12-21T10:45:21Z'
 labels:
   - enterprise
   - business
@@ -16,6 +16,9 @@ references:
 documentation:
   - https://www.rfc-editor.org/info/rfc4511/
   - https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/product-evidence/enterprise-access-and-protection.md
 ordinal: 46000
 ---
 
@@ -50,4 +53,6 @@ E3, OpenLDAP: [auth-work-ldap 50588477527](https://github.com/Djoe-Denne/IAMRust
 PR #162: Backend k6 E2E: required. E1–E3: The AD protocol journey uses an isolated LDAPS simulator with real WorkConnect, IAM, OAuthConnect and Hive. OpenLDAP remains a separate control. Actual Microsoft AD DS qualification remains Unverified.
 
 PR #162, E1-E3. Backend k6 E2E: required. The [isolated campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed real OpenLDAP and the synthetic AD protocol profile. A linked employee retained the same account after rename. A same-name foreign identity, a deleted and recreated object and incomplete provider proof opened no session. The writer held no provider credentials. Keep this story open for the real Microsoft AD DS qualification in STORY-025.01.
+
+Backend k6 E2E: required and passed. [CI 50779329933](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933) and [deployed k6 50780055391](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391), attempt 1, verified PR #163 head 7fa2b2d1 on base 91d9397c as 9a8a267b. E1–E3: A verified work identity, explicit association and local factor reached the requested account. Disabled, out-of-scope, unavailable and conflicting identities opened no session. The IAM writer retained no upstream credentials.
 <!-- SECTION:NOTES:END -->

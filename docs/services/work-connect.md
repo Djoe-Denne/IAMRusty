@@ -105,8 +105,8 @@ account replacement for a real deployment.
 
 Keep the ordinary browser redirect. IAM and the gateway must never accept
 a device username, proxy identity header or Kerberos ticket as proof. IAM
-does not receive work passwords. If the provider cannot confirm identity, start another
-attempt using an available method. A new identity still requires explicit
+does not receive work passwords. If the provider cannot confirm identity,
+start another attempt using an available method. A new identity requires explicit
 signup or linking; IAM may require a local factor.
 
 Qualification requires the managed browser and a separate interactive control.
@@ -163,6 +163,36 @@ validity and the user's explicit link separately. If a candidate fails,
 keep the active version and review its exact callback, CA and directory
 scope. See [user and administrator steps](../functional/work-sign-in.md)
 and the [admission contract](../contracts/organization-connections.md).
+
+### Diagnose a failed Samba connection
+
+1. **Before a form opens:** verify the mounted reader password and active
+   configuration revision. After rotation, every serving instance must have
+   revalidated the same credential. Check the endpoint's certificate against
+   the configured CA and DNS name.
+2. **During directory authentication:** the people filter must return exactly
+   one eligible normal user. Both binds use `<GUID=…>`. For the Samba profile
+   the controller must echo the Who Am I OID, return the configured domain
+   and selected `sAMAccountName`, and expose its authenticated user's SID at
+   index zero of the RootDSE `tokenGroups` response. The reader repeats the
+   original search on that TLS connection. Check the controller version and
+   attribute visibility if the identities disagree. Never accept a matching
+   group SID or retry a different bind format.
+3. **During integrated sign-in:** check browser policy, the domain ticket,
+   the provider's HTTP service principal and its clock. For an MIT Kerberos
+   provider with a read-only root, give the service a private writable
+   [replay cache](https://web.mit.edu/kerberos/krb5-1.20/doc/basic/rcache_def.html).
+   A provider can receive Negotiate and still return 401 if that cache
+   cannot be written. Keep replay protection enabled. A provider challenge
+   without a confirmed identity must leave the browser signed out. A successful
+   provider return can still require an explicit account link or local MFA.
+4. **After sign-in:** use the directory writer's last complete revision and
+   the [current authorization decision](../functional/work-sign-in.md#check-a-departure-or-return).
+   The sign-in result alone says nothing about group membership.
+
+For a support report, retain the stage, UTC interval, versions, closed
+outcome and whether the identity checks agreed. Exclude usernames, SIDs,
+GUIDs, callback URLs, ticket caches, passwords and directory responses.
 
 ## Metrics
 

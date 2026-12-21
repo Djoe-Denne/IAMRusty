@@ -4,13 +4,14 @@ title: >-
 category: navigation
 tags: [index, navigation, wiki]
 summary: >-
-  Find oodhive company setup, KMS and password rotation, directory access and recovery, alongside architecture, runtime and testing notes.
+  Find oodhive company setup, Samba AD and browser sign-in, directory access, key recovery and the evidence for protected private projects.
 provenance:
   extracted: 0.92
   inferred: 0.07
   ambiguous: 0.01
-updated: 2026-12-20
+updated: 2026-12-21
 sources:
+  - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/iamrusty/concepts/password-verification-and-rotation.md
   - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
@@ -53,7 +54,8 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 ## Company setup and recovery
 
 - [[projects/aiforall/concepts/organization-project-protection|Create an organization and register a KMS]] — Choose the key owner, verify a reference, rotate versions and check backups.
-- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Connect employees and manage access]] — Configure sign-in, enroll a directory, map groups and check departures or returns.
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Connect employees and manage access]] — Choose Samba AD, OpenLDAP or federation, reuse a work session, map groups and verify departures.
+- [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023 delivery evidence]] — Trace sign-in, withdrawal and project protection to their deployed and browser checks.
 - [[projects/iamrusty/concepts/password-verification-and-rotation|Passwords and IAM key rotation]] — Change a password, recover an account and understand the limited overlap between key versions.
 
 ## Delivery and operations

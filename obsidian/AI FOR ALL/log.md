@@ -4,6 +4,7 @@ title: >-
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
@@ -23,7 +24,7 @@ provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # Wiki Log
@@ -395,3 +396,5 @@ updated: 2026-12-20
 - [2026-12-20T10:35:00Z] CROSS_LINK scope="6 touched wiki pages" new_pages=2 links_verify=true taxonomy="absent; canonical existing tags reused (<=5 per page)"
 - [2026-12-20T15:58:00Z] WIKI_UPDATE project=aiforall source_commit=9c25f5e6 pages_created=2 pages_updated=10 scope="Organization creation, KMS references, project key rotation and backups, work sign-in, managed directory access, browser sessions and IAM password verification" full_project_sync=false
 - [2026-12-20T15:58:00Z] CROSS_LINK scope="Company setup, work access and password protection linked from the vault, project and service indexes" taxonomy="No local taxonomy; reused existing organizations, security, architecture and iam tags" managed_stories_changed=false
+- [2026-12-21T10:44:23Z] WIKI_UPDATE project=aiforall source_commit=7fa2b2d1 pages_created=1 pages_updated=9 full_project_sync=false scope="STORY-023: Samba AD sign-in and read-only imports, Kerberos browser SSO and fallback, effective withdrawal, organization keys and private project processing" evidence="CI 50779329933 and hosted k6 50780055391 on merge 9a8a267b; Microsoft interoperability remains unverified" source_cwd="."
+- [2026-12-21T10:44:23Z] CROSS_LINK scope="Linked [[projects/aiforall/product-evidence/enterprise-access-and-protection|enterprise qualification evidence]] from the vault, project and product indexes and related concepts" taxonomy="Reused existing tags" managed_stories="Maintained separately through the Backlog CLI"

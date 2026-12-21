@@ -90,6 +90,13 @@ To grant access, use [membership or invitations](../services/hive.md#membership-
 or [reviewed group rules](work-sign-in.md#grant-access-from-groups). A successful
 key test gives nobody new project permissions.
 
+**When someone loses access**, first check the scope. If one person can
+sign in but cannot open the project, check their [group rules and withdrawal
+status](work-sign-in.md#check-a-departure-or-return). If authorized editors
+can no longer open protected content, check the key status and the required
+versions before attempting recovery. Replacing a work connection cannot
+restore an unavailable key.
+
 ## Back up and check recovery
 
 Under **Sauvegardes applicatives**, choose **Créer une sauvegarde**. Record

@@ -37,6 +37,12 @@ Searching or summarizing uses the text of one authorized message. Each
 execution checks current access, even if you submitted the request earlier.
 Only the author may reopen a draft, run a summary request or read its result.
 
+Another authorized editor can read a posted message and its attachment.
+If you prepared a summary before access was withdrawn, the saved request
+cannot run until access and protection are available again. Keep your
+reference and ask the administrator to check both conditions. The summary
+uses sentences from the message; oodhive sends no text to an external model.
+
 ## Lecture (optionnellement authentifiée)
 
 - `GET /manifesto/api/projects` applies current permissions and successful

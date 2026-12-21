@@ -1,8 +1,10 @@
 # Enterprise access and custody delivery
 
-Baseline: `17a686b8f0bf778bbad2ea08c54c3ed41d2e8b33`. This record separates
-the current behavior, the revisions that supplied evidence and the remaining
-acceptance conditions.
+Baseline: `17a686b8f0bf778bbad2ea08c54c3ed41d2e8b33`. STORY-023 covers
+enterprise sign-in, directory access and organization encryption. The
+[final qualification](#samba-ad-and-managed-browser-evidence) uses Samba
+AD and a managed browser on Ubuntu. The earlier records below document
+what each preceding revision established.
 
 ## Sign-in
 
@@ -236,6 +238,64 @@ as `91d9397c`. On 2026-12-21 the owner selected Samba AD and a managed
 browser for STORY-025, STORY-028 and STORY-029. This replaces the earlier
 Microsoft lab prerequisite. Microsoft AD DS, Windows, Edge and Entra
 remain unverified. See [ADR 0424](../adr/0424-samba-ad-qualification.md).
+
+### Samba AD and managed browser evidence
+
+[PR #163](https://github.com/Djoe-Denne/IAMRusty/pull/163) tested head
+`7fa2b2d1` on base `91d9397c` as merge `9a8a267b`. The merge and the
+head share tree `70b26f30`. [CI attempt 1](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933)
+passed, including Clippy, WorkConnect tests and Sonar (99% new coverage,
+0% duplication). The four Playwright shards recorded 31, 31, 31 and 30
+distinct passes with no skips or retries. Six work-session journeys used
+the contract Twin to check automatic and interactive returns, a required
+local factor, first-use linking, a declined sign-in and password fallback
+after an unanswered challenge.
+
+[Hosted k6 attempt 1](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391)
+ran from 10:25 to 10:43 UTC on 2026-12-21 with k6 2.3.0 and Chrome for
+Testing 159.0.8154.112. All six isolated Kind shards used the same five
+producer artifacts, matched by ID and digest. All 18
+scenarios passed: 690 named checks and 757 k6 HTTP requests. The browser
+sandbox checks, SAN restoration, six campaign cleanups, six packaging
+cleanups and [final revision check](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391/job/156713857128)
+passed. The receipts showed no owned container still running.
+
+- **025 and 025.01:** the [AD shard](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391/job/156703831555)
+  passed 76 checks. Samba AD 4.19.5 recorded six successful user binds.
+  The linked account survived a rename and move within scope. The same
+  login at the independent LDAP authority, a disabled or out-of-scope
+  object, inconsistent evidence and a recreated identity did not inherit
+  the session or link. Reader rotation has separate native protocol coverage.
+- **028 and 028.01:** the KDC recorded one HTTP service ticket. Apache
+  challenged and authenticated four Dex callbacks: connection test, first
+  use, linking and sign-in. Removing the ticket left a fresh browser context
+  challenged. Password fallback required local MFA and conferred no new
+  membership. Logout left the old cookie inert. IAM recorded two distinct
+  links for one employee, no new account, no stored provider credentials
+  and no open employee or administrator session.
+- **029 and 029.02:** two complete Samba exports produced two sealed
+  publications. Source audit and object revisions confirmed read-only
+  imports. An interrupted read preserved the previous access decision.
+  Resumption established one effective withdrawal while the unrelated
+  organization remained accessible. The [independent LDAP shard](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391/job/156703831475)
+  passed all 217 checks, including SCIM, SAML and interactive OIDC.
+- **Organization protection:** the [custody shard](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391/job/156703831781)
+  passed 163 checks, including 128 in `auth-organization-custody`.
+  The three key modes, local summary processing, provider refusal and
+  recovery, application snapshots and isolated physical PostgreSQL restore
+  passed. The writers reported no prepared or unsettled protection records.
+
+The [independent reviews](https://github.com/Djoe-Denne/IAMRusty/pull/163#issuecomment-7907490113)
+and follow-ups for [replay protection](https://github.com/Djoe-Denne/IAMRusty/pull/163#issuecomment-7908220181)
+and [fallback logout](https://github.com/Djoe-Denne/IAMRusty/pull/163#issuecomment-7908969407)
+cover the implementation and subsequent test corrections.
+
+This completes all 12 stories and 17 technical tasks in the approved
+scope of STORY-023. Successful directory and
+Kerberos exchanges used the isolated Samba controller. The managed Ubuntu
+browser and [proposed Samba profile](../adr/0424-samba-ad-qualification.md)
+define the interoperability boundary. A Microsoft AD DS controller, Windows
+device, Edge and Entra tenant were outside the run.
 
 ## Password verification and transport
 

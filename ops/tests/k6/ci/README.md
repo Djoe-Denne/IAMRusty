@@ -191,6 +191,11 @@ must record the refused operation, preserve the prior verification time and
 require explicit restoration. This models deferred submission by a client;
 the native test also defers a task inside the process. A failed campaign
 may report the last committed mode, operation and outcome from a closed list.
+If the next administrative response fails validation, `custody_invalid_status`
+records its HTTP status (`0` if no response arrived). Check both observations:
+the last committed operation can precede the failure. No response body or
+snapshot reference enters the diagnostic.
+
 The parent temporarily blocks confirmation of the second enterprise
 revision with a check constraint on the disposable Hive writer. It first
 verifies the original publication. While the constraint is active, the
@@ -594,6 +599,11 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   OpenLDAP jobs require independent clusters and distinct browser receipts.
   This campaign supplies no Windows device or Microsoft DC verdict.
 
+Before any scenario, `load:kind:application-images` allows up to 480 seconds
+to import the four saved application images into the owned cluster. A
+timeout at this stage is an infrastructure failure. The 30-minute job limit
+and the scenario and shard budgets still apply.
+
 The AD shard builds its [third-party peer image](Dockerfile.samba) from the
 pinned Ubuntu base. All domain data is generated in memory-backed Pod volumes.
 Samba runs as a non-root user with only LDAP and the KDC on loopback. A
@@ -620,10 +630,20 @@ Do not install this policy on a workstation. At the provider, Apache
 [authenticates with Kerberos](https://github.com/gssapi/mod_auth_gssapi)
 and clears client-supplied identity headers before the
 [Dex connector](https://dexidp.io/docs/connectors/authproxy/) on Pod
-loopback. Require four challenged callbacks (Test, first use, Link and
+loopback. Its root filesystem is read-only. Point `KRB5RCACHEDIR` to the
+provider's private memory-backed `/tmp` so [MIT Kerberos can record replays](https://web.mit.edu/kerberos/krb5-1.20/doc/basic/rcache_def.html).
+The parent checks that the cache exists and is nonempty without reading
+its contents. If an attempted Negotiate exchange keeps returning 401,
+check that storage before changing credentials or browser policy.
+
+Require four challenged callbacks (Test, first use, Link and
 MFA-protected login), then remove the browser's ticket. A fresh context
 must remain challenged. A separate password login still requires MFA and
-cannot grant membership. The LDAP shard retains interactive Dex consent.
+cannot grant membership. After fallback, require a private `204` logout
+response, a retained secure HttpOnly cookie and a fresh account challenge
+refused with `403` and `no-store`. This verifies that the old reference
+is inert under the [IAM session contract](../../../../docs/contracts/iam-browser-session.md).
+The LDAP shard retains interactive Dex consent.
 Never publish ticket caches, service keys, raw audit logs or callback URLs.
 
 Each shard runs independent `always()` cleanup and uploads only the 12

@@ -217,6 +217,24 @@ covers refused access, interrupted confirmation and partial loss.
 
 ## Connect a company directory
 
+### Choose a sign-in path
+
+- **Direct directory login:** use WorkConnect with verified LDAPS. For
+  OpenLDAP, register `protocol = "ldap"`. For Samba AD, use `protocol = "ad"`
+  in IAM, `type = "ad_ds"` in WorkConnect and the controller's exact
+  [NetBIOS domain](../../services/WorkConnect/README.md#active-directory-over-ldaps).
+  The login reader needs visibility into the eligible people subtree.
+- **Reuse a domain session:** register the organization's OIDC provider
+  separately. It validates the browser's Kerberos proof for its own HTTP
+  service. IAM receives a verified provider identity through OAuthConnect.
+  Enabling a directory connection alone does not enable this flow.
+
+Give each connection a distinct label, issuer, slug and authority history.
+A person who uses both paths must confirm each link to the same oodhive
+account. Keep an independent recovery method available where policy permits.
+
+### Activate sign-in before synchronization
+
 1. Configure the [approved sign-in registration](../services/work-connect.md#client-and-gateway).
    LDAP and SAML go through WorkConnect; native OIDC goes directly through
    OAuthConnect. Coordinate the exact issuer, organization, slug, client and
@@ -228,7 +246,8 @@ covers refused access, interrupted confirmation and partial loss.
    `directory_enrollment.enabled` and `directory_enrollment.provisioning`.
    Use separate credentials for closing local administration and reading
    IAM links. Keep WorkConnect control and SCIM off the public gateway.
-3. Select one approved source for the population: a [sealed OpenLDAP export](../contracts/controlled-directory-provisioning.md#sealed-openldap-export-profile)
+3. Select one approved source for the population: a [sealed OpenLDAP export](../contracts/controlled-directory-provisioning.md#sealed-openldap-export-profile),
+   a [sealed Samba AD export](../contracts/controlled-directory-provisioning.md#active-directory-qualification)
    or a [private SCIM registration](../contracts/scim.md). Give the administrator
    `profile_id` and `binding_id` for **Profil de la source** and **Population**.
    The browser operates on `/hive/api/organizations/{organization_id}/directory-provisioning`.
@@ -244,6 +263,15 @@ covers refused access, interrupted confirmation and partial loss.
    and UUID. Require `effective` from the authority. Queue delivery and an
    unavailable decision cannot establish withdrawal. Recovery requires newer
    positive facts for that person, a live IAM link and explicit approval.
+
+For a Samba export, set `active_directory = true` on the `directory_exports`
+entry. Pin the export endpoint, CA, suffix and a provisioning-only reader
+outside that suffix. Keep the search reader, export reader and manifest
+producer separate. Publish the exact export UUID on the suffix and supply
+the matching manifest through the trusted operator channel. Include the
+primary groups of all selected people. If the reader reports an incomplete
+cut, preserve the last publication and inspect the source before retrying.
+Never generate the expected digest from the reader's partial result.
 
 ## Qualify Samba AD and integrated sign-in
 

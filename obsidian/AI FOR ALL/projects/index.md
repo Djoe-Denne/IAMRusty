@@ -4,13 +4,14 @@ title: >-
 category: navigation
 tags: [index, projects, navigation]
 summary: >-
-  Navigate the service hubs, shared RustyCog baseline, organization setup, directory access and IAM password rotation.
+  Navigate the service hubs, shared RustyCog baseline, organization protection, managed sign-in and directory access evidence.
 provenance:
   extracted: 0.9
   inferred: 0.08
   ambiguous: 0.02
-updated: 2026-12-20
+updated: 2026-12-21
 sources:
+  - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/iamrusty/concepts/password-verification-and-rotation.md
@@ -26,7 +27,7 @@ Use this page to navigate service hubs. Each project page links to its local con
 
 - [[projects/oauthconnect/oauthconnect]] — authenticator OAuth/OIDC multi-instances ; clés/JWKS/rotation/TLS, service distinct des comptes IAM.
 
-- [[projects/aiforall/aiforall|oodhive]] - Platform-level map across services, shared SDKs, local development flow, and roadmap.
+- [[projects/aiforall/aiforall|oodhive]] — Platform map and [[projects/aiforall/product-evidence/enterprise-access-and-protection|enterprise access and protection evidence]] across services.
 - [[projects/hive/hive]] - Organization domain service and integration workflows.
 - [[projects/hive-events/hive-events]] - Shared event contracts for the Hive domain.
 - [[projects/iamrusty/iamrusty]] - IAM and OAuth service architecture and runtime notes.

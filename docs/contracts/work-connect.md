@@ -42,12 +42,13 @@ another name form, query another directory or import groups on failure.
 
 The operator can select the [Samba AD profile](../adr/0424-samba-ad-qualification.md)
 with an explicit `samba_domain`. Bind the reader and user by GUID DN.
-Require an exact `u:DOMAIN\account` response for the selected account and
+Require `responseName = 1.3.6.1.4.1.4203.1.11.3` on the Who Am I response,
+an exact `u:DOMAIN\account` value for the selected account and
 the authenticated user SID at the start of Samba's RootDSE session token.
 Check the second reader lookup against the original GUID, SID and account.
 The SID's position is specific to Samba. An unordered set, group membership,
 SID history and name-only proof are insufficient. Without that setting,
-use a braced GUID and require a SID-valued Who Am I.
+use a braced GUID and require a SID-valued Who Am I with no `responseName`.
 
 The isolated Samba qualification must cover UPN and short login,
 renaming and moving the same user inside the scope, deletion and recreation
