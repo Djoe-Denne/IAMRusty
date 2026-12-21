@@ -619,6 +619,63 @@ class WorkflowTests(unittest.TestCase):
         cls.workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         cls.jobs = cls.workflow["jobs"]
 
+    def test_browser_dependencies_use_ubuntu_sources_only_in_the_install_step(self):
+        k6 = yaml.load((ROOT / ".github/workflows/k6-e2e.yml").read_text(), Loader=yaml.BaseLoader)
+        for job, command in (
+            (self.jobs["web-e2e"], "npx --no-install playwright install --with-deps chromium"),
+            (self.jobs["web"], "npx --no-install playwright install --with-deps chromium"),
+            (k6["jobs"]["e2e"], "sudo apt-get update"),
+        ):
+            step, = [s for s in job["steps"] if command in s.get("run", "")]
+            self.assertEqual(job["runs-on"], "ubuntu-24.04")
+            directory = ROOT / step.get("working-directory", ".")
+            lines = step["run"].strip().splitlines()
+            self.assertTrue(lines[0].startswith("source "), "scope APT before the browser installer")
+            self.assertEqual((directory / lines[0].removeprefix("source ")).resolve(), ROOT / "ops/ci/browser-apt.sh")
+            self.assertTrue(lines[1].startswith(command))
+            self.assertNotIn("continue-on-error", step)
+        script = (ROOT / "ops/ci/browser-apt.sh").read_text(encoding="utf-8")
+        self.assertIn('Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";', script)
+        self.assertIn('Dir::Etc::sourceparts "-";', script)
+        self.assertNotRegex(script.lower(), r"allowunauthenticated|allowinsecurerepositories|trusted=yes|-delete")
+
+    def test_browser_apt_scope_is_removed_on_success_and_failure(self):
+        bash = os.environ.get("AIFORALL_BASH") or (shutil.which("bash") if os.name != "nt" else None)
+        if not bash:
+            self.skipTest("An explicit Git Bash is required on Windows")
+        # No external commands, privileged operations or host files. Model
+        # only the Ubuntu release and the root-owned temporary fragment.
+        script = r"""
+        PATH=/no-external-programs
+        grep() { [[ $* == '-qx VERSION_CODENAME=noble /etc/os-release' ]]; }
+        test() { [[ $* == '-s /etc/apt/sources.list.d/ubuntu.sources' ]]; }
+        fragment=/etc/apt/apt.conf.d/99oodhive-browser-12345678
+        sudo() {
+            case "$*" in
+                'mktemp /etc/apt/apt.conf.d/99oodhive-browser-XXXXXXXX') echo "$fragment" ;;
+                "tee $fragment") while IFS= read -r line; do echo "$line" >&2; done ;;
+                "rm -- $fragment") echo released ;;
+                *) return 44 ;;
+            esac
+        }
+        source ops/ci/browser-apt.sh
+        echo installing
+        exit "$1"
+        """
+        for runner, result in (("github-hosted", 0), ("github-hosted", 41), ("self-hosted", 0)):
+            with self.subTest(runner=runner, result=result):
+                env = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT=runner, RUNNER_OS="Linux",
+                           BASH_ENV="", ENV="")
+                observed = subprocess.run([bash, "--noprofile", "--norc", "-c", script, "test", str(result)],
+                                          cwd=ROOT, env=env, text=True, capture_output=True, timeout=10)
+                if runner == "self-hosted":
+                    self.assertEqual((observed.returncode, observed.stdout), (1, ""))
+                    self.assertNotIn("Dir::Etc", observed.stderr)
+                else:
+                    self.assertEqual(observed.returncode, result)
+                    self.assertEqual(observed.stdout.splitlines(), ["installing", "released"])
+                    self.assertIn("Binary::apt-get", observed.stderr)
+
     def test_coverage_and_clippy_start_directly_after_plan_without_build_or_fmt_barriers(self):
         self.assertIn("matrices", self.jobs["plan"]["outputs"])
         for service in ("iam", "telegraph", "hive", "manifesto", "oauth", "work-connect", "sentinel",

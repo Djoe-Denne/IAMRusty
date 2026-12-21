@@ -112,7 +112,9 @@ jobs:
         run: npm --prefix web ci --ignore-scripts
       - name: Install Chromium for Playwright browser coverage
         working-directory: web
-        run: npx --no-install playwright install --with-deps chromium
+        run: |
+          source ../ops/ci/browser-apt.sh
+          npx --no-install playwright install --with-deps chromium
       - name: Run isolated Playwright shard and remap browser coverage
         env:
           WEB_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
@@ -271,7 +273,9 @@ jobs:
         run: docker build --tag aiforall-web:ci --file runtime/web/Dockerfile .
       - name: Install Chromium
         working-directory: web
-        run: npx --no-install playwright install --with-deps chromium
+        run: |
+          source ../ops/ci/browser-apt.sh
+          npx --no-install playwright install --with-deps chromium
       - name: Start the smoke edge and IAM fixture
         run: |
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2

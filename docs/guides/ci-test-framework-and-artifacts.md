@@ -91,6 +91,13 @@ merging. When a new case exceeds the 32-test shard budget, add the next
 contiguous index to `web-e2e.strategy.matrix.shard` and run the
 [local shard commands](../../web/README.md#browser-journeys) with the new total.
 
+The Playwright shards, Web smoke job and k6 host-library step use the hosted
+Ubuntu 24.04 runner's [Ubuntu sources](https://ubuntu.com/server/docs/how-to/software/package-management/).
+The [step-local APT configuration](../../ops/ci/browser-apt.sh) also applies
+to the privileged shell that [Playwright starts for system dependencies](https://playwright.dev/docs/browsers#install-system-dependencies).
+It leaves the configured repositories and signature checks intact, excludes
+unrelated vendor feeds from these installs and is removed when the step exits.
+
 ### Weighted LPT sharding and batched `cargo llvm-cov`
 
 - **`lpt_partition` (`ops/ci/pipeline.py`)**: Integration binaries are sorted by descending empirical runtime weight (`TARGET_WEIGHTS`, e.g. `auth_totp`: 160, `auth_password_reset`: 105, `browser_recovery_race`: 55) with deterministic `(package, target)` tie-breaking, and greedily assigned to the lightest shard. On `IAMRusty`, all five shards balance within `252–254` weight units (measured hosted wall-clock: `4m31s` to `6m33s`, down from `14m36s`).
