@@ -1,11 +1,13 @@
 // Real organization owners and a separate, one-use operator channel. The
 // browser-bound clients never receive provider credentials or a provider URL.
 import http from 'k6/http';
+import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { browserSession, identity, json, logoutConfirmed, noStore, record, tokenless } from '../../lib/browser-session.js';
 
 const CASE = 'auth-organization-custody';
+const invalidStatus = new Gauge('custody_invalid_status');
 const contract = scenarioContract(CASE);
 const target = campaignTarget();
 const projectRoot = '/manifesto/api/projects';
@@ -81,6 +83,7 @@ function admin(client, organization, mode) {
         || !Number.isSafeInteger(body.generation) || body.generation < 1 || body.generation < generation
         || (action && body.generation !== generation + 1)
         || /private-sentinel|vault:v|bao:v|https?:|wrapped|ciphertext|token_file|ca_file|probe/.test(response.body)) {
+      invalidStatus.add(response.status);
       throw new Error('CUSTODY_RECEIPT_INVALID');
     }
     generation = body.generation;
@@ -419,4 +422,11 @@ export default async function () {
   contract.finish();
 }
 
-export function handleSummary(data) { return contract.summary(data); }
+export function handleSummary(data) {
+  const summary = contract.summary(data);
+  const status = data.metrics.custody_invalid_status?.values?.value;
+  if (Number.isInteger(status)) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.custody.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, status });
+  }
+  return summary;
+}

@@ -859,6 +859,10 @@ class Campaign:
                 if case == evidence.CUSTODY_CASE and child.cleanup is True:
                     from custody_lab import failure_observation
                     process["custody_observation"] = failure_observation(self)
+                    invalid = read_response_receipt(
+                        output / "private/summary.json.custody.json", self.state["run_id"], case, set())
+                    if invalid is not None:
+                        process["custody_invalid_status"] = invalid["status"]
                 if case == evidence.AD_CASE and child.cleanup is True:
                     process["domain_readiness"] = read_domain_readiness(
                         output / "private/summary.json.domain.json", self.state["run_id"])
@@ -1028,11 +1032,12 @@ class Campaign:
         self.secret(self.state["name"] + "-idp-config", {"provider.json": json.dumps(provider)})
         fixtures = json.loads((HERE / "fixtures.lock.json").read_text())
         images = {role: item["tag"] for role, item in self.state["images"]["roles"].items()} | {role: fixtures[role] for role in ("envoy", "idp")}
+        self.state["stage"] = "load:kind:application-images"
         self.r.cli(
             "kind",
             ["load", "docker-image", "--name", self.state["cluster"],
              *(images[role] for role in ("iam", "oauth", "ext-authz", RECOVERY_ROLE))],
-            timeout=240,
+            timeout=480,
         )
         envoy = yaml.safe_load((HERE / "config/envoy.yaml").read_text())
         late_check.add_listener(envoy)

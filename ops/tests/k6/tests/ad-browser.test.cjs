@@ -91,3 +91,38 @@ test('only clean Kerberos readiness challenges can wait for Chromium initializat
     assert.equal(closed, responses.length);
   }
 });
+
+test('password fallback ends with a retained cookie and a refused account challenge', async () => {
+  const fallback = source.slice(source.indexOf('async function withoutTicket('), source.indexOf('async function rejected('));
+  const oauth = fs.readFileSync(path.join(__dirname, '../lib/browser-oauth.js'), 'utf8');
+  const logout = oauth.slice(oauth.indexOf('async function confirmedBrowserLogout('), oauth.indexOf('export function authorization('));
+  const origin = 'https://work.example.invalid';
+  const cookie = { name: '__Host-oodhive_session', httpOnly: true, secure: true, path: '/' };
+  for (const [retained, challenge, accepted] of [[true, 403, true], [false, 403, false], [true, 200, false]]) {
+    let active = false;
+    let probes = 0;
+    const page = { goto: async () => {}, evaluate: (fn, arg) => fn(arg) };
+    const context = { cookies: async () => active && retained ? [cookie] : [] };
+    const run = vm.runInNewContext(`${logout}\n${fallback}\nwithoutTicket`, {
+      inBrowser: callback => callback(page, context), location: { origin },
+      fetch: async (target, options) => {
+        assert.equal(target, '/iam/api/browser/session-challenge');
+        assert.equal(JSON.parse(options.body).operation, 'account');
+        probes++;
+        return new Response('', { status: challenge, headers: { 'cache-control': 'no-store' } });
+      },
+    });
+    const ok = async () => true;
+    const h = {
+      origin, press: ok, until: ok, passwordPage: ok, ready: ok, account: ok,
+      signedOut: async ctx => !(await ctx.cookies()).length,
+      submitFactor: async () => { active = true; },
+      bound: async (_, method) => method === 'POST' ? { status: 204, private: true } : { status: 403 },
+      expect: (name, value) => assert.ok(value, name),
+    };
+    const attempt = run({}, h, 'entry', {}, 'factor');
+    if (accepted) await attempt;
+    else await assert.rejects(attempt, /kerberos-fallback-end/);
+    assert.equal(probes, Number(retained));
+  }
+});

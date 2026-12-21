@@ -1,6 +1,7 @@
 // Real Samba AD and Kerberos-backed Dex. Only malformed evidence and an
 // interrupted page use scripted responses. All users belong to this run.
 import { browser } from 'k6/browser';
+import { confirmedBrowserLogout } from './browser-oauth.js';
 import { browserSession, identity, logoutConfirmed } from './browser-session.js';
 import { adPhase } from './directory-phase.js';
 import { access, grant } from './managed-directory.js';
@@ -96,7 +97,7 @@ async function withoutTicket(fixture, h, entry, provider, factor) {
     const denied = await h.bound(page, 'GET', `/hive/api/organizations/${fixture.organization}`, null);
     h.expect('kerberos-fallback-no-grant', denied.status === 403 && !denied.value?.id);
     const ended = await h.bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
-    h.expect('kerberos-fallback-end', ended.status === 204 && await h.signedOut(context));
+    h.expect('kerberos-fallback-end', await confirmedBrowserLogout(page, context, h.origin, ended));
   });
 }
 
