@@ -366,6 +366,12 @@ async fn call_account_over_mtls(
     .0
 }
 
+async fn write_pem_async(dir: &std::path::Path, name: &str, pem: &str) -> String {
+    let p = dir.join(name);
+    tokio::fs::write(&p, pem).await.expect("write pem");
+    p.to_string_lossy().into_owned()
+}
+
 async fn start_account_mtls_server(
     dir: &std::path::Path,
 ) -> (
@@ -375,7 +381,7 @@ async fn start_account_mtls_server(
     rcgen::KeyPair,
 ) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    std::fs::create_dir_all(dir).expect("temp dir");
+    tokio::fs::create_dir_all(dir).await.expect("temp dir");
     let (ca, ca_key) = new_test_ca();
     let (srv, srv_key) = sign_test_leaf(
         "iam-service",
@@ -383,19 +389,14 @@ async fn start_account_mtls_server(
         &ca,
         &ca_key,
     );
-    let write = |name: &str, pem: &str| -> String {
-        let p = dir.join(name);
-        std::fs::write(&p, pem).expect("write pem");
-        p.to_string_lossy().into_owned()
-    };
     let cfg = rustycog::config::ServerConfig {
         host: "127.0.0.1".into(),
         port: 0,
         tls_enabled: true,
         tls_port: 0,
-        tls_cert_path: write("s.crt", &srv.pem()),
-        tls_key_path: write("s.key", &srv_key.serialize_pem()),
-        tls_client_ca_path: write("ca.crt", &ca.pem()),
+        tls_cert_path: write_pem_async(dir, "s.crt", &srv.pem()).await,
+        tls_key_path: write_pem_async(dir, "s.key", &srv_key.serialize_pem()).await,
+        tls_client_ca_path: write_pem_async(dir, "ca.crt", &ca.pem()).await,
         tls_require_client_cert: true,
     };
     let (server, reload) = rustycog::http::start_workload_router_owned(
@@ -419,7 +420,7 @@ async fn stop_mtls_server(mut server: rustycog::http::OwnedHttpServer, dir: &std
         .expect("budget"),
     );
     server.join().await.expect("clean shutdown");
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = tokio::fs::remove_dir_all(dir).await;
 }
 
 #[tokio::test]
@@ -530,8 +531,12 @@ async fn workload_tls_live_rotation_and_expiry_telemetry_preserve_iam_admission(
         &ca,
         &ca_key,
     );
-    std::fs::write(dir.join("s.crt"), next_srv.pem()).expect("rotate cert");
-    std::fs::write(dir.join("s.key"), next_srv_key.serialize_pem()).expect("rotate key");
+    tokio::fs::write(dir.join("s.crt"), next_srv.pem())
+        .await
+        .expect("rotate cert");
+    tokio::fs::write(dir.join("s.key"), next_srv_key.serialize_pem())
+        .await
+        .expect("rotate key");
     reload.reload().expect("hot reload short-lived cert");
     assert!(reload.workload_cert_expiry_seconds() > 0);
     let call = AccountCall {
