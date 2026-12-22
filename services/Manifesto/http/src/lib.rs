@@ -327,10 +327,41 @@ pub async fn create_app_routes(
     probe: Arc<ReadinessProbe>,
     budget: SharedBudget,
 ) -> anyhow::Result<()> {
-    rustycog::http::serve_router(
-        create_prefixed_router(state, grant_snapshot_auth, runtime_origin_auth, probe)
-            .layer(Extension(budget)),
+    create_app_routes_with_private(
+        state,
+        grant_snapshot_auth,
+        runtime_origin_auth,
         config,
+        probe,
+        budget,
+        None,
     )
     .await
+}
+
+/// Start Manifesto HTTP routes with optional private mTLS-only routes.
+///
+/// # Errors
+/// Refuses private routes when client certificate verification is disabled.
+pub async fn create_app_routes_with_private(
+    state: AppState,
+    grant_snapshot_auth: Arc<UserIdExtractor>,
+    runtime_origin_auth: RuntimeServiceOriginAuth,
+    config: ServerConfig,
+    probe: Arc<ReadinessProbe>,
+    budget: SharedBudget,
+    private_routes: Option<Router>,
+) -> anyhow::Result<()> {
+    let mut router = create_prefixed_router(state, grant_snapshot_auth, runtime_origin_auth, probe)
+        .layer(Extension(budget));
+    if let Some(extra) = private_routes {
+        anyhow::ensure!(
+            config.tls_enabled
+                && config.tls_require_client_cert
+                && !config.tls_client_ca_path.trim().is_empty(),
+            "Private authorization routes require verified TLS client certificates"
+        );
+        router = router.merge(extra);
+    }
+    rustycog::http::serve_router(router, config).await
 }

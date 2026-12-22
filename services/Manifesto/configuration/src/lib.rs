@@ -64,6 +64,43 @@ pub struct ManifestoConfig {
     /// Apparatus binding grant snapshot settings (distinct from `[auth.jwt]`).
     #[serde(default)]
     pub apparatus: ApparatusConfig,
+
+    /// Private authorization journal routes and Redis Pub/Sub cache invalidation.
+    #[serde(default)]
+    pub authorization: Option<AuthorizationJournalConfig>,
+}
+
+/// Private Hive authorization reader endpoint for cross-service revalidation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveAuthorizationReaderConfig {
+    pub origin: String,
+    pub ca_file: String,
+    pub identity_file: String,
+}
+
+/// Redis TLS + ACL configuration for authorization wake Pub/Sub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WakeRedisConfig {
+    pub redis_url: String,
+    pub username: String,
+    pub password_file: String,
+    pub ca_file: String,
+    pub channel: String,
+    #[serde(default)]
+    pub hive_channel: Option<String>,
+}
+
+/// Private authorization journal transport and cache invalidation settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationJournalConfig {
+    pub sentinel_san: String,
+    #[serde(default)]
+    pub hive_reader: Option<HiveAuthorizationReaderConfig>,
+    #[serde(default)]
+    pub wake: Option<WakeRedisConfig>,
 }
 
 /// Separate authenticated capabilities on the same verified Hive origin.

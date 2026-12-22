@@ -899,3 +899,120 @@ async fn member_repository_counts_and_lists_zero_members_for_an_empty_organizati
         [] as [hive_domain::OrganizationMember; 0]
     );
 }
+
+async fn assert_hive_authority_proof(
+    authority: &hive_infra::authorization::HiveAuthorizationAuthority,
+    org_id: Uuid,
+    user: Uuid,
+    ev: &authorization_journal::OrganizationEvidence,
+) {
+    use rustycog::permission::{
+        PermissionAuthority, PermissionProof, PermissionRequest, PermissionScope, PrincipalRef,
+        RevalidatedDecision, ScopeVersion,
+    };
+
+    let sub = common::browser_subject(user);
+    let res = ResourceRef::new("organization", org_id);
+    let req = PermissionRequest {
+        subject: &sub,
+        action: Permission::Write,
+        resource: res,
+    };
+    assert_eq!(authority.dependencies(req), Some(vec![]));
+    let scopes = vec![
+        ScopeVersion {
+            scope: PermissionScope::Resource(res),
+            committed: 0,
+            projected: 0,
+        },
+        ScopeVersion {
+            scope: PermissionScope::Principal {
+                resource: res,
+                principal: PrincipalRef::new(TEST_JWT_ISSUER, user).unwrap(),
+            },
+            committed: 0,
+            projected: 0,
+        },
+    ];
+    let proof_write = authority.revalidate(req, &scopes, false).await.unwrap();
+    let expected_versions = vec![
+        ScopeVersion {
+            scope: scopes[0].scope.clone(),
+            committed: u64::try_from(ev.resource.committed).unwrap(),
+            projected: u64::try_from(ev.resource.projected).unwrap(),
+        },
+        ScopeVersion {
+            scope: scopes[1].scope.clone(),
+            committed: u64::try_from(ev.principal.unwrap().committed).unwrap(),
+            projected: u64::try_from(ev.principal.unwrap().projected).unwrap(),
+        },
+    ];
+    assert_eq!(
+        proof_write,
+        PermissionProof::new(
+            req,
+            RevalidatedDecision::Authoritative(true),
+            expected_versions,
+        )
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn hive_authorization_authority_proves_and_revalidates_writer_state() {
+    use authorization_journal::{Level, OrganizationProof, Principal, Question, Target};
+    use hive_infra::authorization::HiveAuthorizationAuthority;
+
+    let (fixture, base, client, openfga) = Box::pin(common::setup_test_server()).await.unwrap();
+    let owner = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner)
+        .await
+        .unwrap();
+    authorize(&openfga, owner, org.id).await;
+    let url = format!("{base}/api/organizations/{}/members", org.id);
+    add_read_member(&client, &url, &owner, org.id, user).await;
+    patch_roles(
+        &client,
+        &format!("{url}/{user}"),
+        &owner,
+        &json!({"roles": roles(org.id, "Write")}),
+    )
+    .await;
+
+    let authority = HiveAuthorizationAuthority::new(fixture.db());
+    let principal = Principal {
+        issuer: TEST_JWT_ISSUER.to_owned(),
+        subject: user,
+    };
+    let ev = authority
+        .prove(Question {
+            target: Target::Organization(org.id),
+            action: Permission::Write,
+            organization: org.id,
+            principal: Some(principal.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ev.level, Some(Level::Write));
+    assert!(ev.principal.unwrap().committed >= 2);
+    assert_hive_authority_proof(&authority, org.id, user, &ev).await;
+
+    patch_roles(
+        &client,
+        &format!("{url}/{user}"),
+        &owner,
+        &json!({"roles": roles(org.id, "Read")}),
+    )
+    .await;
+    let ev_after = authority
+        .prove(Question {
+            target: Target::Organization(org.id),
+            action: Permission::Write,
+            organization: org.id,
+            principal: Some(principal),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ev_after.level, Some(Level::Read));
+}

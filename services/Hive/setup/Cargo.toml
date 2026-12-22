@@ -10,6 +10,7 @@ license.workspace = true
 test-utils = []
 
 [dependencies]
+authorization-journal = { path = "../../../crates/authorization-journal", features = ["writer", "private-http", "redis-wake"] }
 delivery-envelope = { path = "../../../crates/delivery-envelope" }
 # All layers
 hive-domain = { path = "../domain" }
@@ -56,3 +57,5 @@ async-trait = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true }
 async-trait = { workspace = true }
+rcgen = { workspace = true }
+tempfile = { workspace = true }

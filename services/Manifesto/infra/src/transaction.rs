@@ -26,11 +26,34 @@ use crate::repository::{
 pub struct ProjectAuthorizationUnitOfWorkImpl {
     db: DbConnectionPool,
     outbox: OutboxRecorder,
+    wake: Option<authorization_journal::wake::WakePublisher>,
 }
 
 impl ProjectAuthorizationUnitOfWorkImpl {
     pub const fn new(db: DbConnectionPool, outbox: OutboxRecorder) -> Self {
-        Self { db, outbox }
+        Self {
+            db,
+            outbox,
+            wake: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_wake(mut self, wake: Option<authorization_journal::wake::WakePublisher>) -> Self {
+        self.wake = wake;
+        self
+    }
+
+    async fn finish_and_wake<T>(
+        &self,
+        txn: sea_orm::DatabaseTransaction,
+        result: Result<T, ApplicationError>,
+    ) -> Result<T, ApplicationError> {
+        let out = finish_txn(txn, result).await?;
+        if let Some(wake) = &self.wake {
+            wake.signal();
+        }
+        Ok(out)
     }
 }
 
@@ -77,23 +100,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         }
         .await;
 
-        match result {
-            Ok(created) => {
-                txn.commit().await.map_err(|e| {
-                    ApplicationError::Internal(format!("failed to commit transaction: {e}"))
-                })?;
-                Ok(created)
-            }
-            Err(error) => {
-                if let Err(rollback_error) = txn.rollback().await {
-                    tracing::error!(
-                        "failed to rollback Manifesto project creation transaction: {}",
-                        rollback_error
-                    );
-                }
-                Err(error)
-            }
-        }
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_project_with_events(
@@ -133,23 +140,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         }
         .await;
 
-        match result {
-            Ok(saved) => {
-                txn.commit().await.map_err(|e| {
-                    ApplicationError::Internal(format!("failed to commit transaction: {e}"))
-                })?;
-                Ok(saved)
-            }
-            Err(error) => {
-                if let Err(rollback_error) = txn.rollback().await {
-                    tracing::error!(
-                        "failed to rollback Manifesto project AuthZ transaction: {}",
-                        rollback_error
-                    );
-                }
-                Err(error)
-            }
-        }
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_member_with_permission_and_event(
@@ -188,23 +179,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         }
         .await;
 
-        match result {
-            Ok(saved) => {
-                txn.commit().await.map_err(|e| {
-                    ApplicationError::Internal(format!("failed to commit transaction: {e}"))
-                })?;
-                Ok(saved)
-            }
-            Err(error) => {
-                if let Err(rollback_error) = txn.rollback().await {
-                    tracing::error!(
-                        "failed to rollback Manifesto member AuthZ transaction: {}",
-                        rollback_error
-                    );
-                }
-                Err(error)
-            }
-        }
+        self.finish_and_wake(txn, result).await
     }
 
     async fn restore_or_insert_member_with_permission_and_event(
@@ -263,7 +238,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             load_member_permissions(&txn, saved).await
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn delete_project_with_events(
@@ -290,7 +265,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn replace_member_permissions_with_events(
@@ -332,7 +307,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             load_member_permissions(&txn, saved).await
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn remove_member_with_events(
@@ -356,7 +331,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn grant_permission_with_events(
@@ -389,7 +364,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             load_member_permissions(&txn, saved).await
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn revoke_permission_with_events(
@@ -417,7 +392,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn transfer_ownership_with_events(
@@ -490,7 +465,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             ))
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_component_with_events(
@@ -558,7 +533,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             Ok::<_, ApplicationError>(saved)
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn delete_component_with_events(
@@ -621,7 +596,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 }
 

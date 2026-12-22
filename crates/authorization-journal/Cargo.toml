@@ -8,18 +8,34 @@ description = "Ordered authorization evidence shared by Hive, Manifesto and Sent
 
 [features]
 writer = ["dep:sea-orm"]
-private-http = ["dep:axum", "dep:reqwest", "dep:zeroize"]
+private-http = ["dep:axum", "dep:reqwest", "dep:x509-parser", "dep:zeroize"]
+redis-wake = ["dep:futures", "dep:redis", "dep:rustls", "dep:url", "dep:zeroize"]
 
 [dependencies]
 async-trait.workspace = true
 axum = { workspace = true, optional = true }
 chrono.workspace = true
+futures = { workspace = true, optional = true }
+redis = { workspace = true, features = ["tokio-rustls-comp", "disable-client-setinfo"], optional = true }
 reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 sea-orm = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
+url = { workspace = true, optional = true }
 uuid.workspace = true
+x509-parser = { version = "0.16", optional = true }
 zeroize = { version = "=1.8.2", optional = true }
+
+[dev-dependencies]
+rcgen.workspace = true
+rustls.workspace = true
+serial_test.workspace = true
+tempfile.workspace = true
+testcontainers.workspace = true
+testcontainers-modules.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tower.workspace = true

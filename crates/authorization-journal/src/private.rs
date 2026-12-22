@@ -31,7 +31,7 @@ const HIVE: &str = "/hive/internal/authorization/v1/projection";
 const MANIFESTO: &str = "/manifesto/internal/authorization/v1/projection";
 const MAX_REPLY: usize = 8 * 1024 * 1024;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
     Manifesto,
     Sentinel,
@@ -41,6 +41,102 @@ pub enum Role {
 /// Missing, expired, ambiguous and unrelated identities must return `None`.
 pub trait PeerVerifier: Send + Sync {
     fn identify(&self, peer: &PeerClientCertificate) -> Option<Role>;
+}
+
+/// Validates a non-wildcard DNS SAN (at most 253 ASCII characters).
+#[must_use]
+pub fn valid_dns_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && value.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+/// Exact single-DNS-SAN peer verifier matching short-lived (`<= 3600 s`) mTLS leaves.
+#[derive(Clone, Debug)]
+pub struct DnsSanPeerVerifier {
+    sentinel_san: String,
+    manifesto_san: Option<String>,
+}
+
+impl DnsSanPeerVerifier {
+    /// Construct an exact allowlist verifier with disjoint workload identities.
+    ///
+    /// # Errors
+    /// Rejects malformed DNS names, duplicate role identities, or reuse of a forbidden SAN.
+    pub fn new(
+        sentinel_san: String,
+        manifesto_san: Option<String>,
+        forbidden_sans: &[&str],
+    ) -> Result<Self, Error> {
+        let disallowed = |san: &str| {
+            !valid_dns_name(san)
+                || san.eq_ignore_ascii_case("envoy-mesh")
+                || forbidden_sans
+                    .iter()
+                    .any(|other| other.eq_ignore_ascii_case(san))
+        };
+        if disallowed(&sentinel_san) {
+            return Err(Error::Invalid);
+        }
+        if let Some(ref manifesto) = manifesto_san {
+            if disallowed(manifesto) || manifesto.eq_ignore_ascii_case(&sentinel_san) {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(Self {
+            sentinel_san,
+            manifesto_san,
+        })
+    }
+}
+
+fn single_valid_dns_san(der: &[u8]) -> Option<String> {
+    use x509_parser::extensions::GeneralName;
+
+    if der.is_empty() || der.len() > 16_384 {
+        return None;
+    }
+    let ([], leaf) = x509_parser::parse_x509_certificate(der).ok()? else {
+        return None;
+    };
+    let san = leaf.subject_alternative_name().ok()??;
+    let validity = leaf.validity();
+    let lifetime = validity
+        .not_after
+        .timestamp()
+        .saturating_sub(validity.not_before.timestamp());
+    if !validity.is_valid() || !(1..=3600).contains(&lifetime) {
+        return None;
+    }
+    match san.value.general_names.as_slice() {
+        [GeneralName::DNSName(name)] if valid_dns_name(name) => Some((*name).to_owned()),
+        _ => None,
+    }
+}
+
+impl PeerVerifier for DnsSanPeerVerifier {
+    fn identify(&self, peer: &PeerClientCertificate) -> Option<Role> {
+        let san = single_valid_dns_san(&peer.der)?;
+        if san.eq_ignore_ascii_case(&self.sentinel_san) {
+            Some(Role::Sentinel)
+        } else if self
+            .manifesto_san
+            .as_deref()
+            .is_some_and(|expected| san.eq_ignore_ascii_case(expected))
+        {
+            Some(Role::Manifesto)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

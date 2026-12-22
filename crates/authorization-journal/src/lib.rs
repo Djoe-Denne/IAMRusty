@@ -21,6 +21,9 @@ pub mod writer;
 #[cfg(feature = "private-http")]
 pub mod private;
 
+#[cfg(feature = "redis-wake")]
+pub mod wake;
+
 #[cfg(test)]
 mod tests;
 
@@ -93,7 +96,7 @@ impl Root {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Principal {
     pub issuer: String,
@@ -151,6 +154,18 @@ impl Level {
             "admin" => Ok(Self::Admin),
             "owner" => Ok(Self::Owner),
             _ => Err(Error::Invalid),
+        }
+    }
+
+    /// True when this persisted level satisfies the requested platform action.
+    #[must_use]
+    pub const fn satisfies(self, action: rustycog::permission::Permission) -> bool {
+        use rustycog::permission::Permission;
+        match action {
+            Permission::Read => true,
+            Permission::Write => matches!(self, Self::Write | Self::Admin | Self::Owner),
+            Permission::Admin => matches!(self, Self::Admin | Self::Owner),
+            Permission::Owner => matches!(self, Self::Owner),
         }
     }
 }

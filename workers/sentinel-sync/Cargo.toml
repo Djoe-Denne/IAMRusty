@@ -39,4 +39,10 @@ thiserror.workspace = true
 sea-orm = { workspace = true }
 
 [dev-dependencies]
+axum.workspace = true
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+rcgen.workspace = true
+serial_test.workspace = true
+tempfile.workspace = true
+testcontainers.workspace = true
+testcontainers-modules.workspace = true

@@ -133,6 +133,10 @@ pub struct Application {
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub readiness: Arc<ReadinessProbe>,
     directory_enrollment: Option<Arc<DirectoryEnrollmentCoordinator>>,
+    private_routes: Option<Router>,
+    wake_publisher: Option<authorization_journal::wake::WakePublisher>,
+    wake_subscriber: Option<Arc<authorization_journal::wake::WakeSubscriber>>,
+    wake_shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 impl Application {
@@ -214,6 +218,8 @@ impl Application {
             overrides.verified_address,
             route_live || record_only,
         )?;
+        let authz_runtime =
+            setup_authorization(&config, db_write.clone(), raw_checker, &principal_policy)?;
         let use_cases = setup_application(
             &db,
             &config,
@@ -222,6 +228,7 @@ impl Application {
             principal_policy,
             directory_policy.clone(),
             invitations,
+            authz_runtime.wake.clone(),
         )?;
 
         let command_service = setup_commands(&config, use_cases, work_administration, custody);
@@ -229,7 +236,7 @@ impl Application {
         // A current withdrawal must override even a previously cached allow.
         let permission_checker = Arc::new(DirectoryChecker {
             policy: directory_policy,
-            independent: metered_checker(raw_checker, config.openfga.cache_ttl_seconds),
+            independent: authz_runtime.checker,
         });
 
         // Create application state
@@ -249,6 +256,10 @@ impl Application {
             outbox_dispatcher,
             readiness,
             directory_enrollment,
+            private_routes: authz_runtime.private_routes,
+            wake_publisher: authz_runtime.wake,
+            wake_subscriber: authz_runtime.subscriber,
+            wake_shutdown: authz_runtime.shutdown,
         })
     }
 
@@ -278,16 +289,27 @@ impl Application {
             let probe = self.readiness.clone();
             let budget = self.organization_budget.clone();
             let directory = self.config.directory_enrollment.clone();
+            let private_routes = self.private_routes.clone();
             tokio::spawn(async move {
-                if directory.provisioning || directory.project_peer.is_some() {
-                    let peer = directory
-                        .project_peer
-                        .ok_or_else(|| Error::msg("Missing project decision peer"))?;
-                    return hive_http::serve_with_directory(
+                if directory.provisioning
+                    || directory.project_peer.is_some()
+                    || private_routes.is_some()
+                {
+                    let peer = if directory.provisioning || directory.project_peer.is_some() {
+                        Some(
+                            directory
+                                .project_peer
+                                .ok_or_else(|| Error::msg("Missing project decision peer"))?,
+                        )
+                    } else {
+                        None
+                    };
+                    return hive_http::serve_with_private(
                         state,
                         server_config,
                         probe,
                         peer,
+                        private_routes,
                         budget,
                     )
                     .await;
@@ -298,21 +320,34 @@ impl Application {
             })
         };
 
-        let mut background_tasks = self.start_background_tasks();
-        let mut outbox_handle = background_tasks
-            .pop()
-            .ok_or_else(|| anyhow::anyhow!("Hive outbox dispatcher should always be configured"))?;
+        let background_tasks = self.start_background_tasks();
+        let mut background_handle = tokio::spawn(async move {
+            let mut join_set = tokio::task::JoinSet::new();
+            for task in background_tasks {
+                join_set.spawn(async move {
+                    task.await.map_err(|error| {
+                        anyhow::anyhow!("Hive background task panicked: {error}")
+                    })?
+                });
+            }
+            while let Some(result) = join_set.join_next().await {
+                result.map_err(|error| {
+                    anyhow::anyhow!("Hive background task monitor panicked: {error}")
+                })??;
+            }
+            Ok::<(), Error>(())
+        });
 
         let result: Result<(), Error> = tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("Shutdown signal received; stopping Hive runtime");
                 Ok(())
             }
-            result = &mut outbox_handle => {
+            result = &mut background_handle => {
                 match result {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(error)) => Err(error),
-                    Err(error) => Err(anyhow::anyhow!("Hive outbox dispatcher task panicked: {error}")),
+                    Err(error) => Err(anyhow::anyhow!("Hive background supervisor panicked: {error}")),
                 }
             }
             result = &mut server_handle => {
@@ -325,13 +360,13 @@ impl Application {
         };
 
         self.stop_background_tasks().await;
-        if !outbox_handle.is_finished() {
-            outbox_handle.abort();
+        if !background_handle.is_finished() {
+            background_handle.abort();
         }
         if !server_handle.is_finished() {
             server_handle.abort();
         }
-        let _ = outbox_handle.await;
+        let _ = background_handle.await;
         let _ = server_handle.await;
 
         result
@@ -351,15 +386,31 @@ impl Application {
     #[must_use]
     pub fn start_background_tasks(&self) -> Vec<tokio::task::JoinHandle<anyhow::Result<()>>> {
         let dispatcher = self.outbox_dispatcher.clone();
-        vec![tokio::spawn(async move {
+        let mut tasks = vec![tokio::spawn(async move {
             dispatcher
                 .start()
                 .await
                 .map_err(|e| anyhow::anyhow!("Hive outbox dispatcher failed: {e}"))
-        })]
+        })];
+        if let Some(publisher) = self.wake_publisher.clone() {
+            let shutdown = self.wake_shutdown.subscribe();
+            tasks.push(tokio::spawn(async move {
+                publisher.run_pump(shutdown).await;
+                Ok(())
+            }));
+        }
+        if let Some(subscriber) = self.wake_subscriber.clone() {
+            let shutdown = self.wake_shutdown.subscribe();
+            tasks.push(tokio::spawn(async move {
+                subscriber.run(shutdown).await;
+                Ok(())
+            }));
+        }
+        tasks
     }
 
     pub async fn stop_background_tasks(&self) {
+        let _ = self.wake_shutdown.send(true);
         if let Err(e) = self.outbox_dispatcher.stop().await {
             tracing::error!("Failed to stop Hive outbox dispatcher: {e}");
         }
@@ -450,6 +501,7 @@ fn invitation_setup(
 }
 
 /// Setup use cases with their dependencies
+#[allow(clippy::too_many_arguments)]
 fn setup_application(
     db: &DbConnectionPool,
     config: &AppConfig,
@@ -458,11 +510,13 @@ fn setup_application(
     principal_policy: Arc<rustycog::permission::PrincipalPolicy>,
     directory: Arc<DirectoryPolicy>,
     invitations: InvitationSetup,
+    wake: Option<authorization_journal::wake::WakePublisher>,
 ) -> Result<ApplicationUseCases, Error> {
     let outbox_unit_of_work = Arc::new(
         HiveOutboxUnitOfWorkImpl::new(db.clone(), OutboxRecorder)
             .with_delivery(invitations.key)
-            .with_organization_budget(directory.budget.clone()),
+            .with_organization_budget(directory.budget.clone())
+            .with_wake(wake),
     );
     let (
         organization_service,
@@ -669,6 +723,122 @@ fn setup_commands(
         &config.command,
     );
     Arc::new(GenericCommandService::new(Arc::new(registry)))
+}
+
+struct HiveAuthorizationRuntime {
+    checker: Arc<dyn PermissionChecker>,
+    private_routes: Option<Router>,
+    wake: Option<authorization_journal::wake::WakePublisher>,
+    subscriber: Option<Arc<authorization_journal::wake::WakeSubscriber>>,
+    shutdown: tokio::sync::watch::Sender<bool>,
+}
+
+fn to_wake_config(
+    cfg: &hive_configuration::WakeRedisConfig,
+) -> authorization_journal::wake::WakeConfig {
+    authorization_journal::wake::WakeConfig {
+        redis_url: cfg.redis_url.clone(),
+        username: cfg.username.clone(),
+        password_file: cfg.password_file.clone(),
+        ca_file: cfg.ca_file.clone(),
+        channel: cfg.channel.clone(),
+    }
+}
+
+fn setup_authorization(
+    config: &AppConfig,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    raw_checker: Arc<dyn PermissionChecker>,
+    principal_policy: &rustycog::permission::PrincipalPolicy,
+) -> Result<HiveAuthorizationRuntime, Error> {
+    use authorization_journal::{
+        private::{hive_routes, DnsSanPeerVerifier},
+        wake::{FeedSource, NotifyingProjection, WakePublisher, WakeSubscriber},
+        writer, Binding, Writer,
+    };
+
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let Some(authz) = &config.authorization else {
+        return Ok(HiveAuthorizationRuntime {
+            checker: metered_checker(raw_checker, config.openfga.cache_ttl_seconds),
+            private_routes: None,
+            wake: None,
+            subscriber: None,
+            shutdown,
+        });
+    };
+    let binding = Binding {
+        store_id: config.openfga.store_id.clone(),
+        model_id: config.openfga.authorization_model_id.clone(),
+        principal: principal_policy.clone(),
+    };
+    let wake_cfg = authz.wake.as_ref().map(to_wake_config);
+    let wake = match &wake_cfg {
+        Some(cfg) => WakePublisher::connect(cfg)
+            .map_err(|_| Error::msg("Invalid Hive authorization wake Redis configuration"))?,
+        None => WakePublisher::local_only(),
+    };
+    let authority = Arc::new(hive_infra::authorization::HiveAuthorizationAuthority::new(
+        db_write.clone(),
+    ));
+    let feed = writer::feed(db_write.clone(), Writer::Hive);
+    let projection = Arc::new(NotifyingProjection::new(
+        writer::projection(db_write, Writer::Hive),
+        wake.clone(),
+    ));
+    let verifier = Arc::new(
+        DnsSanPeerVerifier::new(
+            authz.sentinel_san.clone(),
+            authz.manifesto_san.clone(),
+            &[&config.auth.mesh.trusted_gateway_san],
+        )
+        .map_err(|_| Error::msg("Invalid Hive authorization peer SAN configuration"))?,
+    );
+    let routes = hive_routes(
+        binding,
+        verifier,
+        projection,
+        feed.clone(),
+        authority.clone(),
+    )
+    .map_err(|_| Error::msg("Invalid Hive private authorization routes"))?;
+    let seconds = config.openfga.cache_ttl_seconds.unwrap_or(15);
+    let (checker, subscriber) = if let Some(cfg) = wake_cfg {
+        let (scoped, invalidator) = CachedPermissionChecker::with_invalidation(
+            raw_checker,
+            Duration::from_secs(seconds),
+            10_000,
+            authority,
+        );
+        let sub = WakeSubscriber::new(
+            &cfg,
+            vec![FeedSource {
+                writer: Writer::Hive,
+                feed,
+                channel: cfg.channel.clone(),
+                local_wake: Some(wake.local_notifier()),
+            }],
+            principal_policy.clone(),
+            invalidator,
+        )
+        .map_err(|_| Error::msg("Invalid Hive authorization wake subscriber"))?;
+        (
+            Arc::new(MetricsPermissionChecker::new(Arc::new(scoped))) as Arc<dyn PermissionChecker>,
+            Some(Arc::new(sub)),
+        )
+    } else {
+        (
+            metered_checker(raw_checker, config.openfga.cache_ttl_seconds),
+            None,
+        )
+    };
+    Ok(HiveAuthorizationRuntime {
+        checker,
+        private_routes: Some(routes),
+        wake: Some(wake),
+        subscriber,
+        shutdown,
+    })
 }
 
 fn metered_checker(
@@ -1082,5 +1252,95 @@ mod resolve_iam_signer_tests {
             Arc::ptr_eq(&resolved, &injected),
             "injected client must be the one threaded into the bundle"
         );
+    }
+}
+
+#[cfg(test)]
+mod setup_authorization_tests {
+    use super::{setup_authorization, AppConfig};
+    use hive_configuration::{AuthorizationJournalConfig, WakeRedisConfig};
+    use rustycog::permission::{OpenFgaPermissionChecker, PermissionChecker, PrincipalPolicy};
+    use std::sync::Arc;
+
+    fn test_config() -> AppConfig {
+        let mut config = AppConfig::default();
+        config.openfga.store_id = "store-test".into();
+        config.openfga.authorization_model_id = Some("model-test".into());
+        config.openfga.cache_ttl_seconds = Some(15);
+        config.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
+        config
+    }
+
+    fn write_wake_material(dir: &std::path::Path) -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = params.self_signed(&key).unwrap();
+        let ca_path = dir.join("ca.pem");
+        let pw_path = dir.join("wake.pw");
+        std::fs::write(&ca_path, ca.pem()).unwrap();
+        std::fs::write(&pw_path, "secret-pass\n").unwrap();
+        (
+            ca_path.to_string_lossy().into_owned(),
+            pw_path.to_string_lossy().into_owned(),
+        )
+    }
+
+    #[test]
+    fn setup_authorization_handles_disabled_local_tls_and_rejects_bad_config() {
+        let mut config = test_config();
+        let db = Arc::new(sea_orm::DatabaseConnection::default());
+        let raw: Arc<dyn PermissionChecker> =
+            Arc::new(OpenFgaPermissionChecker::new(config.openfga.clone()).unwrap());
+        let policy = PrincipalPolicy::new("https://platform.example/iam", false).unwrap();
+
+        let off = setup_authorization(&config, db.clone(), raw.clone(), &policy).unwrap();
+        assert!(off.private_routes.is_none());
+        assert!(off.wake.is_none());
+        assert!(off.subscriber.is_none());
+
+        config.authorization = Some(AuthorizationJournalConfig {
+            sentinel_san: "envoy-mesh".into(),
+            manifesto_san: None,
+            wake: None,
+        });
+        assert!(setup_authorization(&config, db.clone(), raw.clone(), &policy).is_err());
+
+        config.authorization = Some(AuthorizationJournalConfig {
+            sentinel_san: "sentinel-projection".into(),
+            manifesto_san: Some("manifesto-authz".into()),
+            wake: None,
+        });
+        let local = setup_authorization(&config, db.clone(), raw.clone(), &policy).unwrap();
+        assert!(local.private_routes.is_some());
+        assert!(local.wake.is_some());
+        assert!(local.subscriber.is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let (ca_file, password_file) = write_wake_material(dir.path());
+        config.authorization = Some(AuthorizationJournalConfig {
+            sentinel_san: "sentinel-projection".into(),
+            manifesto_san: Some("manifesto-authz".into()),
+            wake: Some(WakeRedisConfig {
+                redis_url: "rediss://127.0.0.1:6379".into(),
+                username: "authz-hive".into(),
+                password_file: password_file.clone(),
+                ca_file: ca_file.clone(),
+                channel: "authz:v1:wake:hive".into(),
+            }),
+        });
+        let live = setup_authorization(&config, db.clone(), raw.clone(), &policy).unwrap();
+        assert!(live.private_routes.is_some());
+        assert!(live.wake.is_some());
+        assert!(live.subscriber.is_some());
+
+        config.authorization.as_mut().unwrap().wake = Some(WakeRedisConfig {
+            redis_url: "redis://127.0.0.1:6379".into(),
+            username: "authz-hive".into(),
+            password_file,
+            ca_file,
+            channel: "authz:v1:wake:hive".into(),
+        });
+        assert!(setup_authorization(&config, db, raw, &policy).is_err());
     }
 }

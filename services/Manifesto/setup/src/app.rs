@@ -14,7 +14,7 @@ use manifesto_application::{
 };
 use manifesto_configuration::AppConfig;
 use manifesto_domain::service::{ComponentServiceImpl, MemberServiceImpl, ProjectServiceImpl};
-use manifesto_http_server::{create_app_routes, create_router};
+use manifesto_http_server::{create_app_routes_with_private, create_router};
 use manifesto_infra::organization_budget::Client as BudgetClient;
 use manifesto_infra::{
     adapters::ComponentServiceClient,
@@ -62,10 +62,10 @@ type EventPublisherSetup = (
     Option<Arc<rustycog::events::ConcreteEventPublisher>>,
 );
 
-type HttpAuthority = (
+type AuthExtractors = (
     UserIdExtractor,
     Arc<UserIdExtractor>,
-    Arc<dyn PermissionChecker>,
+    Arc<rustycog::permission::PrincipalPolicy>,
 );
 
 type ApplicationUseCases = (
@@ -132,6 +132,10 @@ pub struct Application {
     binding_grant_snapshots: Option<Arc<dyn manifesto_application::BindingGrantSnapshotReader>>,
     runtime_maintenance: crate::runtime_maintenance::RuntimeMaintenanceRunner,
     publications: Option<crate::custody_delivery::Dispatcher>,
+    private_routes: Option<Router>,
+    wake_publisher: Option<authorization_journal::wake::WakePublisher>,
+    wake_subscriber: Option<Arc<authorization_journal::wake::WakeSubscriber>>,
+    wake_shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 impl Application {
@@ -234,8 +238,10 @@ impl Application {
         let (event_publisher, publisher_status, publisher_transport) =
             setup_publisher(&config, maybe_event_publisher).await?;
 
-        let (user_id_extractor, grant_snapshot_extractor, permission_checker) =
-            http_authority(&config)?;
+        let (user_id_extractor, grant_snapshot_extractor, principal_policy) =
+            setup_auth_extractors(&config)?;
+        let authz_runtime = setup_authorization(&config, db_write.clone(), &principal_policy)?;
+        let permission_checker = authz_runtime.checker;
 
         let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
             db.clone(),
@@ -257,6 +263,7 @@ impl Application {
             project_access(&user_id_extractor, permission_checker.clone())?,
             peers,
             organization_budget.clone(),
+            authz_runtime.wake.clone(),
         )
         .await?;
 
@@ -298,6 +305,10 @@ impl Application {
             binding_grant_snapshots,
             runtime_maintenance,
             publications: publications.map(crate::custody_delivery::Dispatcher::new),
+            private_routes: authz_runtime.private_routes,
+            wake_publisher: authz_runtime.wake,
+            wake_subscriber: authz_runtime.subscriber,
+            wake_shutdown: authz_runtime.shutdown,
         })
     }
 
@@ -309,16 +320,18 @@ impl Application {
         let probe = self.readiness.clone();
         let grant_snapshot_auth = self.grant_snapshot_extractor.clone();
         let budget = self.organization_budget.clone();
+        let private_routes = self.private_routes.clone();
         let runtime_origin_auth =
             crate::runtime_service_origin::build_runtime_service_origin(&server_config)?;
         Ok(tokio::spawn(async move {
-            create_app_routes(
+            create_app_routes_with_private(
                 state,
                 grant_snapshot_auth,
                 runtime_origin_auth,
                 server_config,
                 probe,
                 budget,
+                private_routes,
             )
             .await
             .map_err(|e| anyhow::anyhow!("HTTP server failed: {e}"))
@@ -335,25 +348,7 @@ impl Application {
 
         let background_tasks = self.start_background_tasks();
         if !background_tasks.is_empty() {
-            let mut background_handle = tokio::spawn(async move {
-                let mut join_set = tokio::task::JoinSet::new();
-
-                for task in background_tasks {
-                    join_set.spawn(async move {
-                        task.await.map_err(|error| {
-                            anyhow::anyhow!("Manifesto background task panicked: {error}")
-                        })?
-                    });
-                }
-
-                while let Some(result) = join_set.join_next().await {
-                    result.map_err(|error| {
-                        anyhow::anyhow!("Manifesto background task monitor panicked: {error}")
-                    })??;
-                }
-
-                Ok::<(), Error>(())
-            });
+            let mut background_handle = spawn_background_supervisor(background_tasks);
             tracing::info!("Starting Manifesto HTTP server and background tasks");
 
             let mut background_selected = false;
@@ -481,10 +476,26 @@ impl Application {
                 .map_err(|e| anyhow::anyhow!("Manifesto outbox dispatcher failed: {e}"))
         }));
 
+        if let Some(publisher) = self.wake_publisher.clone() {
+            let shutdown = self.wake_shutdown.subscribe();
+            tasks.push(tokio::spawn(async move {
+                publisher.run_pump(shutdown).await;
+                Ok(())
+            }));
+        }
+        if let Some(subscriber) = self.wake_subscriber.clone() {
+            let shutdown = self.wake_shutdown.subscribe();
+            tasks.push(tokio::spawn(async move {
+                subscriber.run(shutdown).await;
+                Ok(())
+            }));
+        }
+
         tasks
     }
 
     pub async fn stop_background_tasks(&self) {
+        let _ = self.wake_shutdown.send(true);
         if let Some(dispatcher) = &self.publications {
             dispatcher.stop();
         }
@@ -501,19 +512,44 @@ impl Application {
     }
 }
 
-fn http_authority(config: &AppConfig) -> Result<HttpAuthority, Error> {
-    let extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
+fn setup_auth_extractors(config: &AppConfig) -> Result<AuthExtractors, Error> {
+    let user_id_extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
         config.auth.clone(),
     ))
     .map(platform_user_auth::retire_platform_user_bearer)
     .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
+    let grant_snapshot_extractor = grant_snapshot_user_id_extractor(config)?;
+    let principal_policy = user_id_extractor
+        .principal_policy()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("PRINCIPAL_POLICY_UNAVAILABLE"))?;
     Ok((
-        extractor,
-        grant_snapshot_user_id_extractor(config)?,
-        setup_permission_checker(config)?,
+        user_id_extractor,
+        grant_snapshot_extractor,
+        principal_policy,
     ))
 }
 
+fn spawn_background_supervisor(
+    background_tasks: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
+) -> tokio::task::JoinHandle<Result<(), Error>> {
+    tokio::spawn(async move {
+        let mut join_set = tokio::task::JoinSet::new();
+        for task in background_tasks {
+            join_set.spawn(async move {
+                task.await.map_err(|error| {
+                    anyhow::anyhow!("Manifesto background task panicked: {error}")
+                })?
+            });
+        }
+        while let Some(result) = join_set.join_next().await {
+            result.map_err(|error| {
+                anyhow::anyhow!("Manifesto background task monitor panicked: {error}")
+            })??;
+        }
+        Ok(())
+    })
+}
 fn project_access(
     extractor: &UserIdExtractor,
     checker: Arc<dyn PermissionChecker>,
@@ -674,6 +710,278 @@ mod directory_tests {
     }
 }
 
+#[cfg(test)]
+mod setup_authorization_tests {
+    use super::{setup_authorization, AppConfig};
+    use manifesto_configuration::{
+        AuthorizationJournalConfig, HiveAuthorizationReaderConfig, WakeRedisConfig,
+    };
+    use rustycog::permission::PrincipalPolicy;
+    use std::sync::Arc;
+
+    fn test_config() -> AppConfig {
+        let mut config = AppConfig::default();
+        config.openfga.store_id = "store-test".into();
+        config.openfga.authorization_model_id = Some("model-test".into());
+        config.openfga.cache_ttl_seconds = Some(15);
+        config.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
+        config
+    }
+
+    fn write_tls_material(dir: &std::path::Path) -> (String, String, String) {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::default();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["manifesto-authz".into()])
+            .unwrap()
+            .signed_by(&leaf_key, &ca, &ca_key)
+            .unwrap();
+        let ca_path = dir.join("ca.pem");
+        let id_path = dir.join("id.pem");
+        let pw_path = dir.join("wake.pw");
+        std::fs::write(&ca_path, ca.pem()).unwrap();
+        std::fs::write(
+            &id_path,
+            format!("{}{}", leaf.pem(), leaf_key.serialize_pem()),
+        )
+        .unwrap();
+        std::fs::write(&pw_path, "secret-pass\n").unwrap();
+        (
+            ca_path.to_string_lossy().into_owned(),
+            id_path.to_string_lossy().into_owned(),
+            pw_path.to_string_lossy().into_owned(),
+        )
+    }
+
+    #[test]
+    fn setup_authorization_covers_disabled_local_fenced_and_invalid_configs() {
+        let mut config = test_config();
+        let db = Arc::new(sea_orm::DatabaseConnection::default());
+        let policy = PrincipalPolicy::new("https://platform.example/iam", false).unwrap();
+
+        let off = setup_authorization(&config, db.clone(), &policy).unwrap();
+        assert!(off.private_routes.is_none());
+        assert!(off.wake.is_none());
+        assert!(off.subscriber.is_none());
+
+        config.authorization = Some(AuthorizationJournalConfig {
+            sentinel_san: "envoy-mesh".into(),
+            hive_reader: None,
+            wake: None,
+        });
+        assert!(setup_authorization(&config, db.clone(), &policy).is_err());
+
+        config.authorization = Some(AuthorizationJournalConfig {
+            sentinel_san: "sentinel-projection".into(),
+            hive_reader: None,
+            wake: None,
+        });
+        let local = setup_authorization(&config, db.clone(), &policy).unwrap();
+        assert!(local.private_routes.is_some());
+        assert!(local.wake.is_some());
+        assert!(local.subscriber.is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let (ca_file, identity_file, password_file) = write_tls_material(dir.path());
+        config.authorization = Some(AuthorizationJournalConfig {
+            sentinel_san: "sentinel-projection".into(),
+            hive_reader: Some(HiveAuthorizationReaderConfig {
+                origin: "https://hive:8443".into(),
+                ca_file: ca_file.clone(),
+                identity_file: identity_file.clone(),
+            }),
+            wake: Some(WakeRedisConfig {
+                redis_url: "rediss://127.0.0.1:6379".into(),
+                username: "authz-manifesto".into(),
+                password_file,
+                ca_file: ca_file.clone(),
+                channel: "authz:v1:wake:manifesto".into(),
+                hive_channel: Some("authz:v1:wake:hive".into()),
+            }),
+        });
+        let live = setup_authorization(&config, db.clone(), &policy).unwrap();
+        assert!(live.private_routes.is_some());
+        assert!(live.wake.is_some());
+        assert!(live.subscriber.is_some());
+
+        config.authorization.as_mut().unwrap().hive_reader = Some(HiveAuthorizationReaderConfig {
+            origin: "http://hive:8443".into(),
+            ca_file,
+            identity_file,
+        });
+        assert!(setup_authorization(&config, db, &policy).is_err());
+    }
+}
+
+struct ManifestoAuthorizationRuntime {
+    checker: Arc<dyn PermissionChecker>,
+    private_routes: Option<Router>,
+    wake: Option<authorization_journal::wake::WakePublisher>,
+    subscriber: Option<Arc<authorization_journal::wake::WakeSubscriber>>,
+    shutdown: tokio::sync::watch::Sender<bool>,
+}
+
+fn to_wake_config(
+    cfg: &manifesto_configuration::WakeRedisConfig,
+) -> authorization_journal::wake::WakeConfig {
+    authorization_journal::wake::WakeConfig {
+        redis_url: cfg.redis_url.clone(),
+        username: cfg.username.clone(),
+        password_file: cfg.password_file.clone(),
+        ca_file: cfg.ca_file.clone(),
+        channel: cfg.channel.clone(),
+    }
+}
+
+fn setup_authorization(
+    config: &AppConfig,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    principal_policy: &rustycog::permission::PrincipalPolicy,
+) -> Result<ManifestoAuthorizationRuntime, Error> {
+    use authorization_journal::{
+        private::{manifesto_routes, reader_client, DnsSanPeerVerifier, Endpoint},
+        wake::{NotifyingProjection, WakePublisher},
+        writer, Binding, Writer,
+    };
+
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let Some(authz) = &config.authorization else {
+        return Ok(ManifestoAuthorizationRuntime {
+            checker: setup_permission_checker(config)?,
+            private_routes: None,
+            wake: None,
+            subscriber: None,
+            shutdown,
+        });
+    };
+    let binding = Binding {
+        store_id: config.openfga.store_id.clone(),
+        model_id: config.openfga.authorization_model_id.clone(),
+        principal: principal_policy.clone(),
+    };
+    let wake_cfg = authz.wake.as_ref().map(to_wake_config);
+    let wake = match &wake_cfg {
+        Some(cfg) => WakePublisher::connect(cfg)
+            .map_err(|_| Error::msg("Invalid Manifesto authorization wake Redis configuration"))?,
+        None => WakePublisher::local_only(),
+    };
+    let projection = Arc::new(NotifyingProjection::new(
+        writer::projection(db_write.clone(), Writer::Manifesto),
+        wake.clone(),
+    ));
+    let verifier = Arc::new(
+        DnsSanPeerVerifier::new(
+            authz.sentinel_san.clone(),
+            None,
+            &[&config.auth.mesh.trusted_gateway_san],
+        )
+        .map_err(|_| Error::msg("Invalid Manifesto authorization peer SAN configuration"))?,
+    );
+    let routes = manifesto_routes(binding.clone(), verifier, projection)
+        .map_err(|_| Error::msg("Invalid Manifesto private authorization routes"))?;
+    let hive_reader = match &authz.hive_reader {
+        Some(reader) => Some(
+            reader_client(
+                &Endpoint {
+                    origin: reader.origin.clone(),
+                    ca_file: reader.ca_file.clone(),
+                    identity_file: reader.identity_file.clone(),
+                },
+                binding,
+            )
+            .map_err(|_| Error::msg("Invalid Hive authorization reader configuration"))?,
+        ),
+        None => None,
+    };
+    let (checker, subscriber) = build_fenced_checker(
+        config,
+        db_write,
+        principal_policy,
+        wake_cfg.as_ref(),
+        authz.wake.as_ref().and_then(|w| w.hive_channel.as_deref()),
+        &wake,
+        hive_reader,
+    )?;
+    Ok(ManifestoAuthorizationRuntime {
+        checker,
+        private_routes: Some(routes),
+        wake: Some(wake),
+        subscriber,
+        shutdown,
+    })
+}
+
+type FencedChecker = (
+    Arc<dyn PermissionChecker>,
+    Option<Arc<authorization_journal::wake::WakeSubscriber>>,
+);
+
+fn build_fenced_checker(
+    config: &AppConfig,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    principal_policy: &rustycog::permission::PrincipalPolicy,
+    wake_cfg: Option<&authorization_journal::wake::WakeConfig>,
+    hive_channel: Option<&str>,
+    wake: &authorization_journal::wake::WakePublisher,
+    hive_reader: Option<authorization_journal::private::ReaderClient>,
+) -> Result<FencedChecker, Error> {
+    use authorization_journal::{
+        wake::{FeedSource, WakeSubscriber},
+        writer, Writer,
+    };
+
+    let Some(cfg) = wake_cfg else {
+        return Ok((setup_permission_checker(config)?, None));
+    };
+    let raw_checker: Arc<dyn PermissionChecker> = Arc::new(
+        OpenFgaPermissionChecker::new(config.openfga.clone())
+            .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration: {e}"))?,
+    );
+    let hierarchy = Arc::new(manifesto_infra::authorization::ProjectHierarchyCache::new());
+    let (hive_feed, hive_proof) = match hive_reader {
+        Some((f, p)) => (Some(f), Some(p)),
+        None => (None, None),
+    };
+    let authority = Arc::new(
+        manifesto_infra::authorization::ManifestoAuthorizationAuthority::new(
+            db_write.clone(),
+            principal_policy.clone(),
+            hierarchy.clone(),
+            hive_proof,
+        ),
+    );
+    let ttl = Duration::from_secs(config.openfga.cache_ttl_seconds.unwrap_or(15));
+    let (scoped, invalidator) =
+        CachedPermissionChecker::with_invalidation(raw_checker, ttl, 10_000, authority);
+    let mut sources = vec![FeedSource {
+        writer: Writer::Manifesto,
+        feed: writer::feed(db_write.clone(), Writer::Manifesto),
+        channel: cfg.channel.clone(),
+        local_wake: Some(wake.local_notifier()),
+    }];
+    if let (Some(feed), Some(channel)) = (hive_feed, hive_channel) {
+        sources.push(FeedSource {
+            writer: Writer::Hive,
+            feed,
+            channel: channel.to_owned(),
+            local_wake: None,
+        });
+    }
+    let sub = WakeSubscriber::new(cfg, sources, principal_policy.clone(), invalidator)
+        .map_err(|_| Error::msg("Invalid Manifesto authorization wake subscriber"))?;
+    let aware = Arc::new(manifesto_infra::authorization::HierarchyAwareChecker {
+        db: db_write,
+        hierarchy,
+        inner: Arc::new(scoped),
+    });
+    Ok((
+        Arc::new(MetricsPermissionChecker::new(aware)),
+        Some(Arc::new(sub)),
+    ))
+}
+
 fn setup_permission_checker(config: &AppConfig) -> Result<Arc<dyn PermissionChecker>, Error> {
     let raw_checker: Arc<dyn PermissionChecker> = Arc::new(
         OpenFgaPermissionChecker::new(config.openfga.clone())
@@ -761,6 +1069,7 @@ async fn setup_application(
     access: ProjectAccess,
     peers: ManifestoOutboundOverrides,
     organization_budget: SharedBudget,
+    wake: Option<authorization_journal::wake::WakePublisher>,
 ) -> Result<ApplicationUseCases, Error> {
     let ManifestoOutboundOverrides { directory, custody } = peers;
     let publications = custody.map(|peer| {
@@ -777,10 +1086,9 @@ async fn setup_application(
     let binding_grant_reader: Arc<dyn manifesto_application::BindingGrantSnapshotReader> =
         Arc::new(SqlBindingGrantSnapshotReader::new(db.get_read_connection()));
     let binding_consent_writer = Arc::new(SqlBindingConsentWriter::new(db.get_write_connection()));
-    let project_authorization_uow = Arc::new(ProjectAuthorizationUnitOfWorkImpl::new(
-        db,
-        OutboxRecorder::new(),
-    ));
+    let project_authorization_uow = Arc::new(
+        ProjectAuthorizationUnitOfWorkImpl::new(db, OutboxRecorder::new()).with_wake(wake),
+    );
     let org_scope = Arc::new(OpenFgaOrgScopeLookup::new(
         OpenFgaPermissionChecker::new(config.openfga.clone())
             .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration for org scope: {e}"))?,

@@ -39,6 +39,7 @@ pub struct HiveOutboxUnitOfWorkImpl {
     outbox: OutboxRecorder,
     delivery: Option<SealingKey>,
     organization_budget: Option<SharedBudget>,
+    wake: Option<authorization_journal::wake::WakePublisher>,
 }
 
 impl HiveOutboxUnitOfWorkImpl {
@@ -48,6 +49,7 @@ impl HiveOutboxUnitOfWorkImpl {
             outbox,
             delivery: None,
             organization_budget: None,
+            wake: None,
         }
     }
 
@@ -60,6 +62,12 @@ impl HiveOutboxUnitOfWorkImpl {
     #[must_use]
     pub fn with_organization_budget(mut self, budget: SharedBudget) -> Self {
         self.organization_budget = Some(budget);
+        self
+    }
+
+    #[must_use]
+    pub fn with_wake(mut self, wake: Option<authorization_journal::wake::WakePublisher>) -> Self {
+        self.wake = wake;
         self
     }
 
@@ -186,6 +194,18 @@ impl HiveOutboxUnitOfWorkImpl {
         self.outbox.record(txn, event).await.map_err(|e| {
             ApplicationError::internal_error(&format!("failed to record Hive outbox event: {e}"))
         })
+    }
+
+    async fn finish_and_wake<T>(
+        &self,
+        txn: DatabaseTransaction,
+        result: Result<T, ApplicationError>,
+    ) -> Result<T, ApplicationError> {
+        let out = Self::finish(txn, result).await?;
+        if let Some(wake) = &self.wake {
+            wake.signal();
+        }
+        Ok(out)
     }
 
     async fn finish<T>(
@@ -634,7 +654,7 @@ impl HiveOutboxUnitOfWorkImpl {
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn remove_member_with_optional_actor(
@@ -662,7 +682,7 @@ impl HiveOutboxUnitOfWorkImpl {
             Ok(())
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 }
 
@@ -713,7 +733,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn update_organization(
@@ -834,7 +854,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             Ok(())
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn add_member(
@@ -863,7 +883,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn replace_member_roles(
@@ -963,7 +983,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         let result = self
             .accept_invitation_in_txn(&txn, &preflight, &actor, deadline)
             .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_external_link(

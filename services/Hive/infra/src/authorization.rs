@@ -3,12 +3,24 @@
 //! Keep the aggregate lock through both snapshots, the domain outbox append
 //! and the journal append. Never trust an actor's issuer or a proposed role
 //! list to describe the persisted membership.
-use authorization_journal::{writer, Audience, Delta, Error, Grant, Level, Principal, Root};
+use async_trait::async_trait;
+use authorization_journal::{
+    writer, Audience, Delta, Error, Grant, Level, OrganizationEvidence, OrganizationProof,
+    Principal, Question, Root,
+};
 use hive_application::ApplicationError;
 use hive_domain::OrganizationMember;
-use rustycog::{events::DomainEvent, outbox::OutboxRecorder};
-use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
-use std::collections::BTreeSet;
+use rustycog::{
+    core::error::DomainError,
+    events::DomainEvent,
+    outbox::OutboxRecorder,
+    permission::{
+        PermissionAuthority, PermissionProof, PermissionRequest, PermissionScope, ResourceRef,
+        RevalidatedDecision, ScopeVersion, SubjectKind,
+    },
+};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, Statement};
+use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
 
 fn unavailable<T>(_: T) -> Error {
@@ -136,5 +148,139 @@ impl Change {
                 "failed to record Hive outbox event: {error}"
             ))
         })
+    }
+}
+
+/// Authoritative Hive writer reader powering both [`OrganizationProof`] and
+/// [`PermissionAuthority`] from one consistent `REPEATABLE READ` snapshot.
+pub struct HiveAuthorizationAuthority {
+    db: Arc<DatabaseConnection>,
+}
+
+impl HiveAuthorizationAuthority {
+    #[must_use]
+    pub const fn new(db: Arc<DatabaseConnection>) -> Self {
+        Self { db }
+    }
+}
+
+fn max_level(grants: &BTreeSet<Grant>, who: &Principal) -> Option<Level> {
+    grants
+        .iter()
+        .filter_map(|grant| match grant {
+            Grant::Organization { principal, level } if principal == who => Some(*level),
+            _ => None,
+        })
+        .max()
+}
+
+fn to_u64_version(
+    scope: PermissionScope,
+    head: authorization_journal::Head,
+) -> Result<ScopeVersion, DomainError> {
+    let committed = u64::try_from(head.committed)
+        .map_err(|_| DomainError::internal_error("invalid committed generation"))?;
+    let projected = u64::try_from(head.projected)
+        .map_err(|_| DomainError::internal_error("invalid projected generation"))?;
+    Ok(ScopeVersion {
+        scope,
+        committed,
+        projected,
+    })
+}
+
+#[async_trait]
+impl OrganizationProof for HiveAuthorizationAuthority {
+    async fn prove(&self, question: Question) -> Result<OrganizationEvidence, Error> {
+        if question.organization.is_nil() {
+            return Err(Error::Invalid);
+        }
+        let root = Root::Organization(question.organization);
+        let txn = writer::snapshot(&self.db).await?;
+        let (stream, resource) = writer::versions(&txn, root, &Audience::All).await?;
+        let (principal_head, level) = if let Some(ref who) = question.principal {
+            who.checked()?;
+            let (p_stream, head) =
+                writer::versions(&txn, root, &Audience::Principal(who.clone())).await?;
+            if p_stream != stream {
+                return Err(Error::Gap);
+            }
+            let current = grants(&txn, question.organization, Some(who)).await?;
+            (Some(head), max_level(&current, who))
+        } else {
+            (None, None)
+        };
+        txn.commit().await.map_err(unavailable)?;
+        Ok(OrganizationEvidence {
+            question,
+            stream,
+            resource,
+            principal: principal_head,
+            level,
+        })
+    }
+}
+
+#[async_trait]
+impl PermissionAuthority for HiveAuthorizationAuthority {
+    fn dependencies(&self, request: PermissionRequest<'_>) -> Option<Vec<ResourceRef>> {
+        (request.resource.object_type == "organization").then(Vec::new)
+    }
+
+    async fn revalidate(
+        &self,
+        request: PermissionRequest<'_>,
+        required: &[ScopeVersion],
+        _connected: bool,
+    ) -> Result<PermissionProof, DomainError> {
+        if request.resource.object_type != "organization" {
+            return Err(DomainError::permission_denied("unsupported resource type"));
+        }
+        let SubjectKind::Principal(ref actor) = request.subject.kind else {
+            return Err(DomainError::permission_denied("principal required"));
+        };
+        let principal = Principal {
+            issuer: actor.issuer.clone(),
+            subject: actor.subject,
+        };
+        principal
+            .checked()
+            .map_err(|_| DomainError::permission_denied("invalid principal"))?;
+        let org = request.resource.object_id;
+        let root = Root::Organization(org);
+        let txn = writer::snapshot(&self.db)
+            .await
+            .map_err(|_| DomainError::internal_error("authorization snapshot unavailable"))?;
+        let mut versions = Vec::with_capacity(required.len());
+        for floor in required {
+            let audience = match &floor.scope {
+                PermissionScope::Resource(r) if r.object_id == org => Audience::All,
+                PermissionScope::Principal {
+                    resource,
+                    principal: p,
+                } if resource.object_id == org => Audience::Principal(Principal {
+                    issuer: p.issuer.clone(),
+                    subject: p.subject,
+                }),
+                _ => return Err(DomainError::permission_denied("unexpected scope")),
+            };
+            let (_, head) = writer::versions(&txn, root, &audience)
+                .await
+                .map_err(|_| DomainError::internal_error("authorization versions unavailable"))?;
+            versions.push(to_u64_version(floor.scope.clone(), head)?);
+        }
+        let current = grants(&txn, org, Some(&principal))
+            .await
+            .map_err(|_| DomainError::internal_error("authorization grants unavailable"))?;
+        txn.commit()
+            .await
+            .map_err(|_| DomainError::internal_error("authorization snapshot commit failed"))?;
+        let allowed =
+            max_level(&current, &principal).is_some_and(|level| level.satisfies(request.action));
+        Ok(PermissionProof::new(
+            request,
+            RevalidatedDecision::Authoritative(allowed),
+            versions,
+        ))
     }
 }

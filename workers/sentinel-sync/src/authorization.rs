@@ -251,15 +251,34 @@ impl Recovery {
         );
     }
 
+    /// Retry one bounded batch of unacknowledged durable receipts.
+    ///
+    /// # Errors
+    /// Returns an error when the durable receipt ledger cannot be queried.
+    pub async fn retry_outstanding_once(&self) -> Result<usize> {
+        let positions = self.receipts.outstanding().await?;
+        let mut acknowledged = 0usize;
+        for position in positions {
+            if self.projection.resend(position).await.is_ok() {
+                acknowledged += 1;
+            } else {
+                tracing::warn!("Authorization acknowledgment still pending");
+            }
+        }
+        Ok(acknowledged)
+    }
+
+    /// Repair one page of pending writer roots starting after `after`.
+    ///
+    /// # Errors
+    /// Returns an error if the writer's pending page is unavailable or invalid.
+    pub async fn catch_up_once(&self, writer: Writer, after: Option<Uuid>) -> Result<Option<Uuid>> {
+        self.projection.catch_up(writer, after).await
+    }
+
     async fn retry_receipts(&self) {
         loop {
-            if let Ok(positions) = self.receipts.outstanding().await {
-                for position in positions {
-                    if self.projection.resend(position).await.is_err() {
-                        tracing::warn!("Authorization acknowledgment still pending");
-                    }
-                }
-            } else {
+            if self.retry_outstanding_once().await.is_err() {
                 tracing::warn!("Authorization receipt ledger unavailable");
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -269,7 +288,7 @@ impl Recovery {
     async fn repair_writer(&self, writer: Writer) {
         let mut after = None;
         loop {
-            if let Ok(next) = self.projection.catch_up(writer, after).await {
+            if let Ok(next) = self.catch_up_once(writer, after).await {
                 after = next;
             } else {
                 tracing::warn!(?writer, "Authorization recovery unavailable");

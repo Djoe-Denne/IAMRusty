@@ -17,6 +17,7 @@ manifesto-configuration = { path = "../configuration" }
 
 # Shared crates
 readiness = { path = "../../../crates/readiness" }
+authorization-journal = { path = "../../../crates/authorization-journal", features = ["writer", "private-http", "redis-wake"] }
 platform-user-auth = { path = "../../../crates/platform-user-auth" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
@@ -46,5 +47,7 @@ anyhow = { workspace = true }
 # Logging
 tracing = { workspace = true }
 
-
+[dev-dependencies]
+rcgen = { workspace = true }
+tempfile = { workspace = true }
 

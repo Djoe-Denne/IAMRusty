@@ -76,6 +76,28 @@ pub struct ExternalProviderServiceConfig {
     pub max_retries: u32,
 }
 
+/// Redis TLS + ACL configuration for authorization wake Pub/Sub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WakeRedisConfig {
+    pub redis_url: String,
+    pub username: String,
+    pub password_file: String,
+    pub ca_file: String,
+    pub channel: String,
+}
+
+/// Private authorization journal transport and cache invalidation settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationJournalConfig {
+    pub sentinel_san: String,
+    #[serde(default)]
+    pub manifesto_san: Option<String>,
+    #[serde(default)]
+    pub wake: Option<WakeRedisConfig>,
+}
+
 /// Main application configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +146,9 @@ pub struct AppConfig {
     /// `OpenFGA` authorization checker configuration.
     #[serde(default)]
     pub openfga: OpenFgaClientConfig,
+    /// Private authorization journal routes and Redis Pub/Sub cache invalidation.
+    #[serde(default)]
+    pub authorization: Option<AuthorizationJournalConfig>,
 }
 
 /***********************************

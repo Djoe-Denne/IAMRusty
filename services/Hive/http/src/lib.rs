@@ -201,19 +201,44 @@ pub async fn serve_with_directory(
     peer: hive_configuration::directory_enrollment::ProjectPeer,
     budget: SharedBudget,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        config.tls_enabled
-            && config.port == 0
-            && !config.tls_client_ca_path.trim().is_empty()
-            && peer.client_leaf_sha256 != [0; 32]
-            && peer.token_sha256 != [0; 32]
-            && peer
-                .custody_token_sha256
-                .is_none_or(|pin| pin != [0; 32] && pin != peer.token_sha256),
-        "Invalid directory decision peer"
-    );
-    let routes = create_prefixed_router(state.clone(), probe)
-        .layer(Extension(budget))
-        .merge(project_admission::routes(state, peer));
+    serve_with_private(state, config, probe, Some(peer), None, budget).await
+}
+
+/// Serve Hive's prefixed routes plus optional private mTLS-authenticated routes.
+///
+/// # Errors
+/// Refuses any private route without TLS client certificate verification or an unpinned peer.
+pub async fn serve_with_private(
+    state: AppState,
+    config: ServerConfig,
+    probe: Arc<ReadinessProbe>,
+    peer: Option<hive_configuration::directory_enrollment::ProjectPeer>,
+    private_routes: Option<Router>,
+    budget: SharedBudget,
+) -> anyhow::Result<()> {
+    let mut routes = create_prefixed_router(state.clone(), probe).layer(Extension(budget));
+    if let Some(peer) = peer {
+        anyhow::ensure!(
+            config.tls_enabled
+                && config.port == 0
+                && !config.tls_client_ca_path.trim().is_empty()
+                && peer.client_leaf_sha256 != [0; 32]
+                && peer.token_sha256 != [0; 32]
+                && peer
+                    .custody_token_sha256
+                    .is_none_or(|pin| pin != [0; 32] && pin != peer.token_sha256),
+            "Invalid directory decision peer"
+        );
+        routes = routes.merge(project_admission::routes(state, peer));
+    }
+    if let Some(extra) = private_routes {
+        anyhow::ensure!(
+            config.tls_enabled
+                && config.tls_require_client_cert
+                && !config.tls_client_ca_path.trim().is_empty(),
+            "Private authorization routes require verified TLS client certificates"
+        );
+        routes = routes.merge(extra);
+    }
     rustycog::http::serve_router(routes, config).await
 }
