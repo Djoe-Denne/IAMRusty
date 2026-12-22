@@ -39,10 +39,11 @@ async fn project_creation_requires_a_principal_from_the_gateway() {
         .expect("count projects");
     let (_direct_server, direct_url) = fixture.direct_server().await.expect("direct listener");
     let direct_client = reqwest::Client::new();
-    for (case, request) in [
+    for (case, request, expected) in [
         (
             "gateway peer without principal headers",
             gateway_client.post(format!("{gateway_url}/api/projects")),
+            reqwest::StatusCode::UNAUTHORIZED,
         ),
         (
             "principal headers without gateway peer",
@@ -50,6 +51,7 @@ async fn project_creation_requires_a_principal_from_the_gateway() {
                 .post(format!("{direct_url}/api/projects"))
                 .header("x-principal-iss", PLATFORM_ISSUER)
                 .header("x-principal-sub", user.to_string()),
+            reqwest::StatusCode::FORBIDDEN,
         ),
     ] {
         let response = request
@@ -57,11 +59,7 @@ async fn project_creation_requires_a_principal_from_the_gateway() {
             .send()
             .await
             .expect("refusal response");
-        assert_eq!(
-            response.status(),
-            reqwest::StatusCode::UNAUTHORIZED,
-            "{case}"
-        );
+        assert_eq!(response.status(), expected, "{case}");
         assert_eq!(
             projects::Entity::find()
                 .count(&*db)

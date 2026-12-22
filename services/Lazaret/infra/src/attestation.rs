@@ -1,4 +1,4 @@
-//! Kubernetes `TokenReview` + single-use operator nonce attestation for `POST /lazaret/enroll`
+//! Cluster `TokenReview` + single-use operator nonce attestation for `POST /lazaret/enroll`
 //! (STORY-040.05 E1 / ADR 0010 closure).
 
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ pub const LAZARET_ENROLL_AUDIENCE: &str = "lazaret-enroll";
 /// Maximum TTL for an operator-issued single-use enrollment nonce (10 minutes).
 pub const MAX_NONCE_TTL: Duration = Duration::from_secs(600);
 
-/// Decoded Kubernetes `TokenReview` verification result.
+/// Decoded cluster `TokenReview` verification result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenReviewOutcome {
     pub authenticated: bool,
@@ -26,7 +26,7 @@ pub struct TokenReviewOutcome {
     pub audiences: Vec<String>,
 }
 
-/// Abstract Kubernetes `TokenReview` transport (HTTP against K8s API in production, double in tests).
+/// Abstract cluster `TokenReview` transport (HTTPS control-plane API in production, double in tests).
 #[async_trait]
 pub trait TokenReviewClient: Send + Sync {
     /// Submit a `TokenReview` for `token` and `audience`.
@@ -40,9 +40,11 @@ pub trait TokenReviewClient: Send + Sync {
     ) -> Result<TokenReviewOutcome, IdentityError>;
 }
 
-/// Production HTTP `TokenReview` client calling `POST /apis/authentication.k8s.io/v1/tokenreviews`.
+/// Production HTTP `TokenReview` client pinned to an operator-configured HTTPS review endpoint.
 pub struct HttpTokenReviewClient {
     endpoint: String,
+    api_version: String,
+    pod_uid_extra_key: String,
     reviewer_bearer: String,
     client: reqwest::Client,
 }
@@ -50,7 +52,7 @@ pub struct HttpTokenReviewClient {
 #[derive(Serialize)]
 struct TokenReviewRequest<'a> {
     #[serde(rename = "apiVersion")]
-    api_version: &'static str,
+    api_version: &'a str,
     kind: &'static str,
     spec: TokenReviewSpec<'a>,
 }
@@ -84,23 +86,33 @@ struct TokenReviewUser {
 }
 
 impl HttpTokenReviewClient {
-    /// Construct a `TokenReview` client pinned to an explicit HTTPS Kubernetes API origin.
+    /// Construct a `TokenReview` client pinned to an explicit HTTPS review endpoint.
     ///
     /// # Errors
-    /// Returns [`IdentityError::AttestationRejected`] if the HTTP client cannot be built.
+    /// Returns [`IdentityError::AttestationRejected`] if the endpoint is not HTTPS or fields are empty.
     pub fn new(
-        api_server_base_url: impl AsRef<str>,
+        token_review_endpoint: impl AsRef<str>,
+        api_version: impl Into<String>,
+        pod_uid_extra_key: impl Into<String>,
         reviewer_bearer: impl Into<String>,
         client: reqwest::Client,
     ) -> Result<Self, IdentityError> {
-        let base = api_server_base_url.as_ref().trim_end_matches('/');
-        if !base.starts_with("https://") {
+        let endpoint = token_review_endpoint.as_ref().trim();
+        let api_version = api_version.into();
+        let pod_uid_extra_key = pod_uid_extra_key.into();
+        if !endpoint.starts_with("https://")
+            || api_version.trim().is_empty()
+            || pod_uid_extra_key.trim().is_empty()
+        {
             return Err(IdentityError::AttestationRejected(
-                "Kubernetes TokenReview endpoint must use HTTPS".into(),
+                "TokenReview endpoint must use HTTPS with explicit api_version and pod_uid key"
+                    .into(),
             ));
         }
         Ok(Self {
-            endpoint: format!("{base}/apis/authentication.k8s.io/v1/tokenreviews"),
+            endpoint: endpoint.to_owned(),
+            api_version,
+            pod_uid_extra_key,
             reviewer_bearer: reviewer_bearer.into(),
             client,
         })
@@ -115,7 +127,7 @@ impl TokenReviewClient for HttpTokenReviewClient {
         audience: &str,
     ) -> Result<TokenReviewOutcome, IdentityError> {
         let payload = TokenReviewRequest {
-            api_version: "authentication.k8s.io/v1",
+            api_version: &self.api_version,
             kind: "TokenReview",
             spec: TokenReviewSpec {
                 token,
@@ -145,10 +157,10 @@ impl TokenReviewClient for HttpTokenReviewClient {
             username: String::new(),
             extra: HashMap::new(),
         });
-        let (namespace, service_account) = parse_k8s_sa_username(&user.username);
+        let (namespace, service_account) = parse_sa_username(&user.username);
         let pod_uid = user
             .extra
-            .get("authentication.kubernetes.io/pod-uid")
+            .get(&self.pod_uid_extra_key)
             .and_then(|vals| vals.first())
             .and_then(|raw| Uuid::parse_str(raw).ok());
         Ok(TokenReviewOutcome {
@@ -161,7 +173,7 @@ impl TokenReviewClient for HttpTokenReviewClient {
     }
 }
 
-fn parse_k8s_sa_username(username: &str) -> (String, String) {
+fn parse_sa_username(username: &str) -> (String, String) {
     let mut parts = username.split(':');
     match (
         parts.next(),
@@ -265,15 +277,15 @@ impl OperatorNonceStore {
     }
 }
 
-/// Production ADR-0010 workload attestor pairing Kubernetes `TokenReview` with operator nonces.
-pub struct KubernetesWorkloadAttestor {
+/// Production ADR-0010 workload attestor pairing cluster `TokenReview` with operator nonces.
+pub struct ClusterWorkloadAttestor {
     expected_namespace: String,
     audience: String,
     reviewer: Arc<dyn TokenReviewClient>,
     nonces: Arc<OperatorNonceStore>,
 }
 
-impl KubernetesWorkloadAttestor {
+impl ClusterWorkloadAttestor {
     #[must_use]
     pub fn new(
         expected_namespace: impl Into<String>,
@@ -290,7 +302,7 @@ impl KubernetesWorkloadAttestor {
 }
 
 #[async_trait]
-impl WorkloadAttestor for KubernetesWorkloadAttestor {
+impl WorkloadAttestor for ClusterWorkloadAttestor {
     async fn verify_and_consume(
         &self,
         binding: Uuid,
@@ -336,7 +348,7 @@ impl WorkloadAttestor for KubernetesWorkloadAttestor {
 #[cfg(test)]
 mod tests {
     use super::{
-        KubernetesWorkloadAttestor, OperatorNonceStore, TokenReviewClient, TokenReviewOutcome,
+        ClusterWorkloadAttestor, OperatorNonceStore, TokenReviewClient, TokenReviewOutcome,
         LAZARET_ENROLL_AUDIENCE,
     };
     use async_trait::async_trait;
@@ -375,8 +387,7 @@ mod tests {
             pod_uid: Some(pod_uid),
             audiences: vec![LAZARET_ENROLL_AUDIENCE.into()],
         }));
-        let attestor =
-            KubernetesWorkloadAttestor::new("apparatus-plugins", reviewer, nonces.clone());
+        let attestor = ClusterWorkloadAttestor::new("apparatus-plugins", reviewer, nonces.clone());
 
         // Wrong pod UID fails before consuming nonce.
         let wrong_pod = EnrollmentAttestation {
@@ -411,18 +422,30 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_http_review_endpoint_bad_sa_usernames_and_invalid_nonces() {
-        use super::{parse_k8s_sa_username, HttpTokenReviewClient};
+        use super::{parse_sa_username, HttpTokenReviewClient};
         let client = reqwest::Client::new();
-        assert!(
-            HttpTokenReviewClient::new("http://insecure.local", "tok", client.clone()).is_err()
-        );
-        assert!(HttpTokenReviewClient::new("https://k8s.local:6443/", "tok", client).is_ok());
+        assert!(HttpTokenReviewClient::new(
+            "http://insecure.local/tokenreviews",
+            "auth.cluster/v1",
+            "pod-uid",
+            "tok",
+            client.clone()
+        )
+        .is_err());
+        assert!(HttpTokenReviewClient::new(
+            "https://apiserver.local:6443/tokenreviews",
+            "auth.cluster/v1",
+            "pod-uid",
+            "tok",
+            client
+        )
+        .is_ok());
         assert_eq!(
-            parse_k8s_sa_username("system:serviceaccount:apparatus-plugins:runner"),
+            parse_sa_username("system:serviceaccount:apparatus-plugins:runner"),
             ("apparatus-plugins".into(), "runner".into())
         );
         assert_eq!(
-            parse_k8s_sa_username("not-a-sa"),
+            parse_sa_username("not-a-sa"),
             (String::new(), String::new())
         );
 
@@ -464,7 +487,7 @@ mod tests {
                 audiences: vec!["wrong-aud".into()],
             },
         ] {
-            let att = KubernetesWorkloadAttestor::new(
+            let att = ClusterWorkloadAttestor::new(
                 "apparatus-plugins",
                 Arc::new(StubReviewer(outcome)),
                 nonces.clone(),

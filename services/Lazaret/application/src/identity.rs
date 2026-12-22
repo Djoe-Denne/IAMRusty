@@ -83,7 +83,7 @@ impl IdentityService {
         }
     }
 
-    /// Attach mandatory Kubernetes `TokenReview` + single-use operator nonce attestation (ADR 0010).
+    /// Attach mandatory cluster `TokenReview` + single-use operator nonce attestation (ADR 0010).
     #[must_use]
     pub fn with_attestor(mut self, attestor: Arc<dyn WorkloadAttestor>) -> Self {
         self.attestor = Some(attestor);
@@ -138,7 +138,7 @@ impl IdentityService {
         self.enroll_attested(command, None).await
     }
 
-    /// Issue a client certificate with explicit Kubernetes workload attestation (ADR 0010).
+    /// Issue a client certificate with explicit cluster workload attestation (ADR 0010).
     ///
     /// # Errors
     /// Returns [`IdentityError::AttestationRejected`] if an attestor is configured and
