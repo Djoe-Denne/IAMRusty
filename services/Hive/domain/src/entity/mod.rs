@@ -1,3 +1,4 @@
+pub mod client_integrity_policy;
 pub mod external_link;
 pub mod external_provider;
 pub mod organization;
@@ -10,6 +11,10 @@ pub mod role_permission;
 pub mod sync_job;
 
 // Re-export for convenience
+pub use client_integrity_policy::{
+    ClientAccessDecision, ClientActionClass, ClientAttestationLevel, ClientIntegrityPolicy,
+    CLIENT_INTEGRITY_DEGRADED_CODE,
+};
 pub use external_link::*;
 pub use external_provider::*;
 pub use organization::*;
