@@ -189,6 +189,24 @@ impl<A: CacheAuthority> DekCache<A> {
         self.invalidate_epoch(None);
     }
 
+    /// Return a weak-backed invalidation callback suitable for [`crate::DekEvictionBus::register`].
+    /// Dropping the [`DekCache`] leaves the callback inert without retaining keys or authority.
+    #[must_use]
+    pub fn eviction_callback(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let weak_state = Arc::downgrade(&self.state);
+        let wake = Arc::clone(&self.wake);
+        Arc::new(move || {
+            if let Some(state_arc) = weak_state.upgrade() {
+                let mut state = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                if !state.retired {
+                    state.invalidate();
+                }
+                drop(state);
+                wake.notify_one();
+            }
+        })
+    }
+
     fn invalidate_epoch(&self, observed: Option<&Arc<()>>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.retired || observed.is_some_and(|epoch| !Arc::ptr_eq(epoch, &state.epoch)) {
