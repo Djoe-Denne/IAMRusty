@@ -28,6 +28,12 @@ export interface ClientIntegrityPolicyToggleProps {
 const DEFAULT_STORE_URL = "https://chromewebstore.google.com";
 const DEFAULT_DESKTOP_URL = "https://releases.oodhive.app/desktop";
 
+const ATTESTATION_LABELS: Record<ClientAttestationTier, string> = {
+  tauri_desktop_verified: "Code Integrity: Verified (Desktop Shell)",
+  extension_verified_browser: "Code Integrity: Verified (Store Extension)",
+  unverified_standard_browser: "Code Integrity: Standard",
+};
+
 /**
  * Discreet account-settings code-integrity badge (STORY-041.01 E3).
  * Never interrupts Standard browser users with blocking prompts.
@@ -37,12 +43,7 @@ export function ClientIntegrityBadge({
   storeExtensionUrl = DEFAULT_STORE_URL,
   desktopDownloadUrl = DEFAULT_DESKTOP_URL,
 }: ClientIntegrityBadgeProps) {
-  const label =
-    attestation === "tauri_desktop_verified"
-      ? "Code Integrity: Verified (Desktop Shell)"
-      : attestation === "extension_verified_browser"
-        ? "Code Integrity: Verified (Store Extension)"
-        : "Code Integrity: Standard";
+  const label = ATTESTATION_LABELS[attestation];
 
   return (
     <div
@@ -132,10 +133,12 @@ export function ClientIntegrityPolicyToggle({
   const strictEnabled = policy === "strict_verified_client_required";
   return (
     <label
+      htmlFor="client-integrity-policy-checkbox"
       data-testid="client-integrity-policy-toggle"
       style={{ display: "flex", alignItems: "flex-start", gap: "0.625rem", cursor: saving ? "wait" : "pointer" }}
     >
       <input
+        id="client-integrity-policy-checkbox"
         type="checkbox"
         checked={strictEnabled}
         disabled={saving}
