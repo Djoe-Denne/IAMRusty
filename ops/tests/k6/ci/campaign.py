@@ -950,7 +950,8 @@ class Campaign:
             with ExitStack() as stack:
                 if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, SHARED_NAT_ADMISSION_CASE,
                                                              evidence.LINK_EMAIL_CASE, WORK_ORGANIZATIONS,
-                                                             evidence.CUSTODY_CASE, *PROFILE_CASES, *INVITATION_CASES):
+                                                             evidence.CUSTODY_CASE, INSTANT_REVOCATION_CASE,
+                                                             *PROFILE_CASES, *INVITATION_CASES):
                     require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                     fixture = output / "private/browser-account.json"
                     env["K6_BROWSER_FIXTURE_FILE"] = stack.enter_context(private_input(fixture, browser_account))
