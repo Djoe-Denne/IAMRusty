@@ -343,7 +343,12 @@ async fn grant_snapshot_rejects_foreign_authority_before_snapshot_lookup() {
         ),
     ] {
         let (status, _) = request(&harness.router, Method::GET, &path, token, forged).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{case}");
+        let expected = if forged {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        assert_eq!(status, expected, "{case}");
         assert_eq!(harness.snapshots.lock().unwrap().len(), 1, "{case}");
         assert!(harness.accounts.lock().unwrap().is_empty(), "{case}");
     }
