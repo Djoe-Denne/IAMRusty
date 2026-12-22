@@ -378,6 +378,25 @@
       }
     },
     {
+      "id": "auth-shared-nat-admission",
+      "script": "auth/shared-nat-admission.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 90,
+      "requests": 16,
+      "checks": {
+        "first-login": "functional",
+        "second-login": "functional",
+        "source-last-admitted": "functional",
+        "source-retry-after": "functional",
+        "first-shared-read": "functional",
+        "second-shared-read": "functional",
+        "first-budget-retry": "functional",
+        "first-end": "cleanup",
+        "second-end": "cleanup"
+      }
+    },
+    {
       "id": "auth-work-organizations",
       "script": "auth/work-organizations.js",
       "phase": "HTTP",

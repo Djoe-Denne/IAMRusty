@@ -543,6 +543,7 @@ class RestorationTests(unittest.TestCase):
             return c.evidence.BROWSER_RECOVERY_CORRELATION
 
         parent.run_browser_recovery = Mock(side_effect=recovery)
+        parent.run_shared_nat_admission = Mock(side_effect=lambda _: order.append(c.SHARED_NAT_ADMISSION_CASE))
 
         def logout(account):
             scenario("auth-browser-logout", browser_account=account)
@@ -619,6 +620,7 @@ class RestorationTests(unittest.TestCase):
         browser_cases = [case for case in catalog if case in c.BROWSER_PASSWORD_CASES]
         self.assertEqual(transitions, ["prepare", *browser_cases])
         parent.run_browser_recovery.assert_called_once_with({"email": c.BROWSER_RECOVERY_CASE})
+        parent.run_shared_nat_admission.assert_called_once()
 
     def test_link_correlation_brackets_real_case_and_keeps_observations_private(self):
         state = dict(run_id="a" * 32)

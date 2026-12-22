@@ -113,6 +113,19 @@ class CiRenderTests(unittest.TestCase):
         self.assertEqual(browser_env["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"]["valueFrom"]["secretKeyRef"],
                          {"name": "k6-" + "a" * 32 + "-browser-check-env",
                           "key": "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"})
+        for role_env in (env, browser_env):
+            self.assertEqual(role_env["EXT_AUTHZ_ADMISSION_REDIS_URL"]["value"],
+                             "rediss://redis.aiforall-local-full.svc.cluster.local:6379")
+            self.assertEqual(role_env["EXT_AUTHZ_ADMISSION_REDIS_PASSWORD_FILE"]["value"],
+                             "/app/admission/password")
+            self.assertEqual(role_env["EXT_AUTHZ_ADMISSION_KEY_FILE"]["value"], "/app/admission/key")
+            self.assertEqual(role_env["EXT_AUTHZ_ADMISSION_REDIS_CA_FILE"]["value"], "/app/certs/ca.crt")
+        iam_dep = next(item for item in items if item["kind"] == "Deployment"
+                       and item["metadata"]["name"].endswith("-iam"))
+        iam_env = {entry["name"]: entry for entry in iam_dep["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(iam_env["IAM_ADMISSION_REDIS_URL"]["value"],
+                         "rediss://redis.aiforall-local-full.svc.cluster.local:6379")
+        self.assertEqual(iam_env["IAM_ADMISSION_KEY_FILE"]["value"], "/app/admission/key")
 
     def test_namespace_and_ext_authz_input_refusals(self):
         self.assertNotEqual(self.render(namespace="default").returncode, 0)
@@ -150,10 +163,10 @@ class CiRenderTests(unittest.TestCase):
     def test_ci_backing_stages_are_closed_and_non_overlapping(self):
         values = yaml.safe_load((ROOT / "ops/tests/k6/ci/values.yaml").read_text())
         selections = [
-            {"postgres": {"create": True}, "openfga": {"create": False}, "localstack": {"create": False}},
-            {"postgres": {"create": False}, "openfga": {"create": True}, "localstack": {"create": True}, "network": {"create": False}},
+            {"postgres": {"create": True}, "openfga": {"create": False}, "localstack": {"create": False}, "redis": {"create": False}},
+            {"postgres": {"create": False}, "openfga": {"create": True}, "localstack": {"create": True}, "redis": {"create": True}, "network": {"create": False}},
             {"postgres": {"create": False}, "openfga": {"create": False, "initialize": True},
-             "localstack": {"create": False, "initialize": True}, "network": {"create": False}},
+             "localstack": {"create": False, "initialize": True}, "redis": {"create": False}, "network": {"create": False}},
         ]
         seen = set()
         for number, overrides in enumerate(selections):
@@ -168,7 +181,7 @@ class CiRenderTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             objects = [item for item in yaml.safe_load_all(result.stdout) if item]
-            self.assertEqual(len(objects), (6, 4, 2)[number])
+            self.assertEqual(len(objects), (6, 8, 2)[number])
             if number == 0:
                 policies = {item["metadata"]["name"]: item for item in objects if item["kind"] == "NetworkPolicy"}
                 self.assertEqual(set(policies), {"kind-local-native-ingress", "kind-local-plugin-lazaret-ingress"})
