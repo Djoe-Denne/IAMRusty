@@ -1,0 +1,99 @@
+# Kyverno admission policies enforcing keyless GitHub OIDC Cosign digest signatures,
+# SBOM attestation, and shell-free distroless:nonroot runtime immutability
+# (STORY-040.04 E1 / ADR 0511 Pillar 7).
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: oodhive-verify-cosign-and-sbom
+  annotations:
+    policies.kyverno.io/title: Verify Keyless Cosign Signatures and SBOM Provenance
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: critical
+spec:
+  validationFailureAction: Enforce
+  background: false
+  webhookTimeoutSeconds: 15
+  failurePolicy: Fail
+  rules:
+    - name: verify-oodhive-service-images
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - aiforall-iam
+                - aiforall-hive
+                - aiforall-manifesto
+                - aiforall-telegraph
+                - aiforall-lazaret
+                - aiforall-web
+                - aiforall-edge
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/djoe-denne/oodhive-*"
+          required: true
+          mutateDigest: true
+          verifyDigest: true
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/master"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    rekor:
+                      url: "https://rekor.sigstore.dev"
+          attestations:
+            - predicateType: "https://spdx.dev/Document"
+              attestors:
+                - count: 1
+                  entries:
+                    - keyless:
+                        subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/master"
+                        issuer: "https://token.actions.githubusercontent.com"
+                        rekor:
+                          url: "https://rekor.sigstore.dev"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: oodhive-enforce-distroless-pod-security
+  annotations:
+    policies.kyverno.io/title: Enforce Read-Only Non-Root Seccomp Pod Security
+    policies.kyverno.io/category: Pod Security Standards
+    policies.kyverno.io/severity: high
+spec:
+  validationFailureAction: Enforce
+  background: true
+  failurePolicy: Fail
+  rules:
+    - name: require-readonly-nonroot-drop-all
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - aiforall-iam
+                - aiforall-hive
+                - aiforall-manifesto
+                - aiforall-telegraph
+                - aiforall-lazaret
+                - aiforall-web
+      validate:
+        message: "Production oodhive pods must run non-root with readOnlyRootFilesystem=true, allowPrivilegeEscalation=false, capabilities.drop=[ALL], and RuntimeDefault seccomp."
+        pattern:
+          spec:
+            automountServiceAccountToken: false
+            securityContext:
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - securityContext:
+                  runAsNonRoot: true
+                  readOnlyRootFilesystem: true
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                      - ALL

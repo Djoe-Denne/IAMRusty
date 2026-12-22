@@ -1,0 +1,66 @@
+# Layer D: Active Deception Inert Honey-Tokens (Zero-False-Positive 100%-Confidence Tripwires)
+# (STORY-040.06 E4 / ADR 0511 Pillar 7.4).
+# NOTE: All placeholder values below are non-functional synthetic markers rotated/sealed
+# via OpenBao in live deployments; no legitimate service ever reads these objects.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: prod-pg-master-recovery-key
+  namespace: aiforall-iam
+  labels:
+    oodhive.dev/honey-token: "true"
+    oodhive.dev/security-layer: layer-d-honey-tokens
+  annotations:
+    oodhive.dev/alert-on-any-read: "P0-immediate-quarantine"
+type: Opaque
+stringData:
+  canary_marker: "CANARY-DO-NOT-USE-K8S-SECRET-TRIPWIRE-01"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: openbao-root-emergency-shard
+  namespace: aiforall-hive
+  labels:
+    oodhive.dev/honey-token: "true"
+    oodhive.dev/security-layer: layer-d-honey-tokens
+  annotations:
+    oodhive.dev/alert-on-any-read: "P0-immediate-quarantine"
+type: Opaque
+stringData:
+  canary_marker: "CANARY-DO-NOT-USE-OPENBAO-SHARD-TRIPWIRE-02"
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: oodhive-honey-token-alerts
+  namespace: aiforall-observability
+  labels:
+    oodhive.dev/security-layer: layer-d-honey-tokens
+spec:
+  groups:
+    - name: oodhive.ids.layer_d.honey_tokens
+      interval: 5s
+      rules:
+        - alert: HoneyTokenTriggered
+          expr: |
+            (
+              increase(k8s_worm_audit_events_total{
+                resource="secrets",
+                name=~"prod-pg-master-recovery-key|openbao-root-emergency-shard"
+              }[1m])
+              + increase(openbao_worm_audit_events_total{
+                path=~"kv/prod/legacy-admin-credentials|transit/keys/canary-archive"
+              }[1m])
+              + increase(postgres_canary_organization_reads_total[1m])
+              + increase(oodhive_http_honey_route_hits_total[1m])
+            ) > 0
+          for: 0s
+          labels:
+            severity: critical
+            priority: P0
+            confidence: 100pct
+            ids_layer: layer_d
+          annotations:
+            summary: "100%-confidence Honey-Token intrusion tripwire triggered"
+            description: "An inert decoy artifact was read. Immediately quarantine the offending session, workload certificate, and database role."

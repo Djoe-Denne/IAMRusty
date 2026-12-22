@@ -1,0 +1,503 @@
+//! Cluster `TokenReview` + single-use operator nonce attestation for `POST /lazaret/enroll`
+//! (STORY-040.05 E1 / ADR 0010 closure).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use lazaret_domain::{AttestedWorkload, EnrollmentAttestation, IdentityError, WorkloadAttestor};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+/// Projected `ServiceAccount` token audience required by `POST /lazaret/enroll`.
+pub const LAZARET_ENROLL_AUDIENCE: &str = "lazaret-enroll";
+/// Maximum TTL for an operator-issued single-use enrollment nonce (10 minutes).
+pub const MAX_NONCE_TTL: Duration = Duration::from_secs(600);
+
+/// Decoded cluster `TokenReview` verification result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenReviewOutcome {
+    pub authenticated: bool,
+    pub namespace: String,
+    pub service_account: String,
+    pub pod_uid: Option<Uuid>,
+    pub audiences: Vec<String>,
+}
+
+/// Abstract cluster `TokenReview` transport (HTTPS control-plane API in production, double in tests).
+#[async_trait]
+pub trait TokenReviewClient: Send + Sync {
+    /// Submit a `TokenReview` for `token` and `audience`.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] on transport or parse failure.
+    async fn review(
+        &self,
+        token: &str,
+        audience: &str,
+    ) -> Result<TokenReviewOutcome, IdentityError>;
+}
+
+/// Production HTTP `TokenReview` client pinned to an operator-configured HTTPS review endpoint.
+pub struct HttpTokenReviewClient {
+    endpoint: String,
+    api_version: String,
+    pod_uid_extra_key: String,
+    reviewer_bearer: String,
+    client: reqwest::Client,
+}
+
+#[derive(Serialize)]
+struct TokenReviewRequest<'a> {
+    #[serde(rename = "apiVersion")]
+    api_version: &'a str,
+    kind: &'static str,
+    spec: TokenReviewSpec<'a>,
+}
+
+#[derive(Serialize)]
+struct TokenReviewSpec<'a> {
+    token: &'a str,
+    audiences: [&'a str; 1],
+}
+
+#[derive(Deserialize)]
+struct TokenReviewResponse {
+    status: Option<TokenReviewStatus>,
+}
+
+#[derive(Deserialize)]
+struct TokenReviewStatus {
+    #[serde(default)]
+    authenticated: bool,
+    #[serde(default)]
+    audiences: Vec<String>,
+    user: Option<TokenReviewUser>,
+}
+
+#[derive(Deserialize)]
+struct TokenReviewUser {
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    extra: HashMap<String, Vec<String>>,
+}
+
+impl HttpTokenReviewClient {
+    /// Construct a `TokenReview` client pinned to an explicit HTTPS review endpoint.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if the endpoint is not HTTPS or fields are empty.
+    pub fn new(
+        token_review_endpoint: impl AsRef<str>,
+        api_version: impl Into<String>,
+        pod_uid_extra_key: impl Into<String>,
+        reviewer_bearer: impl Into<String>,
+        client: reqwest::Client,
+    ) -> Result<Self, IdentityError> {
+        let endpoint = token_review_endpoint.as_ref().trim();
+        let api_version = api_version.into();
+        let pod_uid_extra_key = pod_uid_extra_key.into();
+        if !endpoint.starts_with("https://")
+            || api_version.trim().is_empty()
+            || pod_uid_extra_key.trim().is_empty()
+        {
+            return Err(IdentityError::AttestationRejected(
+                "TokenReview endpoint must use HTTPS with explicit api_version and pod_uid key"
+                    .into(),
+            ));
+        }
+        Ok(Self {
+            endpoint: endpoint.to_owned(),
+            api_version,
+            pod_uid_extra_key,
+            reviewer_bearer: reviewer_bearer.into(),
+            client,
+        })
+    }
+}
+
+#[async_trait]
+impl TokenReviewClient for HttpTokenReviewClient {
+    async fn review(
+        &self,
+        token: &str,
+        audience: &str,
+    ) -> Result<TokenReviewOutcome, IdentityError> {
+        let payload = TokenReviewRequest {
+            api_version: &self.api_version,
+            kind: "TokenReview",
+            spec: TokenReviewSpec {
+                token,
+                audiences: [audience],
+            },
+        };
+        let resp = self
+            .client
+            .post(&self.endpoint)
+            .bearer_auth(&self.reviewer_bearer)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|_| IdentityError::AttestationRejected("TokenReview request failed".into()))?;
+        if !resp.status().is_success() {
+            return Err(IdentityError::AttestationRejected(
+                "TokenReview returned non-success status".into(),
+            ));
+        }
+        let body: TokenReviewResponse = resp.json().await.map_err(|_| {
+            IdentityError::AttestationRejected("invalid TokenReview response".into())
+        })?;
+        let status = body.status.ok_or_else(|| {
+            IdentityError::AttestationRejected("TokenReview missing status".into())
+        })?;
+        let user = status.user.unwrap_or_else(|| TokenReviewUser {
+            username: String::new(),
+            extra: HashMap::new(),
+        });
+        let (namespace, service_account) = parse_sa_username(&user.username);
+        let pod_uid = user
+            .extra
+            .get(&self.pod_uid_extra_key)
+            .and_then(|vals| vals.first())
+            .and_then(|raw| Uuid::parse_str(raw).ok());
+        Ok(TokenReviewOutcome {
+            authenticated: status.authenticated,
+            namespace,
+            service_account,
+            pod_uid,
+            audiences: status.audiences,
+        })
+    }
+}
+
+fn parse_sa_username(username: &str) -> (String, String) {
+    let mut parts = username.split(':');
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (Some("system"), Some("serviceaccount"), Some(ns), Some(sa), None) => {
+            (ns.to_owned(), sa.to_owned())
+        }
+        _ => (String::new(), String::new()),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IssuedNonce {
+    binding: Uuid,
+    generation: i64,
+    pod_uid: Uuid,
+    expires_at: Instant,
+}
+
+/// Bounded single-use nonce registry written by `apparatus-operator` and consumed by Lazaret.
+#[derive(Default)]
+pub struct OperatorNonceStore {
+    entries: Mutex<HashMap<[u8; 32], IssuedNonce>>,
+}
+
+impl OperatorNonceStore {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a single-use enrollment nonce bound to `(binding, generation, pod_uid)`.
+    ///
+    /// # Errors
+    /// Rejects empty/oversized nonces or TTLs exceeding [`MAX_NONCE_TTL`].
+    pub fn issue(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+        ttl: Duration,
+    ) -> Result<(), IdentityError> {
+        if nonce.len() < 16 || nonce.len() > 256 || ttl.is_zero() || ttl > MAX_NONCE_TTL {
+            return Err(IdentityError::AttestationRejected(
+                "invalid operator nonce parameters".into(),
+            ));
+        }
+        let digest: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
+        let now = Instant::now();
+        let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|_, v| v.expires_at > now);
+        map.insert(
+            digest,
+            IssuedNonce {
+                binding,
+                generation,
+                pod_uid,
+                expires_at: now + ttl,
+            },
+        );
+        drop(map);
+        Ok(())
+    }
+
+    /// Atomically validate and consume a single-use nonce for `(binding, generation, pod_uid)`.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if unknown, expired, mismatched, or replayed.
+    pub fn consume(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+    ) -> Result<(), IdentityError> {
+        let digest: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
+        let now = Instant::now();
+        let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let removed = map.remove(&digest);
+        drop(map);
+        let Some(entry) = removed else {
+            return Err(IdentityError::AttestationRejected(
+                "unknown or replayed operator nonce".into(),
+            ));
+        };
+        if entry.expires_at <= now
+            || entry.binding != binding
+            || entry.generation != generation
+            || entry.pod_uid != pod_uid
+        {
+            return Err(IdentityError::AttestationRejected(
+                "expired or mismatched operator nonce binding".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Production ADR-0010 workload attestor pairing cluster `TokenReview` with operator nonces.
+pub struct ClusterWorkloadAttestor {
+    expected_namespace: String,
+    audience: String,
+    reviewer: Arc<dyn TokenReviewClient>,
+    nonces: Arc<OperatorNonceStore>,
+}
+
+impl ClusterWorkloadAttestor {
+    #[must_use]
+    pub fn new(
+        expected_namespace: impl Into<String>,
+        reviewer: Arc<dyn TokenReviewClient>,
+        nonces: Arc<OperatorNonceStore>,
+    ) -> Self {
+        Self {
+            expected_namespace: expected_namespace.into(),
+            audience: LAZARET_ENROLL_AUDIENCE.to_owned(),
+            reviewer,
+            nonces,
+        }
+    }
+}
+
+#[async_trait]
+impl WorkloadAttestor for ClusterWorkloadAttestor {
+    async fn verify_and_consume(
+        &self,
+        binding: Uuid,
+        generation: i64,
+        attestation: &EnrollmentAttestation,
+    ) -> Result<AttestedWorkload, IdentityError> {
+        if attestation.sa_token.trim().is_empty()
+            || attestation.sa_token.len() > 8192
+            || attestation.pod_uid.is_nil()
+        {
+            return Err(IdentityError::AttestationRejected(
+                "malformed enrollment attestation".into(),
+            ));
+        }
+        let review = self
+            .reviewer
+            .review(&attestation.sa_token, &self.audience)
+            .await?;
+        if !review.authenticated
+            || review.namespace != self.expected_namespace
+            || review.service_account.is_empty()
+            || !review.audiences.iter().any(|a| a == &self.audience)
+            || review.pod_uid != Some(attestation.pod_uid)
+        {
+            return Err(IdentityError::AttestationRejected(
+                "TokenReview identity mismatch or unauthenticated token".into(),
+            ));
+        }
+        self.nonces.consume(
+            &attestation.operator_nonce,
+            binding,
+            generation,
+            attestation.pod_uid,
+        )?;
+        Ok(AttestedWorkload {
+            namespace: review.namespace,
+            service_account: review.service_account,
+            pod_uid: attestation.pod_uid,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ClusterWorkloadAttestor, OperatorNonceStore, TokenReviewClient, TokenReviewOutcome,
+        LAZARET_ENROLL_AUDIENCE,
+    };
+    use async_trait::async_trait;
+    use lazaret_domain::{EnrollmentAttestation, IdentityError, WorkloadAttestor};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    struct StubReviewer(TokenReviewOutcome);
+
+    #[async_trait]
+    impl TokenReviewClient for StubReviewer {
+        async fn review(
+            &self,
+            _token: &str,
+            _audience: &str,
+        ) -> Result<TokenReviewOutcome, IdentityError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn verifies_once_and_rejects_replay_and_mismatched_pod() {
+        let pod_uid = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let nonces = Arc::new(OperatorNonceStore::new());
+        let nonce_val = "operator-nonce-0123456789abcdef";
+        nonces
+            .issue(nonce_val, binding, 3, pod_uid, Duration::from_secs(60))
+            .expect("issue nonce");
+
+        let reviewer = Arc::new(StubReviewer(TokenReviewOutcome {
+            authenticated: true,
+            namespace: "apparatus-plugins".into(),
+            service_account: "plugin-runner".into(),
+            pod_uid: Some(pod_uid),
+            audiences: vec![LAZARET_ENROLL_AUDIENCE.into()],
+        }));
+        let attestor = ClusterWorkloadAttestor::new("apparatus-plugins", reviewer, nonces.clone());
+
+        // Wrong pod UID fails before consuming nonce.
+        let wrong_pod = EnrollmentAttestation {
+            sa_token: "projected.jwt.fixture".into(),
+            operator_nonce: nonce_val.into(),
+            pod_uid: Uuid::new_v4(),
+        };
+        assert!(attestor
+            .verify_and_consume(binding, 3, &wrong_pod)
+            .await
+            .is_err());
+
+        // Valid attestation succeeds once.
+        let valid = EnrollmentAttestation {
+            sa_token: "projected.jwt.fixture".into(),
+            operator_nonce: nonce_val.into(),
+            pod_uid,
+        };
+        let attested = attestor
+            .verify_and_consume(binding, 3, &valid)
+            .await
+            .expect("valid attestation");
+        assert_eq!(attested.pod_uid, pod_uid);
+        assert_eq!(attested.namespace, "apparatus-plugins");
+
+        // Replay of the exact same nonce fails closed.
+        assert!(attestor
+            .verify_and_consume(binding, 3, &valid)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_http_review_endpoint_bad_sa_usernames_and_invalid_nonces() {
+        use super::{parse_sa_username, HttpTokenReviewClient};
+        let client = reqwest::Client::new();
+        assert!(HttpTokenReviewClient::new(
+            "http://insecure.local/tokenreviews",
+            "auth.cluster/v1",
+            "pod-uid",
+            "tok",
+            client.clone()
+        )
+        .is_err());
+        assert!(HttpTokenReviewClient::new(
+            "https://apiserver.local:6443/tokenreviews",
+            "auth.cluster/v1",
+            "pod-uid",
+            "tok",
+            client
+        )
+        .is_ok());
+        assert_eq!(
+            parse_sa_username("system:serviceaccount:apparatus-plugins:runner"),
+            ("apparatus-plugins".into(), "runner".into())
+        );
+        assert_eq!(
+            parse_sa_username("not-a-sa"),
+            (String::new(), String::new())
+        );
+
+        let nonces = Arc::new(OperatorNonceStore::new());
+        let (b, p) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(nonces
+            .issue("short", b, 1, p, Duration::from_secs(10))
+            .is_err());
+        assert!(nonces
+            .issue("0123456789abcdef", b, 1, p, Duration::ZERO)
+            .is_err());
+        nonces
+            .issue("0123456789abcdef", b, 1, p, Duration::from_secs(60))
+            .expect("issue");
+        assert!(nonces
+            .consume("0123456789abcdef", Uuid::new_v4(), 1, p)
+            .is_err());
+
+        for outcome in [
+            TokenReviewOutcome {
+                authenticated: false,
+                namespace: "apparatus-plugins".into(),
+                service_account: "runner".into(),
+                pod_uid: Some(p),
+                audiences: vec![LAZARET_ENROLL_AUDIENCE.into()],
+            },
+            TokenReviewOutcome {
+                authenticated: true,
+                namespace: "wrong-ns".into(),
+                service_account: "runner".into(),
+                pod_uid: Some(p),
+                audiences: vec![LAZARET_ENROLL_AUDIENCE.into()],
+            },
+            TokenReviewOutcome {
+                authenticated: true,
+                namespace: "apparatus-plugins".into(),
+                service_account: "runner".into(),
+                pod_uid: Some(p),
+                audiences: vec!["wrong-aud".into()],
+            },
+        ] {
+            let att = ClusterWorkloadAttestor::new(
+                "apparatus-plugins",
+                Arc::new(StubReviewer(outcome)),
+                nonces.clone(),
+            );
+            let req = EnrollmentAttestation {
+                sa_token: "t".into(),
+                operator_nonce: "0123456789abcdef".into(),
+                pod_uid: p,
+            };
+            assert!(att.verify_and_consume(b, 1, &req).await.is_err());
+        }
+    }
+}

@@ -98,15 +98,18 @@ async fn every_editor_operation_rechecks_current_project_access_and_key_authorit
     assert!(matches!(restored["text"].as_str(), Some("Draft sentinel")));
     let reads = records.reads.load(Ordering::SeqCst);
     let (_direct, direct_url) = fixture.direct_server().await.unwrap();
-    for request in [
-        client.post(&editor.path),
-        Client::new()
-            .post(format!("{direct_url}/api/projects/{id}/private-content"))
-            .header("x-principal-iss", crate::common::PLATFORM_ISSUER)
-            .header("x-principal-sub", owner.to_string()),
+    for (request, expected) in [
+        (client.post(&editor.path), StatusCode::UNAUTHORIZED),
+        (
+            Client::new()
+                .post(format!("{direct_url}/api/projects/{id}/private-content"))
+                .header("x-principal-iss", crate::common::PLATFORM_ISSUER)
+                .header("x-principal-sub", owner.to_string()),
+            StatusCode::FORBIDDEN,
+        ),
     ] {
         let refusal = request.json(&read).send().await.unwrap();
-        assert_eq!(refusal.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(refusal.status(), expected);
         assert!(!refusal.text().await.unwrap().contains("sentinel"));
     }
     let foreign = second.post(read.clone(), StatusCode::FORBIDDEN).await;

@@ -49,7 +49,9 @@ impl From<IdentityError> for IdentityHttpError {
             | IdentityError::NotEnrolled
             | IdentityError::InvalidSession
             | IdentityError::UserClaimForbidden
-            | IdentityError::MissingClientCertificate => Self::Unauthorized(value.to_string()),
+            | IdentityError::MissingClientCertificate
+            | IdentityError::AttestationRejected(_)
+            | IdentityError::CertificateRevoked => Self::Unauthorized(value.to_string()),
             IdentityError::BindingAlreadyEnrolled => Self::Conflict(value.to_string()),
             IdentityError::ConsultFailed => Self::BadGateway(value.to_string()),
             IdentityError::SigningMaterial(_)

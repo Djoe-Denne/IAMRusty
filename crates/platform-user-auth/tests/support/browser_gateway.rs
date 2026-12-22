@@ -16,7 +16,7 @@ use rustycog::{
 use uuid::Uuid;
 
 pub const PLATFORM_ISSUER: &str = "http://127.0.0.1:8081/iam";
-const GATEWAY_SAN: &str = "native-fixture-gateway";
+const GATEWAY_SAN: &str = "envoy-mesh";
 
 /// Configure the application to trust the local test gateway.
 ///
@@ -106,6 +106,9 @@ fn leaf(
     ca_key: &KeyPair,
 ) -> anyhow::Result<(Certificate, KeyPair)> {
     let mut params = CertificateParams::new(vec![san.into()])?;
+    let now = std::time::SystemTime::now();
+    params.not_before = (now - std::time::Duration::from_secs(60)).into();
+    params.not_after = (now + std::time::Duration::from_secs(3500)).into();
     params.extended_key_usages = vec![usage];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let key = KeyPair::generate()?;

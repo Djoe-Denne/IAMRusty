@@ -1,7 +1,7 @@
 //! Exact, same-origin browser adapter. No forwarded principal/host is trusted.
 
 #[cfg(test)]
-mod account_tests;
+pub(crate) mod account_tests;
 mod authenticator;
 mod cookies;
 pub(crate) mod enterprise_signup;
@@ -29,7 +29,7 @@ use iam_application::usecase::{
 use iam_domain::port::browser_session::{
     BrowserChallenge, BrowserLoginBootstrap, BrowserOperation, BrowserSessionError,
 };
-use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate};
+use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate, PeerWorkloadIdentity};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use std::{sync::Arc, time::Duration};
@@ -252,10 +252,14 @@ pub(crate) async fn replicated_account(
     let headers = request.headers();
     if request.method() != axum::http::Method::GET
         || request.uri().query().is_some()
-        || request
+        || (request
             .extensions()
-            .get::<PeerClientCertificate>()
+            .get::<Arc<PeerWorkloadIdentity>>()
             .is_none()
+            && request
+                .extensions()
+                .get::<PeerClientCertificate>()
+                .is_none())
         || guard::one_header(headers, ADMITTED_BROWSER_SESSION)? != Some("verified")
         || auth.principal.issuer != issuer.as_str()
     {

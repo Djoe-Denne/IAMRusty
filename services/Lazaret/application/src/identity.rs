@@ -5,9 +5,9 @@ use std::sync::Arc;
 use chrono::Utc;
 use lazaret_domain::{
     authorization_from_session, AuthorizationDecision, BindingGrantSnapshotPort,
-    CertificateAuthority, EnrollmentStore, GrantFetchError, IdentityError, IssuedCertificate,
-    SessionClaims, SessionProof, SessionTokenSigner, VerifiedClientCertificate, WorkloadIdentity,
-    SESSION_AUDIENCE, SESSION_ISSUER,
+    CertificateAuthority, EnrollmentAttestation, EnrollmentStore, GrantFetchError, IdentityError,
+    IssuedCertificate, SessionClaims, SessionProof, SessionTokenSigner, VerifiedClientCertificate,
+    WorkloadAttestor, WorkloadIdentity, SESSION_AUDIENCE, SESSION_ISSUER,
 };
 use uuid::Uuid;
 
@@ -30,6 +30,7 @@ pub struct IdentityService {
     session_ttl_minutes: u64,
     cert_ttl_hours: u64,
     legacy_admission: Option<Arc<dyn lazaret_domain::runtime::RuntimeAdmissionGuard>>,
+    attestor: Option<Arc<dyn WorkloadAttestor>>,
 }
 
 impl IdentityService {
@@ -78,7 +79,23 @@ impl IdentityService {
             session_ttl_minutes,
             cert_ttl_hours,
             legacy_admission: None,
+            attestor: None,
         }
+    }
+
+    /// Attach mandatory cluster `TokenReview` + single-use operator nonce attestation (ADR 0010).
+    #[must_use]
+    pub fn with_attestor(mut self, attestor: Arc<dyn WorkloadAttestor>) -> Self {
+        self.attestor = Some(attestor);
+        self
+    }
+
+    /// Revoke all enrolled certificates for a binding immediately (e.g. on Unbind/Suspended).
+    ///
+    /// # Errors
+    /// Propagates durable enrollment store failures.
+    pub async fn revoke_binding(&self, binding: Uuid) -> Result<(), IdentityError> {
+        self.enrollments.revoke_binding(binding).await
     }
 
     /// Install once at composition time, before sharing the service. There is no
@@ -118,6 +135,19 @@ impl IdentityService {
     /// [`IdentityError::EnrollmentStore`] when the durable registry is unavailable,
     /// or CA errors.
     pub async fn enroll(&self, command: EnrollCommand) -> Result<IssuedCertificate, IdentityError> {
+        self.enroll_attested(command, None).await
+    }
+
+    /// Issue a client certificate with explicit cluster workload attestation (ADR 0010).
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if an attestor is configured and
+    /// attestation is missing, invalid, mismatched, or replayed.
+    pub async fn enroll_attested(
+        &self,
+        command: EnrollCommand,
+        attestation: Option<&EnrollmentAttestation>,
+    ) -> Result<IssuedCertificate, IdentityError> {
         reject_private_key_material(&command.csr_pem)?;
         if let Some(guard) = &self.legacy_admission {
             guard
@@ -135,6 +165,18 @@ impl IdentityService {
             })?;
         if snapshot.component_id != command.identity.binding {
             return Err(IdentityError::InvalidIdentity);
+        }
+        if let Some(attestor) = &self.attestor {
+            let attestation = attestation.ok_or_else(|| {
+                IdentityError::AttestationRejected("missing workload enrollment attestation".into())
+            })?;
+            attestor
+                .verify_and_consume(
+                    snapshot.component_id,
+                    snapshot.desired_generation,
+                    attestation,
+                )
+                .await?;
         }
         let identity = WorkloadIdentity::try_new(
             command.identity.instance,
@@ -254,4 +296,162 @@ fn decode_b64url(input: &str) -> Option<Vec<u8>> {
         .decode(input)
         .ok()
         .or_else(|| base64::engine::general_purpose::URL_SAFE.decode(input).ok())
+}
+
+#[cfg(test)]
+mod attestation_tests {
+    use super::{EnrollCommand, IdentityService};
+    use async_trait::async_trait;
+    use lazaret_domain::{
+        AttestedWorkload, BindingGrantSnapshot, BindingGrantSnapshotPort, CertificateAuthority,
+        EnrollmentAttestation, EnrollmentStore, GrantFetchError, IdentityError, IssuedCertificate,
+        SessionClaims, SessionTokenSigner, WorkloadAttestor, WorkloadIdentity,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use uuid::Uuid;
+
+    struct StubCa;
+    impl CertificateAuthority for StubCa {
+        fn sign_csr(
+            &self,
+            _csr: &str,
+            _ttl: u64,
+            _b: Uuid,
+        ) -> Result<IssuedCertificate, IdentityError> {
+            Ok(IssuedCertificate {
+                pem: "PEM".into(),
+                der: vec![1, 2, 3],
+            })
+        }
+    }
+
+    struct StubSigner;
+    impl SessionTokenSigner for StubSigner {
+        fn sign(&self, _claims: &SessionClaims) -> Result<String, IdentityError> {
+            Ok("tok".into())
+        }
+        fn verify(&self, _token: &str) -> Result<SessionClaims, IdentityError> {
+            Err(IdentityError::InvalidSession)
+        }
+    }
+
+    #[derive(Default)]
+    struct StubStore(Mutex<HashMap<String, WorkloadIdentity>>);
+    #[async_trait]
+    impl EnrollmentStore for StubStore {
+        async fn put(&self, fp: String, id: WorkloadIdentity) -> Result<(), IdentityError> {
+            self.0.lock().expect("lock").insert(fp, id);
+            Ok(())
+        }
+        async fn get(&self, fp: &str) -> Option<WorkloadIdentity> {
+            self.0.lock().expect("lock").get(fp).cloned()
+        }
+        async fn binding_enrolled(&self, b: Uuid) -> Result<bool, IdentityError> {
+            Ok(self
+                .0
+                .lock()
+                .expect("lock")
+                .values()
+                .any(|v| v.binding == b))
+        }
+        async fn revoke_binding(&self, b: Uuid) -> Result<(), IdentityError> {
+            self.0.lock().expect("lock").retain(|_, v| v.binding != b);
+            Ok(())
+        }
+    }
+
+    struct StubSnapshots(Uuid);
+    #[async_trait]
+    impl BindingGrantSnapshotPort for StubSnapshots {
+        async fn fetch(
+            &self,
+            project_id: Uuid,
+            _b: Uuid,
+            _principal: Option<Uuid>,
+        ) -> Result<BindingGrantSnapshot, GrantFetchError> {
+            Ok(BindingGrantSnapshot {
+                project_id,
+                component_id: self.0,
+                project_status: "active".into(),
+                component_status: "active".into(),
+                source: "managed".into(),
+                digest: None,
+                desired_generation: 2,
+                observed_generation: 2,
+                grant_revision: 1,
+                declared: vec![],
+                consents: vec![],
+                principal: None,
+            })
+        }
+    }
+
+    struct StubAttestor(bool);
+    #[async_trait]
+    impl WorkloadAttestor for StubAttestor {
+        async fn verify_and_consume(
+            &self,
+            _b: Uuid,
+            _g: i64,
+            a: &EnrollmentAttestation,
+        ) -> Result<AttestedWorkload, IdentityError> {
+            if !self.0 {
+                return Err(IdentityError::AttestationRejected("denied".into()));
+            }
+            Ok(AttestedWorkload {
+                namespace: "apparatus-plugins".into(),
+                service_account: "runner".into(),
+                pod_uid: a.pod_uid,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn attested_enrollment_enforces_attestor_and_supports_revocation() {
+        let binding = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let store = Arc::new(StubStore::default());
+        let svc = IdentityService::new(
+            Arc::new(StubCa),
+            Arc::new(StubSigner),
+            store.clone(),
+            Arc::new(StubSnapshots(binding)),
+            5,
+            1,
+        )
+        .with_attestor(Arc::new(StubAttestor(true)));
+        let mk_cmd = || EnrollCommand {
+            csr_pem: "CSR".into(),
+            identity: WorkloadIdentity::try_new(Uuid::new_v4(), binding, "r1".into(), 2, 1)
+                .expect("id"),
+            project_id: project,
+        };
+        assert!(matches!(
+            svc.enroll(mk_cmd()).await,
+            Err(IdentityError::AttestationRejected(_))
+        ));
+        let att = EnrollmentAttestation {
+            sa_token: "jwt".into(),
+            operator_nonce: "nonce".into(),
+            pod_uid: Uuid::new_v4(),
+        };
+        assert!(svc.enroll_attested(mk_cmd(), Some(&att)).await.is_ok());
+        assert!(store.binding_enrolled(binding).await.expect("check"));
+        svc.revoke_binding(binding).await.expect("revoke");
+        assert!(!store.binding_enrolled(binding).await.expect("revoked"));
+        let denied = IdentityService::new(
+            Arc::new(StubCa),
+            Arc::new(StubSigner),
+            store,
+            Arc::new(StubSnapshots(binding)),
+            5,
+            1,
+        )
+        .with_attestor(Arc::new(StubAttestor(false)));
+        assert!(matches!(
+            denied.enroll_attested(mk_cmd(), Some(&att)).await,
+            Err(IdentityError::AttestationRejected(_))
+        ));
+    }
 }

@@ -1,5 +1,5 @@
-# Deliberate quarantine: no guessed ports/peers and no permissive placeholder.
-# Egress Lazaret and control-plane exceptions require ratified lock + amendment.
+# Default-deny plugin quarantine with explicit egress restricted solely to Lazaret
+# (STORY-040.05 E3 / ADR 0511 Pillar 3.3).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,6 +9,18 @@ spec:
   podSelector:
     matchLabels:
       apparatus.aiforall.dev/runtime: knative
-  policyTypes: [Ingress, Egress]
+  policyTypes:
+    - Ingress
+    - Egress
   ingress: []
-  egress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: aiforall-lazaret
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lazaret
+      ports:
+        - protocol: TCP
+          port: 8080

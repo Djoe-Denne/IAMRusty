@@ -1,5 +1,6 @@
 //! Infrastructure layer for Lazaret.
 
+pub mod attestation;
 pub mod connector_proxy;
 pub mod enrollment_postgres;
 pub mod event;
