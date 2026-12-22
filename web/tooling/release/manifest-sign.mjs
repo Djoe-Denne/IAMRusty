@@ -3,6 +3,7 @@
  * Merkle inclusion proof verification for reproducible `web/` builds
  * (STORY-041.01 E1 / ADR 0511 Pillar 8.1).
  */
+import { Buffer } from "node:buffer";
 import { createHash, sign, verify } from "node:crypto";
 
 export const MANIFEST_SCHEMA_VERSION = 1;
@@ -144,7 +145,7 @@ export function verifySignedManifest(envelope, { pinnedPublicKeyPem, minSequence
   }
   const payload = canonicalManifestPayload(envelope);
   const sigBytes = Buffer.from(envelope.signature_base64 ?? "", "base64");
-  let sigValid = false;
+  let sigValid;
   try {
     sigValid = verify(null, payload, pinnedPublicKeyPem, sigBytes);
   } catch {
