@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "oodhive Client Code Integrity Verifier",
+  "version": "1.0.0",
+  "description": "Out-of-band Manifest V3 verifier defeating split-view attacks by verifying oodhive Web bundles against pinned offline hardware-key signatures and Sigstore Rekor before execution.",
+  "permissions": [
+    "webRequest",
+    "declarativeNetRequest",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.oodhive.app/*"
+  ],
+  "background": {
+    "service_worker": "src/background.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "oodhive Code Integrity Verifier"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'"
+  }
+}
