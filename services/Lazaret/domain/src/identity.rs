@@ -234,6 +234,40 @@ pub trait SessionTokenSigner: Send + Sync {
     fn verify(&self, token: &str) -> Result<SessionClaims, IdentityError>;
 }
 
+/// Cryptographic enrollment attestation presented by a plugin pod (ADR 0010 / STORY-040.05 E1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentAttestation {
+    /// Projected Kubernetes `ServiceAccount` JWT (audience `lazaret-enroll`, TTL <= 10 min).
+    pub sa_token: String,
+    /// Single-use enrollment nonce issued by `apparatus-operator` bound to `(binding, generation, pod_uid)`.
+    pub operator_nonce: String,
+    /// Claimed Kubernetes Pod UID verified against the `TokenReview` response.
+    pub pod_uid: Uuid,
+}
+
+/// Verified Kubernetes workload identity returned by [`WorkloadAttestor`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttestedWorkload {
+    pub namespace: String,
+    pub service_account: String,
+    pub pod_uid: Uuid,
+}
+
+/// Port verifying Kubernetes `TokenReview` identity + single-use operator enrollment nonces.
+#[async_trait]
+pub trait WorkloadAttestor: Send + Sync {
+    /// Verify the projected SA token and atomically consume the operator nonce for `(binding, generation, pod_uid)`.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if missing, invalid, mismatched, or replayed.
+    async fn verify_and_consume(
+        &self,
+        binding: Uuid,
+        generation: i64,
+        attestation: &EnrollmentAttestation,
+    ) -> Result<AttestedWorkload, IdentityError>;
+}
+
 /// Enrollment registry (fingerprint → identity). Durable or in-memory.
 #[async_trait]
 pub trait EnrollmentStore: Send + Sync {
@@ -337,4 +371,10 @@ pub enum IdentityError {
     /// Durable enrollment adapter failed (no SQL in the message).
     #[error("enrollment store: {0}")]
     EnrollmentStore(String),
+    /// Workload attestation (`TokenReview` or single-use operator nonce) was missing, invalid, or replayed.
+    #[error("workload attestation rejected: {0}")]
+    AttestationRejected(String),
+    /// Issued certificate was revoked (e.g. binding Unbind or Suspended).
+    #[error("client certificate revoked")]
+    CertificateRevoked,
 }

@@ -1,0 +1,24 @@
+# cargo-vet supply-chain configuration (STORY-040.04 E1 / ADR 0511 Pillar 7)
+[cargo-vet]
+version = "0.10"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/registry/main/src/audited.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/cargo-vet/main/audits.toml"
+
+[policy.oodhive-monolith]
+criteria = ["safe-to-deploy"]
+
+[policy.tenant-vault]
+criteria = ["safe-to-deploy", "crypto-safe"]
+
+[policy.browser-session-proof]
+criteria = ["safe-to-deploy", "crypto-safe"]
+
+[policy.password-kdf]
+criteria = ["safe-to-deploy", "crypto-safe"]
+
+[policy.transit-transport]
+criteria = ["safe-to-deploy", "crypto-safe"]

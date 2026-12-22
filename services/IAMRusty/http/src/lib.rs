@@ -18,9 +18,11 @@ use crate::handlers::totp;
 use crate::rate_limit::rate_limit_auth;
 
 pub mod browser_session;
+pub mod context_drift;
 mod directory_enrollment;
 pub mod error;
 pub mod handlers;
+pub mod honey_tripwire;
 pub mod idp_registry;
 pub mod oauth_browser;
 pub mod oauth_state;
@@ -157,6 +159,7 @@ pub fn create_router(
     let mut router = builder
         .into_router()
         .merge(browser)
+        .merge(honey_tripwire::router(None))
         .layer(middleware::from_fn(rate_limit_auth))
         .layer(middleware::from_fn(browser_session::response_policy))
         .layer(Extension(idp));

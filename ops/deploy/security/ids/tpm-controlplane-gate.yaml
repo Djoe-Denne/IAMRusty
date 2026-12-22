@@ -1,0 +1,66 @@
+# Layer B: Hardware TPM 2.0 Device-Bound mTLS Control-Plane Gate & UnattestedExternalSource P0 Alert
+# (STORY-040.06 E2 / ADR 0511 Pillar 7.2).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oodhive-tpm-controlplane-gate-policy
+  namespace: aiforall-edge
+  labels:
+    oodhive.dev/security-layer: layer-b-tpm-source-binding
+data:
+  policy.yaml: |
+    schema: oodhive.controlplane-tpm-gate/v1
+    protected_endpoints:
+      - kubernetes-api-control-plane
+      - openbao-operator-api
+      - break-glass-bastion
+    transport:
+      overlay: wireguard-authenticated-mesh
+      tls_min_version: TLSv1.3
+      require_client_certificate: true
+      client_ca_bundle: /etc/oodhive/tpm-device-ca/ca.crt
+      required_eku: clientAuth
+      required_tpm_ek_oid: "2.23.133.2.1"
+      require_fido2_presence: true
+    allowed_operator_asns:
+      - "AS64500"
+    on_unattested_or_external_replay:
+      http_status: 403
+      emit_alert: UnattestedExternalSource
+      severity: P0
+      quarantine_credential: true
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: oodhive-tpm-source-binding-alerts
+  namespace: aiforall-observability
+  labels:
+    oodhive.dev/security-layer: layer-b-tpm-source-binding
+spec:
+  groups:
+    - name: oodhive.ids.layer_b.source_binding
+      interval: 5s
+      rules:
+        - alert: UnattestedExternalSource
+          expr: |
+            increase(oodhive_controlplane_unattested_external_rejections_total[1m]) > 0
+          for: 0s
+          labels:
+            severity: critical
+            priority: P0
+            ids_layer: layer_b
+          annotations:
+            summary: "Valid control-plane credential replayed from unattested device or external ASN"
+            description: "Control-plane endpoint {{ $labels.endpoint }} rejected a credential lacking a valid TPM 2.0 mTLS device certificate or from an unapproved ASN."
+        - alert: PrivilegedSessionContextDrift
+          expr: |
+            increase(oodhive_iam_context_drift_step_up_total[1m]) > 0
+          for: 0s
+          labels:
+            severity: warning
+            priority: P1
+            ids_layer: layer_b
+          annotations:
+            summary: "Mid-session ASN or TLS JA4 fingerprint drift on privileged IAM session"
+            description: "IAMRusty forced step-up re-verification due to {{ $labels.reason }}."

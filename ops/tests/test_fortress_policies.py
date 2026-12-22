@@ -1,0 +1,131 @@
+"""Offline contract tests for Fortress Wave 1 policies (STORY-040.04, 040.05, 040.06)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tomllib
+import unittest
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_yaml_docs(rel_path: str) -> list[dict]:
+    raw = (ROOT / rel_path).read_text(encoding="utf-8")
+    return [doc for doc in yaml.safe_load_all(raw) if doc is not None]
+
+
+class FortressPolicyContractTests(unittest.TestCase):
+    def test_supply_chain_cargo_deny_and_vet_configs_are_valid_and_strict(self):
+        deny = tomllib.loads((ROOT / "deny.toml").read_text(encoding="utf-8"))
+        self.assertEqual(deny["advisories"]["yanked"], "deny")
+        self.assertEqual(deny["bans"]["wildcards"], "deny")
+        self.assertEqual(deny["sources"]["unknown-registry"], "deny")
+        self.assertEqual(deny["sources"]["unknown-git"], "deny")
+        self.assertIn("https://github.com/Djoe-Denne/rustycog", deny["sources"]["allow-git"])
+
+        vet = tomllib.loads((ROOT / "supply-chain/config.toml").read_text(encoding="utf-8"))
+        for crate in ("tenant-vault", "browser-session-proof", "password-kdf", "transit-transport"):
+            self.assertIn("crypto-safe", vet["policy"][crate]["criteria"])
+
+    def test_kyverno_cosign_and_distroless_admission_policies_enforce_hardening(self):
+        docs = _load_yaml_docs("ops/deploy/production-images/kyverno-cosign-admission.yaml")
+        self.assertEqual(len(docs), 2)
+        cosign_pol, pod_pol = docs
+        self.assertEqual(cosign_pol["spec"]["validationFailureAction"], "Enforce")
+        self.assertEqual(cosign_pol["spec"]["failurePolicy"], "Fail")
+        verify_img = cosign_pol["spec"]["rules"][0]["verifyImages"][0]
+        self.assertTrue(verify_img["verifyDigest"])
+        self.assertEqual(
+            verify_img["attestors"][0]["entries"][0]["keyless"]["issuer"],
+            "https://token.actions.githubusercontent.com",
+        )
+        self.assertEqual(verify_img["attestations"][0]["predicateType"], "https://spdx.dev/Document")
+
+        pattern = pod_pol["spec"]["rules"][0]["validate"]["pattern"]["spec"]
+        self.assertIs(pattern["automountServiceAccountToken"], False)
+        c_sec = pattern["containers"][0]["securityContext"]
+        self.assertIs(c_sec["readOnlyRootFilesystem"], True)
+        self.assertIs(c_sec["runAsNonRoot"], True)
+        self.assertIs(c_sec["allowPrivilegeEscalation"], False)
+        self.assertEqual(c_sec["capabilities"]["drop"], ["ALL"])
+
+    def test_redis_acls_isolate_prefixes_and_block_dangerous_commands(self):
+        acl = (ROOT / "ops/deploy/security/redis-acls.conf").read_text(encoding="utf-8")
+        self.assertIn("user default off -@all", acl)
+        for svc in ("svc_iam", "svc_ext_authz", "svc_hive", "svc_manifesto", "svc_sentinel_sync", "svc_lazaret"):
+            lines = [line for line in acl.splitlines() if line.startswith(f"user {svc} ")]
+            self.assertEqual(len(lines), 1, f"missing Redis ACL user {svc}")
+            for forbidden in ("-flushall", "-flushdb", "-config", "-keys", "-@dangerous"):
+                self.assertIn(forbidden, lines[0])
+
+    def test_openbao_kms_autounseal_requires_tls13_mtls_and_kms_seal(self):
+        hcl = (ROOT / "ops/deploy/openbao/kms-autounseal-worm.hcl").read_text(encoding="utf-8")
+        self.assertIn('tls_min_version          = "tls13"', hcl)
+        self.assertIn("tls_require_and_verify_client_cert = true", hcl)
+        self.assertIn('seal "awskms"', hcl)
+        self.assertIn("ui = false", hcl)
+
+    def test_p4_knative_runtimeclass_and_network_policy_enforce_sandbox_isolation(self):
+        rcs = _load_yaml_docs("ops/deploy/p4/knative/runtimeclass.yaml")
+        handlers = {doc["metadata"]["name"]: doc["handler"] for doc in rcs}
+        self.assertEqual(handlers.get("apparatus-kata"), "kata")
+        self.assertEqual(handlers.get("apparatus-gvisor"), "runsc")
+
+        nps = _load_yaml_docs("ops/deploy/p4/knative/network-policy.yaml")
+        self.assertEqual(len(nps), 1)
+        spec = nps[0]["spec"]
+        self.assertEqual(spec["ingress"], [])
+        self.assertEqual(len(spec["egress"]), 1)
+        self.assertEqual(spec["egress"][0]["ports"], [{"protocol": "TCP", "port": 8080}])
+        self.assertEqual(
+            spec["egress"][0]["to"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+            "aiforall-lazaret",
+        )
+
+    def test_four_layer_ids_manifests_cover_worm_tpm_tetragon_and_honey_tokens(self):
+        # Layer A: WORM audit policy & < 5s P0 alerts
+        audit_pol = _load_yaml_docs("ops/deploy/security/ids/k8s-audit-policy.yaml")[0]
+        watched = {r for rule in audit_pol["rules"] for res in rule.get("resources", []) for r in res.get("resources", [])}
+        for sub in ("pods/exec", "pods/attach", "pods/ephemeralcontainers", "pods/portforward", "secrets"):
+            self.assertIn(sub, watched)
+
+        layer_a = _load_yaml_docs("ops/deploy/security/ids/worm-audit-alerts.yaml")[0]
+        group_a = layer_a["spec"]["groups"][0]
+        self.assertEqual(group_a["interval"], "5s")
+        alert_names_a = {r["alert"] for r in group_a["rules"]}
+        self.assertTrue(
+            {"ZeroHumanTouchPodAccessDetected", "UnauthorizedApplicationSecretAccess", "OutOfBandNonFluxClusterMutation"}
+            <= alert_names_a
+        )
+
+        # Layer B: TPM device binding + UnattestedExternalSource P0 alert
+        layer_b = _load_yaml_docs("ops/deploy/security/ids/tpm-controlplane-gate.yaml")
+        self.assertEqual(len(layer_b), 2)
+        gate_cfg = yaml.safe_load(layer_b[0]["data"]["policy.yaml"])
+        self.assertTrue(gate_cfg["transport"]["require_client_certificate"])
+        self.assertEqual(gate_cfg["on_unattested_or_external_replay"]["emit_alert"], "UnattestedExternalSource")
+        alert_names_b = {r["alert"] for r in layer_b[1]["spec"]["groups"][0]["rules"]}
+        self.assertIn("UnattestedExternalSource", alert_names_b)
+
+        # Layer C: Cilium Tetragon Sigkill policies
+        tetragon = _load_yaml_docs("ops/deploy/security/ids/tetragon-rust-services.yaml")
+        self.assertEqual(len(tetragon), 2)
+        syscalls = {kp["call"] for kp in tetragon[0]["spec"]["kprobes"]}
+        self.assertTrue({"sys_execve", "sys_execveat", "sys_memfd_create", "security_file_open"} <= syscalls)
+        for kp in tetragon[0]["spec"]["kprobes"]:
+            actions = [a["action"] for sel in kp["selectors"] for a in sel["matchActions"]]
+            self.assertIn("Sigkill", actions)
+
+        # Layer D: Honey-Tokens K8s Secrets + PrometheusRule + PostgreSQL trigger
+        honey = _load_yaml_docs("ops/deploy/security/ids/honey-tokens.yaml")
+        secret_names = {doc["metadata"]["name"] for doc in honey if doc["kind"] == "Secret"}
+        self.assertEqual(secret_names, {"prod-pg-master-recovery-key", "openbao-root-emergency-shard"})
+        sql = (ROOT / "ops/deploy/security/ids/postgres-canary.sql").read_text(encoding="utf-8")
+        self.assertIn("00000000-0000-4000-8000-00000000ca4a", sql)
+        self.assertIn("OODHIVE_HONEY_TOKEN_TRIGGERED", sql)
+
+
+if __name__ == "__main__":
+    unittest.main()

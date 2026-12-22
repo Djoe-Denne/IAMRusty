@@ -1,0 +1,75 @@
+# Layer A: Deterministic < 5 s P0 Alerts on Human Pod Access, Unauthorized Secret Reads,
+# Non-Flux Mutations, and OpenBao Audit Violations (STORY-040.06 E1 / ADR 0511 Pillar 7.1).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: oodhive-worm-human-access-alerts
+  namespace: aiforall-observability
+  labels:
+    oodhive.dev/security-layer: layer-a-worm-audit
+spec:
+  groups:
+    - name: oodhive.ids.layer_a.worm_audit
+      interval: 5s
+      rules:
+        - alert: ZeroHumanTouchPodAccessDetected
+          expr: |
+            increase(k8s_worm_audit_events_total{
+              subresource=~"exec|attach|ephemeralcontainers|portforward",
+              break_glass_verified!="true"
+            }[1m]) > 0
+          for: 0s
+          labels:
+            severity: critical
+            priority: P0
+            ids_layer: layer_a
+          annotations:
+            summary: "Interactive human pod access detected (pods/exec, attach, debug, or portforward)"
+            description: "Zero-Human-Touch invariant violated in namespace {{ $labels.namespace }} by {{ $labels.user }} even if credentials are valid cluster-admin."
+        - alert: UnauthorizedApplicationSecretAccess
+          expr: |
+            increase(k8s_worm_audit_events_total{
+              resource="secrets",
+              verb=~"get|list|watch",
+              namespace=~"aiforall-.*",
+              is_owning_workload_sa!="true",
+              is_flux_reconciler!="true"
+            }[1m]) > 0
+          for: 0s
+          labels:
+            severity: critical
+            priority: P0
+            ids_layer: layer_a
+          annotations:
+            summary: "Non-owner read/list on application Kubernetes Secrets"
+            description: "Subject {{ $labels.user }} accessed secrets in {{ $labels.namespace }} outside owning ServiceAccount or Flux GitOps."
+        - alert: OutOfBandNonFluxClusterMutation
+          expr: |
+            increase(k8s_worm_audit_events_total{
+              resource=~"deployments|daemonsets|networkpolicies|runtimeclasses|clusterpolicies|rolebindings|clusterrolebindings",
+              verb=~"create|update|patch|delete",
+              is_flux_reconciler!="true",
+              break_glass_verified!="true"
+            }[1m]) > 0
+          for: 0s
+          labels:
+            severity: critical
+            priority: P0
+            ids_layer: layer_a
+          annotations:
+            summary: "Out-of-band mutation outside Flux GitOps reconciler"
+            description: "Subject {{ $labels.user }} mutated {{ $labels.resource }} bypassing signed Flux GitOps."
+        - alert: OpenBaoDirectOperatorAuditAnomaly
+          expr: |
+            increase(openbao_worm_audit_events_total{
+              path=~"sys/policy.*|sys/auth.*|sys/audit.*|transit/export.*",
+              authenticated_tpm_device!="true"
+            }[1m]) > 0
+          for: 0s
+          labels:
+            severity: critical
+            priority: P0
+            ids_layer: layer_a
+          annotations:
+            summary: "Privileged OpenBao audit event without attested operator device"
+            description: "Sensitive OpenBao operation on {{ $labels.path }} logged in external WORM sink."

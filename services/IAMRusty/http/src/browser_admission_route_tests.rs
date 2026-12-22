@@ -326,79 +326,249 @@ async fn browser_fallback_requires_the_private_lane_and_shares_its_dispatch_limi
     assert_eq!(fixture.reserved.entries(), [subject]);
 }
 
+struct AccountCall<'a> {
+    path: &'a str,
+    iss: &'a str,
+    subject: &'a str,
+    marker: Option<&'a str>,
+    body: &'a str,
+}
+
+async fn call_account_over_mtls(
+    addr: std::net::SocketAddr,
+    ca: &rcgen::Certificate,
+    peer: &(rcgen::Certificate, rcgen::KeyPair),
+    call: AccountCall<'_>,
+) -> u16 {
+    use std::fmt::Write as _;
+    let mut raw = format!(
+        "GET {} HTTP/1.1\r\nHost: iam-service\r\nx-principal-iss: {}\r\nx-principal-sub: {}\r\n",
+        call.path, call.iss, call.subject
+    );
+    if let Some(m) = call.marker {
+        let _ = write!(raw, "x-principal-browser-session: {m}\r\n");
+    }
+    if !call.body.is_empty() {
+        let _ = write!(raw, "Content-Length: {}\r\n", call.body.len());
+    }
+    raw.push_str("Connection: close\r\n\r\n");
+    raw.push_str(call.body);
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        peer.1.serialize_der(),
+    ));
+    crate::browser_session::account_tests::mtls_get(
+        addr,
+        ca.der().clone(),
+        (peer.0.der().clone(), key),
+        &raw,
+    )
+    .await
+    .0
+}
+
+async fn start_account_mtls_server(
+    dir: &std::path::Path,
+) -> (
+    rustycog::http::OwnedHttpServer,
+    rustycog::http::WorkloadTlsReload,
+    rcgen::Certificate,
+    rcgen::KeyPair,
+) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    std::fs::create_dir_all(dir).expect("temp dir");
+    let (ca, ca_key) = new_test_ca();
+    let (srv, srv_key) = sign_test_leaf(
+        "iam-service",
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+        &ca,
+        &ca_key,
+    );
+    let write = |name: &str, pem: &str| -> String {
+        let p = dir.join(name);
+        std::fs::write(&p, pem).expect("write pem");
+        p.to_string_lossy().into_owned()
+    };
+    let cfg = rustycog::config::ServerConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        tls_enabled: true,
+        tls_port: 0,
+        tls_cert_path: write("s.crt", &srv.pem()),
+        tls_key_path: write("s.key", &srv_key.serialize_pem()),
+        tls_client_ca_path: write("ca.crt", &ca.pem()),
+        tls_require_client_cert: true,
+    };
+    let (server, reload) = rustycog::http::start_workload_router_owned(
+        mesh_account_route(),
+        cfg.clone(),
+        "iam-service",
+        &cfg.tls_client_ca_path,
+    )
+    .await
+    .expect("workload server");
+    (server, reload, ca, ca_key)
+}
+
+async fn stop_mtls_server(mut server: rustycog::http::OwnedHttpServer, dir: &std::path::Path) {
+    let now = tokio::time::Instant::now();
+    server.request_shutdown(
+        rustycog::http::HttpShutdownBudget::new(
+            now + Duration::from_millis(50),
+            now + Duration::from_secs(2),
+        )
+        .expect("budget"),
+    );
+    server.join().await.expect("clean shutdown");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn replicated_account_requires_the_exact_gateway_principal_and_browser_marker() {
-    let router = mesh_account_route();
-    let gateway = peer_certificate("envoy-mesh");
-    let other_peer = peer_certificate("other-workload");
     let subject = Uuid::new_v4().to_string();
-    let make_request = |path, issuer, marker, peer: Option<&PeerClientCertificate>, body| {
-        let mut builder = Request::get(path)
-            .header("x-principal-iss", issuer)
-            .header("x-principal-sub", &subject);
-        if let Some(marker) = marker {
-            builder = builder.header("x-principal-browser-session", marker);
-        }
-        let mut request = builder
-            .body(Body::from(body))
-            .expect("fixture account request");
-        if let Some(peer) = peer {
-            request.extensions_mut().insert(peer.clone());
-        }
-        request
-    };
-    let path = "/api/browser/account";
-    for (request, expected) in [
+    let unauth = Request::get("/api/browser/account")
+        .header("x-principal-iss", ISSUER)
+        .header("x-principal-sub", &subject)
+        .header("x-principal-browser-session", "verified")
+        .body(Body::empty())
+        .expect("req");
+    assert_eq!(
+        status(mesh_account_route(), unauth).await,
+        StatusCode::FORBIDDEN
+    );
+
+    let dir = std::env::temp_dir().join(format!("iam-adm-{}", Uuid::new_v4()));
+    let (server, _reload, ca, ca_key) = start_account_mtls_server(&dir).await;
+    let addr = server.local_addrs()[0];
+    let gw = sign_test_leaf(
+        "envoy-mesh",
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        &ca,
+        &ca_key,
+    );
+    let other = sign_test_leaf(
+        "other-workload",
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        &ca,
+        &ca_key,
+    );
+    let cases = [
         (
-            make_request(path, ISSUER, Some("verified"), None, ""),
-            StatusCode::UNAUTHORIZED,
+            &other,
+            "/api/browser/account",
+            ISSUER,
+            Some("verified"),
+            "",
+            403,
+        ),
+        (&gw, "/api/browser/account", ISSUER, None, "", 401),
+        (
+            &gw,
+            "/api/browser/account",
+            "https://foreign.example.invalid",
+            Some("verified"),
+            "",
+            401,
         ),
         (
-            make_request(path, ISSUER, Some("verified"), Some(&other_peer), ""),
-            StatusCode::UNAUTHORIZED,
+            &gw,
+            "/api/browser/account?query",
+            ISSUER,
+            Some("verified"),
+            "",
+            401,
         ),
         (
-            make_request(path, ISSUER, None, Some(&gateway), ""),
-            StatusCode::UNAUTHORIZED,
+            &gw,
+            "/api/browser/account",
+            ISSUER,
+            Some("verified"),
+            "unexpected body",
+            400,
         ),
         (
-            make_request(
-                path,
-                "https://foreign.example.invalid",
-                Some("verified"),
-                Some(&gateway),
-                "",
-            ),
-            StatusCode::UNAUTHORIZED,
+            &gw,
+            "/api/browser/account",
+            ISSUER,
+            Some("verified"),
+            "",
+            503,
         ),
-        (
-            make_request(
-                "/api/browser/account?query",
-                ISSUER,
-                Some("verified"),
-                Some(&gateway),
-                "",
-            ),
-            StatusCode::UNAUTHORIZED,
-        ),
-        (
-            make_request(
-                path,
-                ISSUER,
-                Some("verified"),
-                Some(&gateway),
-                "unexpected body",
-            ),
-            StatusCode::BAD_REQUEST,
-        ),
-        // The guard succeeds. The test registry has no GetUserCommand handler.
-        (
-            make_request(path, ISSUER, Some("verified"), Some(&gateway), ""),
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
-    ] {
-        assert_eq!(status(router.clone(), request).await, expected);
+    ];
+    for (peer, path, iss, marker, body, expected) in cases {
+        let call = AccountCall {
+            path,
+            iss,
+            subject: &subject,
+            marker,
+            body,
+        };
+        assert_eq!(
+            call_account_over_mtls(addr, &ca, peer, call).await,
+            expected
+        );
     }
+    stop_mtls_server(server, &dir).await;
+}
+
+#[tokio::test]
+async fn workload_tls_live_rotation_and_expiry_telemetry_preserve_iam_admission() {
+    let subject = Uuid::new_v4().to_string();
+    let dir = std::env::temp_dir().join(format!("iam-rot-{}", Uuid::new_v4()));
+    let (server, mut reload, ca, ca_key) = start_account_mtls_server(&dir).await;
+    assert!(reload.workload_cert_expiry_seconds() > 0);
+    assert!(reload.renew_at_unix_seconds() < reload.expires_at_unix_seconds());
+    let addr = server.local_addrs()[0];
+    let gw = sign_test_leaf(
+        "envoy-mesh",
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        &ca,
+        &ca_key,
+    );
+    let (next_srv, next_srv_key) = sign_test_leaf(
+        "iam-service",
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+        &ca,
+        &ca_key,
+    );
+    std::fs::write(dir.join("s.crt"), next_srv.pem()).expect("rotate cert");
+    std::fs::write(dir.join("s.key"), next_srv_key.serialize_pem()).expect("rotate key");
+    reload.reload().expect("hot reload short-lived cert");
+    assert!(reload.workload_cert_expiry_seconds() > 0);
+    let call = AccountCall {
+        path: "/api/browser/account",
+        iss: ISSUER,
+        subject: &subject,
+        marker: Some("verified"),
+        body: "",
+    };
+    assert_eq!(call_account_over_mtls(addr, &ca, &gw, call).await, 503);
+    stop_mtls_server(server, &dir).await;
+}
+
+fn new_test_ca() -> (rcgen::Certificate, rcgen::KeyPair) {
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("ca");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages.push(rcgen::KeyUsagePurpose::KeyCertSign);
+    let key = rcgen::KeyPair::generate().expect("ca key");
+    (params.self_signed(&key).expect("ca cert"), key)
+}
+
+fn sign_test_leaf(
+    san: &str,
+    eku: rcgen::ExtendedKeyUsagePurpose,
+    ca: &rcgen::Certificate,
+    ca_key: &rcgen::KeyPair,
+) -> (rcgen::Certificate, rcgen::KeyPair) {
+    let mut params = rcgen::CertificateParams::new(vec![san.to_owned()]).expect("leaf");
+    let now = x509_parser::time::ASN1Time::now().to_datetime();
+    params.not_before = now - Duration::from_secs(30);
+    params.not_after = params.not_before + Duration::from_secs(3600);
+    params
+        .key_usages
+        .push(rcgen::KeyUsagePurpose::DigitalSignature);
+    params.extended_key_usages.push(eku);
+    let key = rcgen::KeyPair::generate().expect("leaf key");
+    (params.signed_by(&key, ca, ca_key).expect("signed"), key)
 }
 
 fn mesh_account_route() -> Router {
@@ -425,14 +595,6 @@ fn mesh_account_route() -> Router {
         .layer(Extension(
             PlatformIssuer::new(ISSUER.to_owned()).expect("fixture issuer"),
         ))
-}
-
-fn peer_certificate(san: &str) -> PeerClientCertificate {
-    let certificate =
-        rcgen::generate_simple_self_signed(vec![san.to_owned()]).expect("fixture certificate");
-    PeerClientCertificate {
-        der: certificate.cert.der().to_vec(),
-    }
 }
 
 async fn expect_event(events: &mut mpsc::UnboundedReceiver<Uuid>, subject: Uuid) {

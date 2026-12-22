@@ -22,6 +22,8 @@ struct EnrollRequest {
     generation: i64,
     grant_revision: i64,
     project_id: Uuid,
+    #[serde(default)]
+    attestation: Option<lazaret_domain::EnrollmentAttestation>,
 }
 
 #[derive(Serialize)]
@@ -55,11 +57,14 @@ pub async fn enroll(
         req.grant_revision,
     )?;
     let issued = identity
-        .enroll(EnrollCommand {
-            csr_pem: req.csr_pem,
-            identity: identity_fields,
-            project_id: req.project_id,
-        })
+        .enroll_attested(
+            EnrollCommand {
+                csr_pem: req.csr_pem,
+                identity: identity_fields,
+                project_id: req.project_id,
+            },
+            req.attestation.as_ref(),
+        )
         .await?;
     Ok(Json(EnrollResponse {
         certificate_pem: issued.pem,
@@ -112,5 +117,28 @@ mod request_bounds {
         assert!(serde_json::from_value::<EnrollRequest>(body.clone()).is_ok());
         body["unexpected"] = serde_json::json!(true);
         assert!(serde_json::from_value::<EnrollRequest>(body).is_err());
+    }
+
+    #[test]
+    fn enrollment_accepts_optional_attestation_and_maps_unauthorized_errors() {
+        use axum::response::IntoResponse;
+        let body = serde_json::json!({
+            "csr_pem": "synthetic", "instance": Uuid::new_v4(), "binding": Uuid::new_v4(),
+            "release": "test", "generation": 1, "grant_revision": 1, "project_id": Uuid::new_v4(),
+            "attestation": {
+                "sa_token": "projected.jwt.value",
+                "operator_nonce": "0123456789abcdef0123456789abcdef",
+                "pod_uid": Uuid::new_v4()
+            }
+        });
+        let parsed = serde_json::from_value::<EnrollRequest>(body).expect("attested request");
+        assert!(parsed.attestation.is_some());
+        for err in [
+            IdentityError::AttestationRejected("bad".into()),
+            IdentityError::CertificateRevoked,
+        ] {
+            let resp = IdentityHttpError::from(err).into_response();
+            assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        }
     }
 }
