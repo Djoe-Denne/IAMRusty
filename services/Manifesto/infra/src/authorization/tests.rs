@@ -433,5 +433,5 @@ fn authority_target_resolution_and_version_assembly_reject_invalid_scopes() {
     assert_eq!(authority.platform_account(&Subject::new(uid)), Some(uid));
     assert!(ManifestoAuthorizationAuthority::principal_for_hive(&Subject::wildcard()).is_none());
     assert_eq!(unavailable("db"), Error::Unavailable);
-    assert!(!failure(Error::Invalid).to_string().is_empty());
+    assert_ne!(failure(Error::Invalid).to_string(), "");
 }

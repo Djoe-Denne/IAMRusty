@@ -260,7 +260,7 @@ mod wake_unit_tests {
             mutation: Uuid::new_v4(),
         };
         assert!(notifying.entry(pos.root, 1).await.is_err());
-        assert!(notifying.pending(None).await.unwrap().is_empty());
+        assert_eq!(notifying.pending(None).await.unwrap(), Vec::new());
         notifying.acknowledge(pos).await.unwrap();
         assert_eq!(inner.calls.load(Ordering::SeqCst), 3);
     }

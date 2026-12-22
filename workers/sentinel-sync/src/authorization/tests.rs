@@ -321,7 +321,7 @@ fn translate_covers_all_project_component_and_organization_grant_variants() {
     };
     let delta = translate(&entry, &policy).unwrap();
     assert_eq!(delta.writes.len(), 10);
-    assert!(delta.deletes.is_empty());
+    assert_eq!(delta.deletes, Vec::new());
     let relations: Vec<&str> = delta.writes.iter().map(|t| t.relation.as_str()).collect();
     for expected in [
         "owner",
