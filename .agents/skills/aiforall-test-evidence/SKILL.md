@@ -11,6 +11,7 @@ suppression, nouveau test ou contournement de hook.
 
 ## 1. Préflight avant tout Cargo ou runtime
 
+- Run `python -B ops/ci/preflight.py` (plus `--coverage` for production Rust changes) before the first PR push and before requesting `/k6-e2e`; never use GitHub Actions as an iterative format/lint/unit-test debugger. Pass `--it <pkg>:<target>` only when Docker/testcontainers runtime is explicitly authorized under `local-runtime-lifecycle`.
 - Record HEAD, executed sources, exact test count, features, approval, and the exclusive Windows Cargo lease. Verify the effective target directory against `.cargo/config.toml` or the approved override. A build, test listing, or scripted oracle is not live evidence.
 - Lire **les effets transitifs** du scénario : `ensure` peut être non destructif alors que le corps E2E ou le reconcile supprime Pod/AdmissionRecord ou un helper remplace son prédécesseur.
 - Capturer les UID/IDs avant. Nom/digest/image n'établissent jamais propriété. Le cycle m6 local est accepté par décision utilisateur du 18 octobre 2026 ; cela ne permet ni de prétendre une préservation intégrale ni de viser production/autre projet/contexte protégé. Pas de durcissement de production glissé dans un lot test/documentation.

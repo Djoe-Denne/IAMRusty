@@ -91,6 +91,7 @@ under this workflow.
 
 ## Publish, integrate, and close
 
+- Default to **one consolidated PR per coherent wave** rather than chaining sequential micro-PRs across GitHub CI and `/k6-e2e`. When several wave stories need `rustycog` SDK changes, batch them into one upfront submodule bump. Run `python -B ops/ci/preflight.py --coverage` locally and resolve every failure before the first PR push.
 - Include the verified Backlog task or story update in its implementation
   pull request, using the CLI. Stage `Done` for complete items so the change
   takes effect on `master` at merge; leave a partially delivered parent

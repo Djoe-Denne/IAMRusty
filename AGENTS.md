@@ -58,6 +58,10 @@
   with the configured 24 jobs and target directory. Keep every changed Rust
   function, including tests, at most 100 lines after `rustfmt`. Do not bypass
   lint limits or change the job count.
+- Run `python -B ops/ci/preflight.py` (with `--coverage` when Rust code changes)
+  and resolve all failures locally before the first PR push or `/k6-e2e`
+  request. Never use GitHub Actions as an iterative lint, format, or unit-test
+  debugger.
 - Before starting Docker, Kind, WSL, or container-backed tests, load
   `local-runtime-lifecycle` and read the
   [runtime gates](docs/guides/agent-workflows.md#local-runtime-and-infrastructure).
@@ -82,10 +86,12 @@
   obtain feedback or an explicit waiver before finalizing. Use the
   [Web delivery guide](docs/guides/frontend-delivery.md).
 - Work directly in the primary session; delegate only when authorized.
-  Load `aiforall-parallel-delivery` for approved parallel waves. Start durable
-  changes on a task branch from freshly fetched `origin/master`. By default,
-  publish a PR and wait for **CI scope and result** before merging. Follow the
-  [delivery and closeout rules](docs/guides/agent-workflows.md#delivery-and-closeout)
+  Load `aiforall-parallel-delivery` for approved parallel waves. Default to
+  **one consolidated PR per coherent delivery wave** (avoid sequential micro-PR
+  chains; group any required `rustycog` submodule changes into one upfront bump).
+  Start durable changes on a task branch from freshly fetched `origin/master`.
+  By default, publish a PR and wait for **CI scope and result** before merging.
+  Follow the [delivery and closeout rules](docs/guides/agent-workflows.md#delivery-and-closeout)
   for ownership, exceptions, and cleanup.
 - Write new and revised documentation prose in English; preserve original
   source material and communicate with the user in their preferred language.
