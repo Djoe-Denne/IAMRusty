@@ -18,6 +18,7 @@ mod challenge_tests;
 pub mod reference;
 #[cfg(feature = "postgres-replay")]
 pub mod replay;
+pub mod step_up;
 
 /// Generic and redacted: never attach proof, nonce, JWK or library errors.
 #[derive(Debug, Error)]
@@ -174,6 +175,27 @@ struct ProofClaims {
     _iat: u64,
     jti: String,
     nonce: String,
+    /// Optional base64url no-pad `SHA-256(body)` binding required on mutating requests (STORY-039.01 E1).
+    #[serde(default)]
+    payload_hash: Option<String>,
+}
+
+/// Compute the canonical base64url (no padding) `SHA-256` digest of raw HTTP request body bytes.
+#[must_use]
+pub fn sha256_body_claim(body: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(body))
+}
+
+/// Return `true` for HTTP methods whose `DPoP` proofs must bind `payload_hash` and consume replay `jti`.
+#[must_use]
+pub fn is_mutating_method(method: &str) -> bool {
+    matches!(method, "POST" | "PUT" | "PATCH" | "DELETE")
+}
+
+/// Return `true` when the request method requires an atomic replay-ledger write (`0` writes on `GET`/`HEAD`).
+#[must_use]
+pub fn requires_replay_ledger_write(method: &str) -> bool {
+    is_mutating_method(method)
 }
 
 fn canonical_decode(encoded: &str) -> Result<Vec<u8>, BrowserProofError> {
@@ -225,7 +247,44 @@ pub fn verify_browser_proof(
     {
         return Err(BrowserProofError);
     }
-    let nonce = signed_nonce(proof, key, context.method, context.uri)?;
+    let nonce = signed_nonce(proof, key, context.method, context.uri, None)?;
+    if canonical_decode(&nonce)?.len() != 32 {
+        return Err(BrowserProofError);
+    }
+    let nonce_hash: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
+    if nonce_hash != *context.nonce_hash {
+        return Err(BrowserProofError);
+    }
+    Ok(VerifiedBrowserProof { nonce_hash })
+}
+
+/// Verify possession, nonce freshness, and mandatory `payload_hash = base64url(sha256(body))`
+/// on mutating (`POST`/`PUT`/`PATCH`/`DELETE`) browser requests (STORY-039.01 E1).
+///
+/// # Errors
+/// Rejects missing, malformed, or tampered `payload_hash` claims with one redacted error.
+pub fn verify_mutating_browser_proof(
+    proof: &str,
+    key: &BrowserPublicKey,
+    context: &BrowserProofContext<'_>,
+    body: &[u8],
+) -> Result<VerifiedBrowserProof, BrowserProofError> {
+    if !is_mutating_method(context.method)
+        || context.now < context.issued_at
+        || context.now >= context.expires_at
+        || context.expires_at <= context.issued_at
+        || context.expires_at - context.issued_at > Duration::seconds(60)
+    {
+        return Err(BrowserProofError);
+    }
+    let expected_hash = sha256_body_claim(body);
+    let nonce = signed_nonce(
+        proof,
+        key,
+        context.method,
+        context.uri,
+        Some(expected_hash.as_str()),
+    )?;
     if canonical_decode(&nonce)?.len() != 32 {
         return Err(BrowserProofError);
     }
@@ -253,7 +312,33 @@ pub fn verify_established_browser_proof(
     if key.thumbprint_digest()? != *binding.key_thumbprint {
         return Err(BrowserProofError);
     }
-    let nonce = signed_nonce(proof, key, binding.method, binding.uri)?;
+    let nonce = signed_nonce(proof, key, binding.method, binding.uri, None)?;
+    challenge_key.verify(binding, &nonce, now)
+}
+
+/// Verify an established mutating session proof bound to `sha256(body)` (`payload_hash`).
+///
+/// # Errors
+/// Rejects non-mutating methods, missing/mismatched `payload_hash`, or invalid signatures/challenges.
+pub fn verify_established_mutating_browser_proof(
+    proof: &str,
+    key: &BrowserPublicKey,
+    challenge_key: &ChallengeKey,
+    binding: &SessionBinding<'_>,
+    body: &[u8],
+    now: DateTime<Utc>,
+) -> Result<VerifiedChallenge, BrowserProofError> {
+    if !is_mutating_method(binding.method) || key.thumbprint_digest()? != *binding.key_thumbprint {
+        return Err(BrowserProofError);
+    }
+    let expected_hash = sha256_body_claim(body);
+    let nonce = signed_nonce(
+        proof,
+        key,
+        binding.method,
+        binding.uri,
+        Some(expected_hash.as_str()),
+    )?;
     challenge_key.verify(binding, &nonce, now)
 }
 
@@ -262,6 +347,7 @@ fn signed_nonce(
     key: &BrowserPublicKey,
     method: &str,
     uri: &str,
+    expected_payload_hash: Option<&str>,
 ) -> Result<String, BrowserProofError> {
     key.validate()?;
     check_compact_header(proof, key)?;
@@ -286,7 +372,34 @@ fn signed_nonce(
     {
         return Err(BrowserProofError);
     }
+    match (expected_payload_hash, claims.payload_hash.as_deref()) {
+        (Some(expected), Some(presented)) => {
+            if canonical_decode(presented)?.len() != 32 || !constant_time_eq(expected, presented) {
+                return Err(BrowserProofError);
+            }
+        }
+        (Some(_), None) => return Err(BrowserProofError),
+        (None, Some(_)) => {
+            if !is_mutating_method(method) {
+                return Err(BrowserProofError);
+            }
+        }
+        (None, None) => {}
+    }
     Ok(claims.nonce)
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[cfg(test)]

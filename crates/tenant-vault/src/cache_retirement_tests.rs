@@ -117,3 +117,56 @@ async fn retirement_closes_admission_before_tokio_reports_completion() {
     assert!(cache.state.lock().unwrap().entries.is_empty());
     release.send(()).unwrap();
 }
+
+#[tokio::test]
+async fn eviction_bus_immediately_purges_dek_cache_on_custody_withdrawal() {
+    use crate::{CustodyInvalidationEvent, DekEvictionBus, InvalidationReason};
+    let owner = Uuid::new_v4();
+    let cache = DekCache::new(
+        Authority {
+            owner,
+            loads: AtomicUsize::new(0),
+        },
+        4,
+        Duration::from_secs(60),
+    )
+    .expect("cache");
+    let bus = DekEvictionBus::new();
+    let handle = cache.eviction_callback();
+    bus.register(owner, &handle);
+
+    let id = KeyIdentity {
+        record: RecordId {
+            organization: owner,
+            object: Uuid::new_v4(),
+            record: Uuid::new_v4(),
+            reference: Uuid::new_v4(),
+            purpose: "connector_secret",
+            revision: 1,
+        },
+        provider_fingerprint: [3; 32],
+        provider_generation: 1,
+        custody_generation: 1,
+        version: 1,
+        wrapped: b"wrapped-dek",
+    };
+    let sealed = VerifiedTenantCap::verify(&cache.authority, owner)
+        .expect("cap")
+        .bind(id.record)
+        .expect("bind")
+        .seal(&Zeroizing::new([1; 32]), b"secret-connector-token")
+        .expect("seal");
+    assert!(cache
+        .open(&id, id, &sealed.nonce, &sealed.ciphertext)
+        .is_ok());
+    assert_eq!(cache.state.lock().expect("lock").entries.len(), 1);
+
+    let wire = CustodyInvalidationEvent {
+        organization_id: owner,
+        reason: InvalidationReason::Withdrawal,
+        custody_generation: 2,
+    }
+    .to_json();
+    assert_eq!(bus.dispatch_wire_message(&wire), Some(1));
+    assert!(cache.state.lock().expect("lock").entries.is_empty());
+}

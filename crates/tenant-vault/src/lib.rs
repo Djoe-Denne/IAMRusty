@@ -2,10 +2,15 @@
 //! resource and checks the caller. This crate has no session or transport API.
 //! See `docs/contracts/tenant-vault.md` for the provider and database assumptions.
 mod cache;
+pub mod eviction;
+mod formal_proofs;
 mod record;
 mod transaction;
 
 pub use cache::{CacheAuthority, DekCache, KeyIdentity};
+pub use eviction::{
+    CustodyInvalidationEvent, DekEvictionBus, InvalidationReason, CUSTODY_INVALIDATION_CHANNEL,
+};
 pub use record::{BoundRecord, DataKey, RecordId, Sealed};
 pub use transaction::ScopedTenantTxn;
 

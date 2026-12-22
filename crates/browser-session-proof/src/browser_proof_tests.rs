@@ -264,3 +264,85 @@ fn proof_header_enforces_the_jwk_byte_bound_before_signature_validation() {
     let oversized = key.replacen('{', &format!("{{{}", " ".repeat(2048)), 1);
     assert!(check_compact_header(&compact(&oversized), &fixture.key).is_err());
 }
+
+#[test]
+fn mutating_dpop_proofs_enforce_sha256_payload_hash_and_zero_writes_on_get() {
+    use super::{
+        is_mutating_method, requires_replay_ledger_write, sha256_body_claim,
+        verify_established_mutating_browser_proof, verify_mutating_browser_proof,
+    };
+    assert!(!requires_replay_ledger_write("GET"));
+    assert!(!requires_replay_ledger_write("HEAD"));
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        assert!(is_mutating_method(method));
+        assert!(requires_replay_ledger_write(method));
+    }
+
+    let fixture = Fixture::new();
+    let body = br#"{"visibility":"public"}"#;
+    let tampered = br#"{"visibility":"private"}"#;
+    let ctx = BrowserProofContext {
+        method: "PATCH",
+        uri: "https://iam.example.invalid/manifesto/api/projects/1",
+        nonce_hash: &fixture.nonce_hash,
+        issued_at: fixture.now,
+        expires_at: fixture.now + Duration::seconds(60),
+        now: fixture.now + Duration::seconds(1),
+    };
+    let mut claims = json!({
+        "htm": "PATCH",
+        "htu": ctx.uri,
+        "iat": 1,
+        "jti": "fixture-unpredictable-jti-value",
+        "nonce": fixture.nonce,
+    });
+    // Missing payload_hash fails closed on mutating endpoints.
+    assert!(
+        verify_mutating_browser_proof(&fixture.sign(&claims), &fixture.key, &ctx, body).is_err()
+    );
+    // Valid payload_hash passes for exact body and fails for 1-byte tampered body.
+    claims["payload_hash"] = json!(sha256_body_claim(body));
+    let proof = fixture.sign(&claims);
+    assert!(verify_mutating_browser_proof(&proof, &fixture.key, &ctx, body).is_ok());
+    assert!(verify_mutating_browser_proof(&proof, &fixture.key, &ctx, tampered).is_err());
+    // Established mutating proof verifies challenge + payload_hash together.
+    let challenge_key = ChallengeKey::new([9; 32], [8; 16]);
+    let thumb = fixture.key.thumbprint_digest().expect("thumb");
+    let binding = SessionBinding {
+        session_digest: &[7; 32],
+        auth_epoch: 1,
+        key_thumbprint: &thumb,
+        operation: "project_update",
+        method: "PATCH",
+        uri: ctx.uri,
+    };
+    let challenge = challenge_key
+        .issue(&binding, fixture.now)
+        .expect("challenge");
+    claims["nonce"] = json!(challenge);
+    let est_proof = fixture.sign(&claims);
+    assert!(verify_established_mutating_browser_proof(
+        &est_proof,
+        &fixture.key,
+        &challenge_key,
+        &binding,
+        body,
+        ctx.now
+    )
+    .is_ok());
+    assert!(verify_established_mutating_browser_proof(
+        &est_proof,
+        &fixture.key,
+        &challenge_key,
+        &binding,
+        tampered,
+        ctx.now
+    )
+    .is_err());
+    // Non-mutating GET rejects smuggled payload_hash claim.
+    let mut get_claims = fixture.claims();
+    get_claims["payload_hash"] = json!(sha256_body_claim(b""));
+    assert!(
+        verify_browser_proof(&fixture.sign(&get_claims), &fixture.key, &fixture.context()).is_err()
+    );
+}

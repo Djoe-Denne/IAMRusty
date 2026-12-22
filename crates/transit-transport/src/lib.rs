@@ -1,5 +1,7 @@
 //! Shared TLS policy only. Provider credentials and key operations remain
 //! in the owning adapters. No system roots, global provider or retry policy.
+pub mod signing_authority;
+
 use reqwest::{redirect, Client};
 use rustls::{
     crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group},
