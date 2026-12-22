@@ -415,7 +415,8 @@ fn confirms(tuple: &Tuple, present: bool, value: &serde_json::Value) -> bool {
     match (present, tuples.as_slice()) {
         (false, []) => true,
         (true, [only]) => only.get("key").is_some_and(|key| {
-            key.get("condition").is_none() && parse_read_tuple(only).as_ref() == Some(tuple)
+            key.get("condition").is_none_or(serde_json::Value::is_null)
+                && parse_read_tuple(only).as_ref() == Some(tuple)
         }),
         _ => false,
     }
@@ -568,8 +569,13 @@ mod tests {
             assert!(!confirms(&tuple, false, &invalid));
             assert!(!confirms(&tuple, true, &invalid));
         }
+        let mut null_condition = present.clone();
+        null_condition["tuples"][0]["key"]["condition"] = serde_json::Value::Null;
+        assert!(confirms(&tuple, true, &null_condition));
         let mut conditional = present;
         conditional["tuples"][0]["key"]["condition"] = serde_json::json!({"name":"other"});
+        assert!(!confirms(&tuple, true, &conditional));
+        conditional["tuples"][0]["key"]["condition"] = serde_json::json!({});
         assert!(!confirms(&tuple, true, &conditional));
     }
 

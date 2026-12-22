@@ -272,8 +272,12 @@ async fn start_fga_stub() -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>
                         );
                         let present = store.read().unwrap().contains(&key);
                         if present {
+                            let mut key_obj = k.clone();
+                            if let Some(map) = key_obj.as_object_mut() {
+                                map.insert("condition".into(), serde_json::Value::Null);
+                            }
                             Json(serde_json::json!({
-                                "tuples": [{ "key": k }],
+                                "tuples": [{ "key": key_obj }],
                                 "continuation_token": ""
                             }))
                         } else {

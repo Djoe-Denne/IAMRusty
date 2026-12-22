@@ -240,7 +240,30 @@ mod wake_unit_tests {
     async fn local_wake_publisher_and_notifying_projection_forward_and_signal() {
         let wake = WakePublisher::local_only();
         wake.signal();
+        wake.signal_and_await_local(std::time::Duration::from_millis(50))
+            .await;
         wake.publish_now().await.unwrap();
+        let local = wake.local_notifier();
+        let default_local = crate::wake::LocalWake::default();
+        assert_eq!(default_local.requested(), 0);
+        let connected = local.connect();
+        let drainer = tokio::spawn({
+            let local = local.clone();
+            async move {
+                local.notified().await;
+                let seq = local.requested();
+                local.mark_drained(seq);
+                local.mark_drained(seq);
+            }
+        });
+        tokio::task::yield_now().await;
+        wake.signal_and_await_local(std::time::Duration::from_secs(1))
+            .await;
+        drainer.await.unwrap();
+        let before = local.requested();
+        wake.signal();
+        local.mark_drained(before);
+        drop(connected);
         let (tx, rx) = watch::channel(false);
         let pump = tokio::spawn({
             let wake = wake.clone();

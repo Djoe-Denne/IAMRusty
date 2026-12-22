@@ -203,7 +203,8 @@ impl HiveOutboxUnitOfWorkImpl {
     ) -> Result<T, ApplicationError> {
         let out = Self::finish(txn, result).await?;
         if let Some(wake) = &self.wake {
-            wake.signal();
+            wake.signal_and_await_local(std::time::Duration::from_millis(50))
+                .await;
         }
         Ok(out)
     }

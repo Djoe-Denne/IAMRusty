@@ -51,7 +51,8 @@ impl ProjectAuthorizationUnitOfWorkImpl {
     ) -> Result<T, ApplicationError> {
         let out = finish_txn(txn, result).await?;
         if let Some(wake) = &self.wake {
-            wake.signal();
+            wake.signal_and_await_local(std::time::Duration::from_millis(50))
+                .await;
         }
         Ok(out)
     }

@@ -15,7 +15,16 @@ use rustycog::permission::{
     PrincipalPolicy, PrincipalRef, ResourceRef,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io::Read, num::NonZeroU64, sync::Arc, time::Duration};
+use std::{
+    fs::File,
+    io::Read,
+    num::NonZeroU64,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::{
     sync::{watch, Mutex, Notify},
     time::{sleep, timeout},
@@ -163,10 +172,91 @@ fn validate_ca(pem: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// In-process wake coordinator with a bounded drain barrier.
+///
+/// Ensures a writer pod observes its own committed mutations before returning
+/// HTTP success while never blocking when disconnected.
+pub struct LocalWake {
+    notify: Notify,
+    requested: AtomicU64,
+    connected: AtomicBool,
+    drained: watch::Sender<u64>,
+}
+
+impl Default for LocalWake {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LocalWake {
+    #[must_use]
+    pub fn new() -> Self {
+        let (drained, _) = watch::channel(0);
+        Self {
+            notify: Notify::new(),
+            requested: AtomicU64::new(0),
+            connected: AtomicBool::new(false),
+            drained,
+        }
+    }
+
+    pub(crate) fn connect(&self) -> LocalWakeGuard<'_> {
+        self.connected.store(true, Ordering::Release);
+        LocalWakeGuard { wake: self }
+    }
+
+    fn request(&self) -> u64 {
+        let seq = self.requested.fetch_add(1, Ordering::AcqRel) + 1;
+        self.notify.notify_one();
+        seq
+    }
+
+    pub(crate) fn requested(&self) -> u64 {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_drained(&self, seq: u64) {
+        self.drained.send_if_modified(|current| {
+            if seq > *current {
+                *current = seq;
+                true
+            } else {
+                false
+            }
+        });
+        if self.requested() > seq {
+            self.notify.notify_one();
+        }
+    }
+
+    async fn await_drained(&self, target: u64, limit: Duration) {
+        if !self.connected.load(Ordering::Acquire) {
+            return;
+        }
+        let mut rx = self.drained.subscribe();
+        let _ = timeout(limit, rx.wait_for(|done| *done >= target)).await;
+    }
+
+    pub(crate) async fn notified(&self) {
+        self.notify.notified().await;
+    }
+}
+
+pub(crate) struct LocalWakeGuard<'a> {
+    wake: &'a LocalWake,
+}
+
+impl Drop for LocalWakeGuard<'_> {
+    fn drop(&mut self) {
+        self.wake.connected.store(false, Ordering::Release);
+    }
+}
+
 /// Non-blocking post-commit wake publisher (local Notify + optional Redis Pub/Sub).
 #[derive(Clone)]
 pub struct WakePublisher {
-    local: Arc<Notify>,
+    local: Arc<LocalWake>,
     remote: Option<Arc<RemotePublisher>>,
 }
 
@@ -182,7 +272,7 @@ impl WakePublisher {
     #[must_use]
     pub fn local_only() -> Self {
         Self {
-            local: Arc::new(Notify::new()),
+            local: Arc::new(LocalWake::new()),
             remote: None,
         }
     }
@@ -194,7 +284,7 @@ impl WakePublisher {
     pub fn connect(config: &WakeConfig) -> Result<Self, Error> {
         let client = config.build_client()?;
         Ok(Self {
-            local: Arc::new(Notify::new()),
+            local: Arc::new(LocalWake::new()),
             remote: Some(Arc::new(RemotePublisher {
                 client,
                 channel: config.channel.clone(),
@@ -206,16 +296,27 @@ impl WakePublisher {
 
     /// Share the local wake handle with an in-process subscriber on the same pod.
     #[must_use]
-    pub fn local_notifier(&self) -> Arc<Notify> {
+    pub fn local_notifier(&self) -> Arc<LocalWake> {
         Arc::clone(&self.local)
     }
 
     /// Signal local subscribers immediately and queue one coalesced Redis wake ping.
     pub fn signal(&self) {
-        self.local.notify_one();
+        let _ = self.local.request();
         if let Some(remote) = &self.remote {
             remote.pending.notify_one();
         }
+    }
+
+    /// Signal local + remote subscribers and wait up to `limit` for the attached
+    /// local subscriber to finish draining the committed notice into its cache fence.
+    /// Returns immediately when no local subscriber is attached.
+    pub async fn signal_and_await_local(&self, limit: Duration) {
+        let target = self.local.request();
+        if let Some(remote) = &self.remote {
+            remote.pending.notify_one();
+        }
+        self.local.await_drained(target, limit).await;
     }
 
     /// Publish one wake ping immediately (used by the background pump and tests).
@@ -223,7 +324,7 @@ impl WakePublisher {
     /// # Errors
     /// Returns [`Error::Unavailable`] if Redis cannot accept the ping within the deadline.
     pub async fn publish_now(&self) -> Result<(), Error> {
-        self.local.notify_one();
+        let _ = self.local.request();
         let Some(remote) = &self.remote else {
             return Ok(());
         };
@@ -398,7 +499,7 @@ pub struct FeedSource {
     pub writer: Writer,
     pub feed: Arc<dyn Feed>,
     pub channel: String,
-    pub local_wake: Option<Arc<Notify>>,
+    pub local_wake: Option<Arc<LocalWake>>,
 }
 
 /// Background Redis Pub/Sub wake subscriber driving one [`PermissionInvalidator`].
@@ -483,9 +584,27 @@ impl WakeSubscriber {
         for source in &self.sources {
             cursors.push(source.feed.heartbeat().await.map_err(|_| true)?);
         }
+        let initial_targets: Vec<Option<u64>> = self
+            .sources
+            .iter()
+            .map(|s| s.local_wake.as_deref().map(LocalWake::requested))
+            .collect();
         self.drain_all(&subscription, &mut cursors)
             .await
             .map_err(|_| true)?;
+        let _guards: Vec<LocalWakeGuard<'_>> = self
+            .sources
+            .iter()
+            .zip(initial_targets)
+            .filter_map(|(source, target)| {
+                let lw = source.local_wake.as_deref()?;
+                let guard = lw.connect();
+                if let Some(seq) = target {
+                    lw.mark_drained(seq);
+                }
+                Some(guard)
+            })
+            .collect();
         let mut stream = pubsub.into_on_message();
         let mut tick = tokio::time::interval(self.heartbeat);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -507,10 +626,10 @@ impl WakeSubscriber {
                     }
                 }
                 () = wait_local(first_local.as_deref()) => {
-                    self.drain_all(&subscription, &mut cursors).await.map_err(|_| true)?;
+                    self.drain_for_local(first_local.as_deref(), &subscription, &mut cursors).await.map_err(|_| true)?;
                 }
                 () = wait_local(second_local.as_deref()) => {
-                    self.drain_all(&subscription, &mut cursors).await.map_err(|_| true)?;
+                    self.drain_for_local(second_local.as_deref(), &subscription, &mut cursors).await.map_err(|_| true)?;
                 }
                 _ = tick.tick() => {
                     self.heartbeat_all(&subscription, &mut cursors).await.map_err(|_| true)?;
@@ -522,6 +641,20 @@ impl WakeSubscriber {
                 }
             }
         }
+    }
+
+    async fn drain_for_local(
+        &self,
+        local: Option<&LocalWake>,
+        subscription: &PermissionSubscription,
+        cursors: &mut [Cursor],
+    ) -> Result<(), Error> {
+        let target = local.map(LocalWake::requested);
+        self.drain_all(subscription, cursors).await?;
+        if let (Some(lw), Some(seq)) = (local, target) {
+            lw.mark_drained(seq);
+        }
+        Ok(())
     }
 
     async fn drain_all(
@@ -575,7 +708,7 @@ impl WakeSubscriber {
     }
 }
 
-async fn wait_local(notify: Option<&Notify>) {
+async fn wait_local(notify: Option<&LocalWake>) {
     match notify {
         Some(n) => n.notified().await,
         None => std::future::pending().await,
