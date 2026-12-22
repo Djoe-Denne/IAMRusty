@@ -11,12 +11,14 @@ description: Author, run, and diagnose oodhive functional k6 E2E tests. Load for
   an already prepared, authorized, isolated target. Use the target receipt and
   fresh private summary path in the [scenario guide](../../../ops/tests/k6/scenarios/README.md).
   This command does not start a lab, rotate certificates, or prove full E2E.
-- **Complete pre-merge qualification:** After the ordinary PR builds have
-  published all five artifact bundles, an authorized repository writer
-  comments `/k6-e2e` on an internal PR targeting `master`. The separate GitHub
-  Action runs the full catalogue and cleanup on a disposable Ubuntu Kind
-  runner. It refuses stale, missing, expired, or incompatible artifacts; it
-  never recompiles applications or substitutes master binaries.
+- **Complete pre-merge qualification:** After `python -B ops/ci/preflight.py`
+  passes locally (including `ops/ci/budget_check.py` and `ops/tests/k6/tests`)
+  and the ordinary PR builds have published all five artifact bundles, an
+  authorized repository writer comments `/k6-e2e` on an internal PR targeting
+  `master`. The separate GitHub Action runs the full catalogue and cleanup on a
+  disposable Ubuntu Kind runner. It refuses stale, missing, expired, or
+  incompatible artifacts; it never recompiles applications or substitutes
+  master binaries.
 - **Automatic E2E:** Only on `push/master`, from that CI attempt's own builds.
   PR E2E does not publish Pages or replace `CI scope and result`.
 

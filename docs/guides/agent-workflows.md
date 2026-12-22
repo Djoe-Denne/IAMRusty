@@ -219,6 +219,35 @@ from the same record without inheriting the full conversation.
   out of scope. Pass values directly to tools; never print them or commit
   them. Credential approval does not grant runtime or destructive access.
 
+## Local preflight before PR push
+
+- Run `python -B ops/ci/preflight.py` before opening or updating a PR and before
+  requesting `/k6-e2e`. Add `--coverage` whenever production Rust code changed so
+  changed-line coverage (`>= 90%`) is verified locally via `cargo llvm-cov` before
+  uploading to SonarCloud.
+- `ops/ci/preflight.py` runs four progressive stages derived from `git diff origin/master...HEAD`:
+  1. **Static & Sonar-parity (`--mode fast`)**: edition-aware `rustfmt` check on
+     changed `.rs` files (immune to Windows 32 KiB argument limits), CI inventory
+     check, `ops/ci/budget_check.py`, Web-backend `contract_proof.py`, Rust
+     `ops/architecture-check`, and local Sonar guards (`rust:S2208` wildcard
+     imports, `secrets:S2068` credential literals, changed Rust functions `<= 100` lines).
+  2. **CI-parity Clippy, Unit & Gates (`--mode ci`, default)**: exact production and
+     tests Clippy profiles from `.cargo/config.toml` scoped to affected workspace
+     packages, unit tests (`--lib --bins`), Manifesto offline Apparatus gates when
+     Manifesto changes, and `ops/tests` / `ops/tests/k6/tests` suites when ops or
+     k6 files change.
+  3. **Diff-line coverage (`--coverage` / `--mode full`)**: local `cargo llvm-cov`
+     intersected with changed Rust lines via `ops/ci/pr_scope.py` (`>= 90%`).
+  4. **Opt-in runtime checks (`--it <pkg>:<target>`, `--k6 <scenario>`)**: never
+     wakes Docker or Kind unless explicitly requested under `local-runtime-lifecycle`.
+- Prefer **one consolidated PR per coherent delivery wave** rather than sequential
+  micro-PR chains that trigger redundant CI and `/k6-e2e` cycles. When multiple
+  stories in a wave require `rustycog` SDK updates, combine them into a single
+  upfront submodule bump.
+- Keep `.githooks/pre-commit` fast (staged inventory, shard budgets, and
+  `ops/ci/preflight.py --fmt-staged`) and `.githooks/pre-push` lightweight (Git LFS
+  only); do not attach multi-minute Cargo or Docker runs to Git push hooks.
+
 ## Delivery and closeout
 
 - Keep private workshop notes outside the vault. Consult product backlog

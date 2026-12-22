@@ -19,5 +19,9 @@ if ! git diff --cached --quiet -- ops/tests/k6/scenarios/catalog.json ops/tests/
     fi
 fi
 
-echo "Checking Rust formatting with cargo fmt..."
-cargo fmt --all -- --check
+echo "Checking staged Rust formatting..."
+if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+    python3 -B ops/ci/preflight.py --fmt-staged
+else
+    python -B ops/ci/preflight.py --fmt-staged
+fi
