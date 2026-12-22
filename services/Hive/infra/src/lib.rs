@@ -1,5 +1,6 @@
 //! Infrastructure layer for Hive service
 
+pub mod authorization;
 pub mod custody;
 pub mod event;
 pub mod external_provider;

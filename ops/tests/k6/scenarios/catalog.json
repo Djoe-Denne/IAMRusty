@@ -560,6 +560,31 @@
       }
     },
     {
+      "id": "auth-instant-revocation",
+      "script": "auth/instant-revocation.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 45,
+      "requests": 43,
+      "checks": {
+        "owner-authenticated": "functional",
+        "other-authenticated": "functional",
+        "private-routes-blocked": "functional",
+        "two-organizations-created": "functional",
+        "member-added-both-orgs": "functional",
+        "cached-org-reads-allowed": "functional",
+        "member-removed-org-a": "functional",
+        "revoked-org-a-denied-immediately": "functional",
+        "unrelated-org-b-stays-allowed": "functional",
+        "project-member-added": "functional",
+        "cached-project-read-allowed": "functional",
+        "project-member-removed": "functional",
+        "revoked-project-denied-immediately": "functional",
+        "owner-logout": "cleanup",
+        "other-logout": "cleanup"
+      }
+    },
+    {
       "id": "work-connect-browser",
       "script": "pilots/work-connect.js",
       "phase": "Chromium",

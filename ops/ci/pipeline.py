@@ -30,7 +30,15 @@ GROUPS = {
     "readiness": ("crates/readiness", 1),
     "shared": ("crates", 1),
 }
-FEATURES = {"shared": ["apparatus-contracts/test-harness", "idp-connect-contract/server"]}
+FEATURES = {
+    "shared": [
+        "apparatus-contracts/test-harness",
+        "authorization-journal/writer",
+        "authorization-journal/private-http",
+        "authorization-journal/redis-wake",
+        "idp-connect-contract/server",
+    ]
+}
 TRANSIT_TARGETS = {
     "hive": ("hive-service", "organization_custody"),
     "iam": ("iam-service", "auth_password_authority"),

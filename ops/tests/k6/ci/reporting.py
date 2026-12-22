@@ -45,6 +45,7 @@ CASE_STORIES = {
     "auth-organization-custody": ("Organization data protection", (
         "STORY-032", "STORY-032.02", "STORY-032.03", "STORY-033", "STORY-033.01",
         "STORY-034", "STORY-034.01", "STORY-035", "STORY-035.01")),
+    "auth-instant-revocation": ("Authorization & Instant Revocation", ("STORY-039", "STORY-039.02")),
     "auth-work-ldap": ("Enterprise Identity & Directory", (
         "STORY-024", "STORY-025", "STORY-025.01", "STORY-026", "STORY-026.01",
         "STORY-027", "STORY-027.01", "STORY-029", "STORY-029.02", "STORY-029.03",

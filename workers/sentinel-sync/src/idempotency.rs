@@ -17,6 +17,9 @@ use uuid::Uuid;
 
 use crate::config::IdempotencyConfig;
 
+mod journal;
+pub use journal::DurableProjection;
+
 /// Ledger that records processed event ids.
 #[async_trait]
 pub trait EventLedger: Send + Sync {
@@ -111,6 +114,7 @@ impl PostgresEventLedger {
     }
 
     async fn ensure_table(&self) -> Result<()> {
+        self.db.execute_unprepared(journal::SCHEMA).await?;
         self.db
             .execute_raw(Statement::from_string(
                 DbBackend::Postgres,

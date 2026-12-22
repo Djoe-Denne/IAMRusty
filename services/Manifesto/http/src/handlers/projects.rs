@@ -208,7 +208,7 @@ pub async fn delete_project(
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
     actor: AuthPrincipal,
-) -> Result<(StatusCode, Json<()>), HttpError> {
+) -> Result<StatusCode, HttpError> {
     tracing::info!("Deleting project: {}", project_id);
 
     let command = DeleteProjectCommand::new(project_id.id(), actor.principal);
@@ -220,7 +220,7 @@ pub async fn delete_project(
         .await
         .map_err(error_mapper)?;
 
-    Ok((StatusCode::NO_CONTENT, Json(())))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// List projects

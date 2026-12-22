@@ -50,6 +50,7 @@ BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
 BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
 BROWSER_BINDING_CASE = "auth-browser-password-binding"
 SHARED_NAT_ADMISSION_CASE = "auth-shared-nat-admission"
+INSTANT_REVOCATION_CASE = "auth-instant-revocation"
 WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
@@ -106,6 +107,7 @@ SHARD_ASSIGNMENTS = {
         "auth-browser-logout",
         WORK_ORGANIZATIONS,
         evidence.CUSTODY_CASE,
+        INSTANT_REVOCATION_CASE,
     )),
     "enterprise-ldap": frozenset((
         evidence.LDAP_CASE,
@@ -116,6 +118,7 @@ COMPANION_MESH_CASES = frozenset((
     "auth-browser-logout",
     WORK_ORGANIZATIONS,
     evidence.CUSTODY_CASE,
+    INSTANT_REVOCATION_CASE,
     evidence.LDAP_CASE,
     evidence.AD_CASE,
 ))
@@ -947,7 +950,8 @@ class Campaign:
             with ExitStack() as stack:
                 if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, SHARED_NAT_ADMISSION_CASE,
                                                              evidence.LINK_EMAIL_CASE, WORK_ORGANIZATIONS,
-                                                             evidence.CUSTODY_CASE, *PROFILE_CASES, *INVITATION_CASES):
+                                                             evidence.CUSTODY_CASE, INSTANT_REVOCATION_CASE,
+                                                             *PROFILE_CASES, *INVITATION_CASES):
                     require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                     fixture = output / "private/browser-account.json"
                     env["K6_BROWSER_FIXTURE_FILE"] = stack.enter_context(private_input(fixture, browser_account))
@@ -1010,6 +1014,11 @@ class Campaign:
                         output / "private/summary.json.editor.json", self.state["run_id"], case)
                     if editor is not None:
                         process["editor_observation"] = editor
+                if case == INSTANT_REVOCATION_CASE and child.cleanup is True:
+                    revocation = read_response_receipt(
+                        output / "private/summary.json.revocation.json", self.state["run_id"], case, set())
+                    if revocation is not None:
+                        process["revocation_failed_status"] = revocation["status"]
                 if case == evidence.AD_CASE and child.cleanup is True:
                     process["domain_readiness"] = read_domain_readiness(
                         output / "private/summary.json.domain.json", self.state["run_id"])
@@ -1354,6 +1363,16 @@ class Campaign:
                 require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"],
                         "E2E_CUSTODY_ORDER")
                 correlation["custody"] = self.run_custody(browser_accounts["auth-browser-logout"])
+            elif case == INSTANT_REVOCATION_CASE:
+                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                self.scenario(
+                    INSTANT_REVOCATION_CASE,
+                    browser_account={
+                        "run_id": self.state["run_id"],
+                        "owner": browser_accounts["auth-browser-logout"],
+                        "other": browser_accounts["owner-attested"],
+                    },
+                )
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
             elif case == "auth-envoy-san-good":

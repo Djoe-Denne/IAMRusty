@@ -10,6 +10,7 @@ from runtime import NS
 REDIS_HOST = f"redis.{NS}.svc.cluster.local"
 REDIS_URL = f"rediss://{REDIS_HOST}:6379"
 SERVICES = ("iam", "ext-authz", "hive", "manifesto")
+AUTHZ_SERVICES = ("hive", "manifesto")
 ENV_PREFIX = {
     "iam": "IAM",
     "ext-authz": "EXT_AUTHZ",
@@ -17,6 +18,7 @@ ENV_PREFIX = {
     "manifesto": "MANIFESTO",
 }
 MOUNT_PATH = "/app/admission"
+AUTHZ_MOUNT_PATH = "/app/authz"
 CA_PATH = "/app/certs/ca.crt"
 ACL_DIR = "/etc/redis-acl"
 
@@ -51,6 +53,21 @@ def volume(secret_name):
     }
 
 
+def authz_volume_mount():
+    return {"name": "authz", "mountPath": AUTHZ_MOUNT_PATH, "readOnly": True}
+
+
+def authz_volume(secret_name):
+    return {
+        "name": "authz",
+        "secret": {
+            "secretName": secret_name,
+            "defaultMode": 0o440,
+            "items": [{"key": "password", "path": "password"}],
+        },
+    }
+
+
 def _fresh_digest_key():
     key = secrets.token_bytes(32)
     require(len(key) == 32 and any(key), "E2E_ADMISSION_KEY")
@@ -66,9 +83,14 @@ class AdmissionRedis:
         self.name = "k6-" + run_id
         self.probe_password = secrets.token_hex(32)
         self.passwords = {service: secrets.token_hex(32) for service in SERVICES}
+        self.authz_passwords = {service: secrets.token_hex(32) for service in AUTHZ_SERVICES}
         self.keys = {service: _fresh_digest_key() for service in SERVICES}
-        all_passwords = {self.probe_password, *self.passwords.values()}
-        require(len(all_passwords) == len(SERVICES) + 1, "E2E_ADMISSION_PASSWORDS")
+        all_passwords = {
+            self.probe_password,
+            *self.passwords.values(),
+            *self.authz_passwords.values(),
+        }
+        require(len(all_passwords) == len(SERVICES) + len(AUTHZ_SERVICES) + 1, "E2E_ADMISSION_PASSWORDS")
 
     def acl_text(self):
         lines = [
@@ -82,6 +104,14 @@ class AdmissionRedis:
                 f"~admission:v1:{{{service}}}:* resetchannels "
                 "-@all +hello +ping +eval +get +pttl +set"
             )
+        lines.append(
+            f"user authz-hive on >{self.authz_passwords['hive']} resetkeys resetchannels "
+            "&authz:v1:wake:hive -@all +hello +ping +publish +subscribe +unsubscribe"
+        )
+        lines.append(
+            f"user authz-manifesto on >{self.authz_passwords['manifesto']} resetkeys resetchannels "
+            "&authz:v1:wake:hive &authz:v1:wake:manifesto -@all +hello +ping +publish +subscribe +unsubscribe"
+        )
         return "\n".join(lines) + "\n"
 
     def redis_options(self, item):
@@ -132,6 +162,11 @@ class AdmissionRedis:
             campaign.secret(
                 f"{self.name}-admission-{service}",
                 {"password": self.passwords[service], "key": self.keys[service]},
+            )
+        for service in AUTHZ_SERVICES:
+            campaign.secret(
+                f"{self.name}-authz-{service}",
+                {"password": self.authz_passwords[service]},
             )
 
     def rotate_window_secret(self, campaign, service, suffix):

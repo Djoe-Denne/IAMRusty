@@ -520,6 +520,17 @@ class RestorationTests(unittest.TestCase):
                 if case == c.PROFILE_CONFIRM_CASE:
                     expected["delivery"] = {"run_id": "a" * 32, "token": "x" * 43}
                 self.assertEqual(kwargs, expected)
+            elif case == c.INSTANT_REVOCATION_CASE:
+                self.assertEqual(
+                    kwargs,
+                    {
+                        "browser_account": {
+                            "run_id": "a" * 32,
+                            "owner": {"email": "auth-browser-logout"},
+                            "other": {"email": "owner-attested"},
+                        }
+                    },
+                )
             else:
                 self.assertEqual(kwargs, {})
 
@@ -968,7 +979,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(c.BROWSER_BINDING_CASE, owners["browser-protection"])
             self.assertIn(c.evidence.WORK_CONNECT_CASE, owners["transport-oauth"])
             self.assertEqual(owners["enterprise-custody"], [
-                "auth-browser-logout", c.WORK_ORGANIZATIONS, c.evidence.CUSTODY_CASE,
+                "auth-browser-logout", c.WORK_ORGANIZATIONS, c.evidence.CUSTODY_CASE, c.INSTANT_REVOCATION_CASE,
             ])
             self.assertEqual(owners["enterprise-ldap"], [c.evidence.LDAP_CASE])
             self.assertEqual(owners["enterprise-ad"], [c.evidence.AD_CASE])

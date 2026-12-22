@@ -24,12 +24,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use uuid::Uuid;
 
+use crate::authorization::Change;
 use crate::repository::{
     ExternalLinkWriteRepositoryImpl, MemberRoleWriteRepositoryImpl,
     OrganizationMemberReadRepositoryImpl, OrganizationMemberWriteRepositoryImpl,
-    OrganizationReadRepositoryImpl, OrganizationWriteRepositoryImpl, PermissionReadRepositoryImpl,
-    ResourceReadRepositoryImpl, RolePermissionReadRepositoryImpl,
-    RolePermissionWriteRepositoryImpl, SyncJobWriteRepositoryImpl,
+    OrganizationWriteRepositoryImpl, PermissionReadRepositoryImpl, ResourceReadRepositoryImpl,
+    RolePermissionReadRepositoryImpl, RolePermissionWriteRepositoryImpl,
+    SyncJobWriteRepositoryImpl,
 };
 
 #[derive(Clone)]
@@ -38,6 +39,7 @@ pub struct HiveOutboxUnitOfWorkImpl {
     outbox: OutboxRecorder,
     delivery: Option<SealingKey>,
     organization_budget: Option<SharedBudget>,
+    wake: Option<authorization_journal::wake::WakePublisher>,
 }
 
 impl HiveOutboxUnitOfWorkImpl {
@@ -47,6 +49,7 @@ impl HiveOutboxUnitOfWorkImpl {
             outbox,
             delivery: None,
             organization_budget: None,
+            wake: None,
         }
     }
 
@@ -59,6 +62,12 @@ impl HiveOutboxUnitOfWorkImpl {
     #[must_use]
     pub fn with_organization_budget(mut self, budget: SharedBudget) -> Self {
         self.organization_budget = Some(budget);
+        self
+    }
+
+    #[must_use]
+    pub fn with_wake(mut self, wake: Option<authorization_journal::wake::WakePublisher>) -> Self {
+        self.wake = wake;
         self
     }
 
@@ -152,7 +161,12 @@ impl HiveOutboxUnitOfWorkImpl {
             member.joined_at.unwrap_or(accepted_at),
         );
         joined.issuer = Some(issuer.to_string());
-        self.record(txn, &hive_domain::HiveDomainEvent::MemberJoined(joined))
+        Change::joined(&member)
+            .record(
+                txn,
+                &self.outbox,
+                &hive_domain::HiveDomainEvent::MemberJoined(joined),
+            )
             .await?;
         let mut accepted = hive_domain::InvitationAcceptedEvent::new(
             invitation.organization_id,
@@ -180,6 +194,19 @@ impl HiveOutboxUnitOfWorkImpl {
         self.outbox.record(txn, event).await.map_err(|e| {
             ApplicationError::internal_error(&format!("failed to record Hive outbox event: {e}"))
         })
+    }
+
+    async fn finish_and_wake<T>(
+        &self,
+        txn: DatabaseTransaction,
+        result: Result<T, ApplicationError>,
+    ) -> Result<T, ApplicationError> {
+        let out = Self::finish(txn, result).await?;
+        if let Some(wake) = &self.wake {
+            wake.signal_and_await_local(std::time::Duration::from_millis(50))
+                .await;
+        }
+        Ok(out)
     }
 
     async fn finish<T>(
@@ -291,14 +318,7 @@ impl HiveOutboxUnitOfWorkImpl {
         roles: Vec<RolePermission>,
         added_by_user_id: Option<Uuid>,
     ) -> Result<OrganizationMember, ApplicationError> {
-        OrganizationReadRepositoryImpl::find_by_id_with_connection(txn, &organization_id)
-            .await?
-            .ok_or_else(|| {
-                ApplicationError::Domain(DomainError::entity_not_found(
-                    "Organization",
-                    &organization_id.to_string(),
-                ))
-            })?;
+        Self::lock_organization_shared(txn, organization_id).await?;
         Self::persist_new_member_for_verified_org(
             txn,
             organization_id,
@@ -593,18 +613,7 @@ impl HiveOutboxUnitOfWorkImpl {
     ) -> Result<OrganizationMember, ApplicationError> {
         let txn = self.begin().await?;
         let result = async {
-            let organization = if actor.is_some() {
-                Self::lock_organization_exclusive(&txn, organization_id).await?
-            } else {
-                OrganizationReadRepositoryImpl::find_by_id_with_connection(&txn, &organization_id)
-                    .await?
-                    .ok_or_else(|| {
-                        ApplicationError::Domain(DomainError::entity_not_found(
-                            "Organization",
-                            &organization_id.to_string(),
-                        ))
-                    })?
-            };
+            let organization = Self::lock_organization_exclusive(&txn, organization_id).await?;
             let mut member =
                 Self::lock_member_for_replacement(&txn, organization_id, user_id, issuer).await?;
             let resolved_roles =
@@ -620,6 +629,7 @@ impl HiveOutboxUnitOfWorkImpl {
             let member_id = member.id.ok_or_else(|| {
                 ApplicationError::internal_error("locked member is missing an ID")
             })?;
+            let change = Change::member(&txn, &member).await?;
             MemberRoleWriteRepositoryImpl::delete_by_organization_member_with_connection(
                 &txn, &member_id,
             )
@@ -641,11 +651,11 @@ impl HiveOutboxUnitOfWorkImpl {
                 OrganizationMemberWriteRepositoryImpl::save_with_connection(&txn, &member).await?;
             // Persistence maps membership metadata, not its loaded grants.
             saved.roles = member.roles;
-            self.record(&txn, event.as_ref()).await?;
+            change.record(&txn, &self.outbox, event.as_ref()).await?;
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn remove_member_with_optional_actor(
@@ -659,39 +669,21 @@ impl HiveOutboxUnitOfWorkImpl {
         let txn = self.begin().await?;
         let result = async {
             let organization = Self::lock_organization_exclusive(&txn, organization_id).await?;
-            let mut member = None;
-            for candidate in hive_domain::membership_lookup_issuers(issuer) {
-                member = OrganizationMemberReadRepositoryImpl::find_by_organization_issuer_and_user_with_connection(
-                    &txn,
-                    &organization_id,
-                    &candidate,
-                    &user_id,
-                )
-                .await?;
-                if member.is_some() {
-                    break;
-                }
-            }
-            let member = member.ok_or_else(|| {
-                ApplicationError::Domain(DomainError::entity_not_found(
-                    "OrganizationMember",
-                    &format!(
-                        "user_id={user_id}, organization_id={organization_id}, issuer={issuer}"
-                    ),
-                ))
-            })?;
+            let member =
+                Self::lock_member_for_replacement(&txn, organization_id, user_id, issuer).await?;
             Self::enforce_transactional_member_rbac(&txn, &organization, &member, None, actor)
                 .await?;
             let member_id = member.id.ok_or_else(|| {
                 ApplicationError::Domain(DomainError::invalid_input("Member ID is required"))
             })?;
+            let change = Change::member(&txn, &member).await?;
             OrganizationMemberWriteRepositoryImpl::delete_by_id_with_connection(&txn, &member_id)
                 .await?;
-            self.record(&txn, event.as_ref()).await?;
+            change.record(&txn, &self.outbox, event.as_ref()).await?;
             Ok(())
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 }
 
@@ -736,11 +728,13 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             }
             let saved = Self::persist_new_organization(&txn, &organization, &issuer).await?;
             creation::initialize(&txn, &saved, &issuer, protection).await?;
-            self.record(&txn, event.as_ref()).await?;
+            Change::created(saved.id)
+                .record(&txn, &self.outbox, event.as_ref())
+                .await?;
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn update_organization(
@@ -750,6 +744,14 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
     ) -> Result<Organization, ApplicationError> {
         let txn = self.begin().await?;
         let result = async {
+            let current = Self::lock_organization_exclusive(&txn, organization.id).await?;
+            if (current.owner_user_id, &current.owner_issuer)
+                != (organization.owner_user_id, &organization.owner_issuer)
+            {
+                return Err(ApplicationError::Domain(DomainError::invalid_input(
+                    "Organization metadata cannot change owner authority",
+                )));
+            }
             let saved =
                 OrganizationWriteRepositoryImpl::save_with_connection(&txn, &organization).await?;
             self.record(&txn, event.as_ref()).await?;
@@ -808,6 +810,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
                 })?;
             let members = organization_members::Entity::find()
                 .filter(organization_members::Column::OrganizationId.eq(organization_id))
+                .lock_exclusive()
                 .all(&txn)
                 .await
                 .map_err(|_| {
@@ -834,6 +837,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             event.owner_issuer = Some(owner_issuer);
             event.member_user_ids = principals.iter().map(|member| member.user_id).collect();
             event.member_principals = Some(principals);
+            let change = Change::deletion(&txn, organization_id).await?;
             MemberRoleWriteRepositoryImpl::delete_by_organization_with_connection(
                 &txn,
                 &organization_id,
@@ -846,15 +850,12 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             .await?;
             OrganizationWriteRepositoryImpl::delete_by_id_with_connection(&txn, &organization_id)
                 .await?;
-            self.record(
-                &txn,
-                &hive_domain::HiveDomainEvent::OrganizationDeleted(event),
-            )
-            .await?;
+            let deleted = hive_domain::HiveDomainEvent::OrganizationDeleted(event);
+            change.record(&txn, &self.outbox, &deleted).await?;
             Ok(())
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn add_member(
@@ -877,11 +878,13 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
                 added_by_user_id,
             )
             .await?;
-            self.record(&txn, event.as_ref()).await?;
+            Change::joined(&saved)
+                .record(&txn, &self.outbox, event.as_ref())
+                .await?;
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn replace_member_roles(
@@ -981,7 +984,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         let result = self
             .accept_invitation_in_txn(&txn, &preflight, &actor, deadline)
             .await;
-        Self::finish(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_external_link(

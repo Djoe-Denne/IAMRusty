@@ -40,12 +40,17 @@ def add_companions(config, run_id):
                          if route.get("route", {}).get("cluster") in COMPANIONS]
     require(len(companion_routes) == 5, "E2E_COMPANION_MESH_ROUTE_INVENTORY")
     browser_routes = routes(config, "ci_browser")
-    # The private Hive-to-IAM decision must never be reached via the public IAM prefix.
+    # Private Hive-to-IAM and authorization journal routes must never be reached via Envoy.
     reset, = [r for r in browser_routes if r["match"].get("prefix") == "/iam/internal/reset-delivery/"]
     require(reset.get("direct_response") == {"status": 404}, "E2E_PRIVATE_DELIVERY_ROUTE")
-    address = deepcopy(reset)
-    address["match"]["prefix"] = "/iam/internal/verified-address/"
-    browser_routes.insert(browser_routes.index(reset), address)
+    for private_prefix in (
+        "/iam/internal/verified-address/",
+        "/hive/internal/authorization/",
+        "/manifesto/internal/authorization/",
+    ):
+        private_route = deepcopy(reset)
+        private_route["match"]["prefix"] = private_prefix
+        browser_routes.insert(browser_routes.index(reset), private_route)
     browser_only, = [route["typed_per_filter_config"] for route in browser_routes
                      if route["match"].get("headers") == [
                          {"name": ":method", "string_match": {"exact": "DELETE"}}]]
@@ -155,9 +160,24 @@ port = 8080
 [idempotency]
 backend = "postgres"
 database_url = "postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{database}?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
+[authorization.hive]
+origin = "https://{mesh_hostname(state['run_id'], 'hive')}:8443"
+ca_file = "/app/certs/ca.crt"
+identity_file = "/app/config/sentinel-projection.pem"
+[authorization.manifesto]
+origin = "https://{mesh_hostname(state['run_id'], 'manifesto')}:8443"
+ca_file = "/app/certs/ca.crt"
+identity_file = "/app/config/sentinel-projection.pem"
 """
     files = ("ca.crt", "ca-bundle.crt")
-    campaign.secret(name, {"sentinel-sync.toml": config, **{file: (pki / file).read_bytes() for file in files}})
+    campaign.secret(
+        name,
+        {
+            "sentinel-sync.toml": config,
+            "sentinel-projection.pem": campaign.directory_material.identity("sentinel-projection"),
+            **{file: (pki / file).read_bytes() for file in files},
+        },
+    )
     env = [*POSTGRES_ENV, {"name": "RUST_LOG", "value": "error"}]
     for field, key in (("STORE_ID", "store-id"), ("AUTHORIZATION_MODEL_ID", "model-id")):
         env.append({"name": f"SENTINEL_SYNC_OPENFGA__{field}", "valueFrom": {
@@ -175,7 +195,7 @@ database_url = "postgresql://postgres:{values['database_password']}@postgres.{NS
                                   "seccompProfile": {"type": "RuntimeDefault"}},
                                   "containers": [worker],
                                   "volumes": [secret_volume("tls", name, files),
-                                              secret_volume("config", name, ["sentinel-sync.toml"])]}}},
+                                              secret_volume("config", name, ["sentinel-sync.toml", "sentinel-projection.pem"])]}}},
     })
     campaign.rollout(name)
 
@@ -253,6 +273,10 @@ def attach_mailbox(main, volumes, name):
 
 def mesh_files(campaign, listener, config):
     values = campaign.state["values"]
+    run_id = campaign.state["run_id"]
+    name = campaign.state["name"]
+    sentinel_san = f"{name}-sentinel-projection.{NS}.svc.cluster.local"
+    manifesto_san = f"{name}-manifesto-authz.{NS}.svc.cluster.local"
     if campaign.state.get("shard") == "enterprise-custody":
         # Require a positive witness of command execution in each service.
         # Keep SQL, HTTP clients and all other dependencies at error level.
@@ -263,14 +287,43 @@ def mesh_files(campaign, listener, config):
             "organization_created", "organization_updated", "organization_deleted",
             "member_joined", "member_removed", "member_roles_updated"))
     hive_config += 'invitation_created = ["telegraph-events"]\n'
+    hive_config += f"""[authorization]
+sentinel_san = "{sentinel_san}"
+manifesto_san = "{manifesto_san}"
+[authorization.wake]
+redis_url = "{admission_redis.REDIS_URL}"
+username = "authz-hive"
+password_file = "{admission_redis.AUTHZ_MOUNT_PATH}/password"
+ca_file = "{admission_redis.CA_PATH}"
+channel = "authz:v1:wake:hive"
+"""
     manifesto_config = listener.format(port=8080) + config + sqs_config(values)
-    manifesto_config += '[queue.queues]\nproject_created = ["sentinel-sync-events"]\n'
+    manifesto_config += '[queue.queues]\n' + ''.join(
+        f'{kind} = ["sentinel-sync-events"]\n' for kind in (
+            "project_created", "project_published", "project_visibility_changed",
+            "project_updated", "project_deleted", "member_removed"))
     if campaign.state.get("shard") == "enterprise-custody":
         manifesto_config += 'member_added = ["sentinel-sync-events"]\n'
+    manifesto_config += f"""[authorization]
+sentinel_san = "{sentinel_san}"
+[authorization.hive_reader]
+origin = "https://{mesh_hostname(run_id, 'hive')}:8443"
+ca_file = "/app/certs/ca.crt"
+identity_file = "/app/config/manifesto-authz.pem"
+[authorization.wake]
+redis_url = "{admission_redis.REDIS_URL}"
+username = "authz-manifesto"
+password_file = "{admission_redis.AUTHZ_MOUNT_PATH}/password"
+ca_file = "{admission_redis.CA_PATH}"
+channel = "authz:v1:wake:manifesto"
+hive_channel = "authz:v1:wake:hive"
+"""
     hive = campaign.directory_material.hive(hive_config)
     hive["hive-address.pem"] = campaign.directory_material.identity("hive-address")
     campaign.custody_source = hive
-    return {"hive": hive, "manifesto": campaign.directory_material.manifesto(manifesto_config)}
+    manifesto = campaign.directory_material.manifesto(manifesto_config)
+    manifesto["manifesto-authz.pem"] = campaign.directory_material.identity("manifesto-authz")
+    return {"hive": hive, "manifesto": manifesto}
 
 
 def create_companions(campaign, *, mail_only=False):
@@ -346,9 +399,9 @@ max_retries = 0
             env.append({"name": f"{prefix}_SERVER__{option}", "value": value})
         env.append({"name": f"{prefix}_AUTH__MESH__TRUSTED_GATEWAY_SAN", "value": "envoy-mesh"})
         if service == "hive":
-            # Nova reads the same organization before and after the membership
-            # event. A cached denial is not a decision on the projected grant.
-            env.append({"name": "HIVE_OPENFGA__CACHE_TTL_SECONDS", "value": "0"})
+            # Fenced cache invalidation + Redis wake keeps CACHE_TTL_SECONDS=15 safe
+            # for both immediate grants (Nova) and sub-100 ms revocations.
+            env.append({"name": "HIVE_OPENFGA__CACHE_TTL_SECONDS", "value": "15"})
             env.append(secret_env(name, "HIVE_IAM_SERVICE__API_KEY", "iam-token"))
             env.extend([
                 secret_env(campaign.state["name"] + "-delivery-public", "HIVE_DELIVERY_PUBLIC_KEY", "key"),
@@ -357,9 +410,10 @@ max_retries = 0
                 {"name": "HIVE_VERIFIED_ADDRESS__IDENTITY_FILE", "value": "/app/config/hive-address.pem"},
             ])
         elif service == "manifesto":
-            # The second editor first observes a denial, then a confirmed grant.
+            # Keep CACHE_TTL_SECONDS=15 active to prove live fenced invalidation
+            # across both second-editor grant and instant public->private revocation.
             if campaign.state.get("shard") == "enterprise-custody":
-                env.append({"name": "MANIFESTO_OPENFGA__CACHE_TTL_SECONDS", "value": "0"})
+                env.append({"name": "MANIFESTO_OPENFGA__CACHE_TTL_SECONDS", "value": "15"})
             for field, value in (("ISSUER", "aiforall-platform"), ("AUDIENCE", "manifesto-bindings"),
                                  ("SERVICE_PRINCIPAL_ISSUER", "aiforall-platform")):
                 env.append({"name": "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__" + field, "value": value})
@@ -368,6 +422,7 @@ max_retries = 0
         if service in ("hive", "manifesto"):
             env.extend(admission_redis.env_vars(service))
             mounts.append(admission_redis.volume_mount())
+            mounts.append(admission_redis.authz_volume_mount())
         main = container(service, image, [f"/app/bin/{service}-service"], env, mounts)
         # Hive's private project decision route requires a TLS-only listener.
         # Kubelet has no workload identity; actual access is exercised through Envoy.
@@ -386,6 +441,7 @@ max_retries = 0
                    secret_volume("config", name + "-" + service, sorted(application_files[service]))]
         if service in ("hive", "manifesto"):
             volumes.append(admission_redis.volume(f"{campaign.state['name']}-admission-{service}"))
+            volumes.append(admission_redis.authz_volume(f"{campaign.state['name']}-authz-{service}"))
         containers = [main]
         if service == "telegraph":
             containers.append(attach_mailbox(main, volumes, campaign.state["name"]))

@@ -21,6 +21,16 @@ pub struct SentinelSyncConfig {
     /// Idempotency ledger configuration.
     #[serde(default)]
     pub idempotency: IdempotencyConfig,
+    /// Required for live delivery. Offline reconciliation never acknowledges a journal.
+    #[serde(default)]
+    pub authorization: Option<AuthorizationConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationConfig {
+    pub hive: authorization_journal::private::Endpoint,
+    pub manifesto: authorization_journal::private::Endpoint,
 }
 
 /// Idempotency-ledger settings. The ledger records processed `event_id`s so

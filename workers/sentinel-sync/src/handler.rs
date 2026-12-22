@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use authorization_journal::{event_position, Position};
 use rustycog::core::error::ServiceError;
 use rustycog::events::{DomainEvent, EventHandler};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+use crate::authorization::Ordered;
 use crate::fga_client::OpenFgaWriteClient;
 use crate::idempotency::EventLedger;
 use crate::translator::{Translator, TupleDelta};
@@ -17,6 +19,7 @@ pub struct SyncEventHandler {
     translators: Vec<Arc<dyn Translator>>,
     ledger: Arc<dyn EventLedger>,
     fga: OpenFgaWriteClient,
+    ordered: Option<Arc<Ordered>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35,7 +38,30 @@ impl SyncEventHandler {
             translators,
             ledger,
             fga,
+            ordered: None,
         }
+    }
+
+    /// The live worker requires both writer capabilities. Existing translator
+    /// fixtures can still exercise individual event contracts in isolation.
+    #[must_use]
+    pub fn with_authorization(mut self, ordered: Arc<Ordered>) -> Self {
+        self.ordered = Some(ordered);
+        self
+    }
+
+    async fn project(&self, event_id: Uuid, position: Position) -> Result<(), ServiceError> {
+        let Some(ordered) = &self.ordered else {
+            return Err(ServiceError::infrastructure("JOURNAL_UNAVAILABLE"));
+        };
+        if ordered.deliver(position, event_id).await.is_err() {
+            self.fail_delivery(event_id, "JOURNAL_PROJECTION_INCOMPLETE")
+                .await;
+            return Err(ServiceError::infrastructure(
+                "JOURNAL_PROJECTION_INCOMPLETE",
+            ));
+        }
+        self.complete_event(event_id).await
     }
 
     /// Try every translator in order until one claims the event. Returns the
@@ -188,12 +214,19 @@ impl EventHandler for SyncEventHandler {
     async fn handle_event(&self, event: Box<dyn DomainEvent>) -> Result<(), ServiceError> {
         let event_id = event.event_id();
         let event_type = event.event_type().to_string();
+        let position = event_position(event.as_ref())
+            .map_err(|_| ServiceError::internal("INVALID_AUTHORIZATION_POSITION"))?;
 
         let should_process = self
             .ledger
             .begin(event_id)
             .await
             .map_err(|e| ServiceError::internal(format!("ledger.begin failed: {e}")))?;
+        // A duplicate may be the only remaining wakeup after an acknowledgment
+        // was lost. The durable per-root ledger suppresses all repeated effects.
+        if let Some(position) = position {
+            return self.project(event_id, position).await;
+        }
         if !should_process {
             debug!(event_id = %event_id, event_type = %event_type, "completed duplicate event, skipping");
             return Ok(());
@@ -204,6 +237,11 @@ impl EventHandler for SyncEventHandler {
                 .map_err(|e| ServiceError::internal(format!("event json decode: {e}")))
         })?;
         let raw = canonical_event_envelope(&event_type, raw);
+        if self.ordered.is_some() && unbound_authorization(&event_type, &raw) {
+            self.fail_delivery(event_id, "UNBOUND_AUTHORIZATION_EVENT")
+                .await;
+            return Err(ServiceError::internal("UNBOUND_AUTHORIZATION_EVENT"));
+        }
         let visibility_order = lifecycle_order(&raw)?;
         if !self
             .gate_lifecycle(event_id, visibility_order.as_ref())
@@ -242,6 +280,11 @@ impl EventHandler for SyncEventHandler {
             return Ok(());
         }
 
+        if self.ordered.is_some() && matches!(translator_name, "hive" | "manifesto") {
+            self.fail_delivery(event_id, "UNBOUND_AUTHORIZATION_DELTA")
+                .await;
+            return Err(ServiceError::internal("UNBOUND_AUTHORIZATION_DELTA"));
+        }
         if self
             .fga
             .write_idempotent(&delta.writes, &delta.deletes)
@@ -273,9 +316,54 @@ impl EventHandler for SyncEventHandler {
     }
 }
 
+fn unbound_authorization(event_type: &str, raw: &serde_json::Value) -> bool {
+    let protected = |kind: &str| {
+        matches!(
+            kind,
+            "organization_created"
+                | "organization_deleted"
+                | "member_joined"
+                | "member_roles_updated"
+                | "member_removed"
+                | "project_created"
+                | "project_deleted"
+                | "project_visibility_changed"
+                | "project_archived"
+                | "project_suspended"
+                | "project_resumed"
+                | "project_ownership_transferred"
+                | "component_added"
+                | "component_removed"
+                | "member_added"
+                | "member_permissions_updated"
+                | "permission_granted"
+                | "permission_revoked"
+        )
+    };
+    protected(event_type)
+        || raw
+            .get("event_type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(protected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_position_cannot_turn_a_delayed_grant_into_an_ordinary_write() {
+        let old = serde_json::json!({"event_type":"permission_granted","data":{}});
+        assert!(unbound_authorization("unknown", &old));
+        assert!(unbound_authorization(
+            "member_joined",
+            &serde_json::json!({})
+        ));
+        assert!(!unbound_authorization(
+            "notification_created",
+            &serde_json::json!({})
+        ));
+    }
     use chrono::Utc;
     use manifesto_events::{ManifestoDomainEvent, ProjectCreatedEvent};
     use rustycog::events::DomainEvent;

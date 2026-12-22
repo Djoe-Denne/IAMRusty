@@ -9,7 +9,14 @@ import re
 from tempfile import TemporaryDirectory
 
 COMPANIONS = ("hive", "manifesto", "telegraph")
-CLIENT_ONLY = ("hive-fence", "hive-provisioning", "hive-address", "manifesto-access")
+CLIENT_ONLY = (
+    "hive-fence",
+    "hive-provisioning",
+    "hive-address",
+    "manifesto-access",
+    "sentinel-projection",
+    "manifesto-authz",
+)
 ORGANIZATION_SLUG = "k6-scope"
 
 

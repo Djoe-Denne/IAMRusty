@@ -115,6 +115,19 @@ async fn outbox_rows(db: &DatabaseConnection, org: Uuid) -> Vec<OutboxModel> {
         .unwrap()
 }
 
+async fn journal(db: &DatabaseConnection, org: Uuid) -> Vec<Value> {
+    db.query_all_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "SELECT payload FROM authorization_journal WHERE root_id = $1 ORDER BY generation",
+        [org.into()],
+    ))
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| row.try_get("", "payload").unwrap())
+    .collect()
+}
+
 fn assert_pending_role_event(row: &OutboxModel, org: Uuid, user: Uuid, issuer: &str, level: &str) {
     assert_eq!(row.status, STATUS_PENDING);
     assert_eq!(row.aggregate_id, org);
@@ -254,6 +267,18 @@ async fn reducing_duplicate_and_empty_replacements_preserve_identity_without_res
     let emptied = patch_roles(&client, &target, &token, &json!({"roles": []})).await;
     assert_eq!(emptied["id"], id.to_string());
     assert!(stored_grants(fixture.db().as_ref(), id).await.is_empty());
+    let changes = journal(fixture.db().as_ref(), org.id).await;
+    let lost_write = &changes[2];
+    assert_eq!(lost_write["position"]["generation"], 3);
+    assert_eq!(
+        lost_write["delta"]["removed"],
+        json!([{"organization": {
+            "principal": {"issuer": TEST_JWT_ISSUER, "subject": user},
+            "level": "write"
+        }}])
+    );
+    assert_eq!(lost_write["delta"]["added"], json!([]));
+    assert_eq!(changes.last().unwrap()["delta"]["removed"], json!([]));
     let after = organization_members::Entity::find_by_id(id)
         .one(fixture.db().as_ref())
         .await
@@ -337,6 +362,20 @@ async fn roles_event_is_pending_and_carries_the_exact_target_issuer_and_new_set(
         "one transaction must record one replacement intention"
     );
     assert_pending_role_event(added[0], org.id, user, issuer, "write");
+    let changes = journal(fixture.db().as_ref(), org.id).await;
+    let change = changes.last().unwrap();
+    assert_eq!(
+        change["audience"],
+        json!({"principal": {"issuer": issuer, "subject": user}})
+    );
+    assert_eq!(change["events"], json!([added[0].event_id]));
+    let position: Value = serde_json::from_str(
+        added[0].metadata_json["authorization_position_v1"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(change["position"], position);
     let local_after = member_snapshot(fixture.db().as_ref(), org.id, local_id).await;
     assert_eq!(
         local_after.member, local_before.member,
@@ -360,6 +399,7 @@ async fn real_role_uow_rolls_back_links_metadata_and_outbox_when_record_serializ
     let id = add_read_member(&client, &url, &token, org.id, user).await;
     let before = member_snapshot(fixture.db().as_ref(), org.id, id).await;
     assert_eq!(before.links.len(), 1);
+    let before_journal = journal(fixture.db().as_ref(), org.id).await;
     let serialized = Arc::new(AtomicBool::new(false));
     let bad = BadEvent {
         event_id: Uuid::new_v4(),
@@ -390,6 +430,7 @@ async fn real_role_uow_rolls_back_links_metadata_and_outbox_when_record_serializ
         before,
         "rollback must restore exact link IDs/timestamps, member metadata and all outbox rows"
     );
+    assert_eq!(journal(fixture.db().as_ref(), org.id).await, before_journal);
     assert_eq!(
         stored_grants(fixture.db().as_ref(), id).await,
         BTreeSet::from([(org.id, "organization".into(), "read".into())])
@@ -488,6 +529,15 @@ async fn concurrent_role_writers_block_on_the_same_parent_and_commit_one_complet
     .await;
     assert_writer_member(&one, id, "read");
     assert_writer_member(&two, id, "write");
+    let changes = journal(db.as_ref(), org.id).await;
+    assert_eq!(changes.len(), 4);
+    assert_eq!(changes[2]["position"]["generation"], 3);
+    assert_eq!(changes[3]["position"]["generation"], 4);
+    let write_last = changes[3]["events"] == json!([event_ids[1].0]);
+    assert_eq!(
+        changes[3]["delta"]["removed"].as_array().unwrap().len(),
+        usize::from(!write_last)
+    );
     let final_set = stored_grants(db.as_ref(), id).await;
     assert!(
         [
@@ -848,4 +898,121 @@ async fn member_repository_counts_and_lists_zero_members_for_an_empty_organizati
             .unwrap(),
         [] as [hive_domain::OrganizationMember; 0]
     );
+}
+
+async fn assert_hive_authority_proof(
+    authority: &hive_infra::authorization::HiveAuthorizationAuthority,
+    org_id: Uuid,
+    user: Uuid,
+    ev: &authorization_journal::OrganizationEvidence,
+) {
+    use rustycog::permission::{
+        PermissionAuthority, PermissionProof, PermissionRequest, PermissionScope, PrincipalRef,
+        RevalidatedDecision, ScopeVersion,
+    };
+
+    let sub = common::browser_subject(user);
+    let res = ResourceRef::new("organization", org_id);
+    let req = PermissionRequest {
+        subject: &sub,
+        action: Permission::Write,
+        resource: res,
+    };
+    assert_eq!(authority.dependencies(req), Some(vec![]));
+    let scopes = vec![
+        ScopeVersion {
+            scope: PermissionScope::Resource(res),
+            committed: 0,
+            projected: 0,
+        },
+        ScopeVersion {
+            scope: PermissionScope::Principal {
+                resource: res,
+                principal: PrincipalRef::new(TEST_JWT_ISSUER, user).unwrap(),
+            },
+            committed: 0,
+            projected: 0,
+        },
+    ];
+    let proof_write = authority.revalidate(req, &scopes, false).await.unwrap();
+    let expected_versions = vec![
+        ScopeVersion {
+            scope: scopes[0].scope.clone(),
+            committed: u64::try_from(ev.resource.committed).unwrap(),
+            projected: u64::try_from(ev.resource.projected).unwrap(),
+        },
+        ScopeVersion {
+            scope: scopes[1].scope.clone(),
+            committed: u64::try_from(ev.principal.unwrap().committed).unwrap(),
+            projected: u64::try_from(ev.principal.unwrap().projected).unwrap(),
+        },
+    ];
+    assert_eq!(
+        proof_write,
+        PermissionProof::new(
+            req,
+            RevalidatedDecision::Authoritative(true),
+            expected_versions,
+        )
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn hive_authorization_authority_proves_and_revalidates_writer_state() {
+    use authorization_journal::{Level, OrganizationProof, Principal, Question, Target};
+    use hive_infra::authorization::HiveAuthorizationAuthority;
+
+    let (fixture, base, client, openfga) = Box::pin(common::setup_test_server()).await.unwrap();
+    let owner = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner)
+        .await
+        .unwrap();
+    authorize(&openfga, owner, org.id).await;
+    let url = format!("{base}/api/organizations/{}/members", org.id);
+    add_read_member(&client, &url, &owner, org.id, user).await;
+    patch_roles(
+        &client,
+        &format!("{url}/{user}"),
+        &owner,
+        &json!({"roles": roles(org.id, "Write")}),
+    )
+    .await;
+
+    let authority = HiveAuthorizationAuthority::new(fixture.db());
+    let principal = Principal {
+        issuer: TEST_JWT_ISSUER.to_owned(),
+        subject: user,
+    };
+    let ev = authority
+        .prove(Question {
+            target: Target::Organization(org.id),
+            action: Permission::Write,
+            organization: org.id,
+            principal: Some(principal.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ev.level, Some(Level::Write));
+    assert!(ev.principal.unwrap().committed >= 2);
+    assert_hive_authority_proof(&authority, org.id, user, &ev).await;
+
+    patch_roles(
+        &client,
+        &format!("{url}/{user}"),
+        &owner,
+        &json!({"roles": roles(org.id, "Read")}),
+    )
+    .await;
+    let ev_after = authority
+        .prove(Question {
+            target: Target::Organization(org.id),
+            action: Permission::Write,
+            organization: org.id,
+            principal: Some(principal),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ev_after.level, Some(Level::Read));
 }

@@ -1,3 +1,4 @@
+use crate::authorization::{Change, Focus};
 use crate::repository::project_publication;
 use async_trait::async_trait;
 use manifesto_application::{ApplicationError, ProjectAuthorizationUnitOfWork};
@@ -8,8 +9,8 @@ use rustycog::db::DbConnectionPool;
 use rustycog::events::DomainEvent;
 use rustycog::outbox::OutboxRecorder;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    Statement,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Statement,
 };
 use std::str::FromStr;
 
@@ -25,11 +26,35 @@ use crate::repository::{
 pub struct ProjectAuthorizationUnitOfWorkImpl {
     db: DbConnectionPool,
     outbox: OutboxRecorder,
+    wake: Option<authorization_journal::wake::WakePublisher>,
 }
 
 impl ProjectAuthorizationUnitOfWorkImpl {
     pub const fn new(db: DbConnectionPool, outbox: OutboxRecorder) -> Self {
-        Self { db, outbox }
+        Self {
+            db,
+            outbox,
+            wake: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_wake(mut self, wake: Option<authorization_journal::wake::WakePublisher>) -> Self {
+        self.wake = wake;
+        self
+    }
+
+    async fn finish_and_wake<T>(
+        &self,
+        txn: sea_orm::DatabaseTransaction,
+        result: Result<T, ApplicationError>,
+    ) -> Result<T, ApplicationError> {
+        let out = finish_txn(txn, result).await?;
+        if let Some(wake) = &self.wake {
+            wake.signal_and_await_local(std::time::Duration::from_millis(50))
+                .await;
+        }
+        Ok(out)
     }
 }
 
@@ -48,11 +73,14 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             })?;
 
         let result = async {
+            if owner_member.project_id != project.id {
+                return Err(ApplicationError::Validation("Invalid owner project".into()));
+            }
+            let change = Change::created(project.id);
             let created_project =
-                ProjectWriteRepositoryImpl::save_with_connection(&txn, &project).await?;
+                ProjectWriteRepositoryImpl::insert_with_connection(&txn, &project).await?;
             project_publication::confirm(&txn, &created_project).await?;
-            let owner_member =
-                MemberWriteRepositoryImpl::save_with_connection(&txn, &owner_member).await?;
+            let owner_member = insert_member(&txn, &owner_member).await?;
 
             for resource_name in owner_resource_names {
                 let role_permission =
@@ -67,36 +95,13 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 .await?;
             }
 
-            self.outbox
-                .record(&txn, event.as_ref())
-                .await
-                .map_err(|e| {
-                    ApplicationError::Internal(format!(
-                        "failed to record ProjectCreated outbox event: {e}"
-                    ))
-                })?;
+            change.record(&txn, &self.outbox, &[event]).await?;
 
             Ok::<_, ApplicationError>((created_project, owner_member))
         }
         .await;
 
-        match result {
-            Ok(created) => {
-                txn.commit().await.map_err(|e| {
-                    ApplicationError::Internal(format!("failed to commit transaction: {e}"))
-                })?;
-                Ok(created)
-            }
-            Err(error) => {
-                if let Err(rollback_error) = txn.rollback().await {
-                    tracing::error!(
-                        "failed to rollback Manifesto project creation transaction: {}",
-                        rollback_error
-                    );
-                }
-                Err(error)
-            }
-        }
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_project_with_events(
@@ -111,9 +116,16 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
 
         let result = async {
             let expected_revision = expected_persisted_revision(project.revision);
-            lock_project_revision(&txn, project.id, expected_revision, project.revision == 0)
-                .await?;
-            let saved = ProjectWriteRepositoryImpl::save_with_connection(&txn, &project).await?;
+            let existing =
+                lock_project_revision(&txn, project.id, expected_revision, project.revision == 0)
+                    .await?;
+            let change =
+                Change::lifecycle(&txn, project.id, project.status.as_str() == "suspended").await?;
+            let saved = if existing {
+                ProjectWriteRepositoryImpl::save_with_connection(&txn, &project).await?
+            } else {
+                ProjectWriteRepositoryImpl::insert_with_connection(&txn, &project).await?
+            };
             project_publication::confirm(&txn, &saved).await?;
             if project.status.as_str() != "active" {
                 crate::apparatus_runtime::runtime_control::close_project_in_transaction(
@@ -124,37 +136,12 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                     ApplicationError::Internal("runtime project fence failed".to_owned())
                 })?;
             }
-            for event in &events {
-                self.outbox
-                    .record(&txn, event.as_ref())
-                    .await
-                    .map_err(|e| {
-                        ApplicationError::Internal(format!(
-                            "failed to record AuthZ outbox event: {e}"
-                        ))
-                    })?;
-            }
+            change.record(&txn, &self.outbox, &events).await?;
             Ok::<_, ApplicationError>(saved)
         }
         .await;
 
-        match result {
-            Ok(saved) => {
-                txn.commit().await.map_err(|e| {
-                    ApplicationError::Internal(format!("failed to commit transaction: {e}"))
-                })?;
-                Ok(saved)
-            }
-            Err(error) => {
-                if let Err(rollback_error) = txn.rollback().await {
-                    tracing::error!(
-                        "failed to rollback Manifesto project AuthZ transaction: {}",
-                        rollback_error
-                    );
-                }
-                Err(error)
-            }
-        }
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_member_with_permission_and_event(
@@ -173,8 +160,8 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         let result = async {
             lock_project_for_member_change(&txn, member.project_id, member.user_id, member_limit)
                 .await?;
-            let saved_member =
-                MemberWriteRepositoryImpl::save_with_connection(&txn, &member).await?;
+            let change = member_change(&txn, &member).await?;
+            let saved_member = insert_member(&txn, &member).await?;
             let role_permission = get_or_create_role_permission(
                 &txn,
                 saved_member.project_id,
@@ -188,35 +175,12 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 &role_permission,
             )
             .await?;
-            self.outbox
-                .record(&txn, event.as_ref())
-                .await
-                .map_err(|e| {
-                    ApplicationError::Internal(format!(
-                        "failed to record MemberAdded outbox event: {e}"
-                    ))
-                })?;
+            change.record(&txn, &self.outbox, &[event]).await?;
             Ok::<_, ApplicationError>(saved_member)
         }
         .await;
 
-        match result {
-            Ok(saved) => {
-                txn.commit().await.map_err(|e| {
-                    ApplicationError::Internal(format!("failed to commit transaction: {e}"))
-                })?;
-                Ok(saved)
-            }
-            Err(error) => {
-                if let Err(rollback_error) = txn.rollback().await {
-                    tracing::error!(
-                        "failed to rollback Manifesto member AuthZ transaction: {}",
-                        rollback_error
-                    );
-                }
-                Err(error)
-            }
-        }
+        self.finish_and_wake(txn, result).await
     }
 
     async fn restore_or_insert_member_with_permission_and_event(
@@ -241,6 +205,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                     active.user_id, active.project_id
                 )));
             }
+            let change = member_change(&txn, &member).await?;
             let saved = if let Some(mut restorable) =
                 find_restorable_member(&txn, member.project_id, member.user_id).await?
             {
@@ -254,7 +219,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 saved
             } else {
                 enforce_member_quota(&txn, member.project_id, member_limit).await?;
-                let saved = MemberWriteRepositoryImpl::save_with_connection(&txn, &member).await?;
+                let saved = insert_member(&txn, &member).await?;
                 replace_member_grants(&txn, &saved, resource_name, permission).await?;
                 saved
             };
@@ -270,11 +235,11 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 ),
             );
             let boxed: Box<dyn DomainEvent> = event.into();
-            record_events(&self.outbox, &txn, std::slice::from_ref(&boxed)).await?;
+            change.record(&txn, &self.outbox, &[boxed]).await?;
             load_member_permissions(&txn, saved).await
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn delete_project_with_events(
@@ -288,6 +253,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             })?;
         let result = async {
             lock_project_revision(&txn, project.id, project.revision, false).await?;
+            let change = Change::capture(&txn, project.id, Focus::All).await?;
             crate::apparatus_runtime::runtime_control::close_project_in_transaction(
                 &txn, project.id, true,
             )
@@ -295,12 +261,12 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             .map_err(|_| {
                 ApplicationError::Internal("runtime project tombstone failed".to_owned())
             })?;
-            record_events(&self.outbox, &txn, &events).await?;
             ProjectWriteRepositoryImpl::delete_by_id_with_connection(&txn, &project.id).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn replace_member_permissions_with_events(
@@ -317,6 +283,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             lock_project_row(&txn, member.project_id).await?;
             let member =
                 require_active_locked_member(&txn, member.project_id, member.user_id).await?;
+            let change = member_change(&txn, &member).await?;
             ProjectMemberRolePermissionWriteRepositoryImpl::revoke_all_for_member_with_connection(
                 &txn, &member.id,
             )
@@ -337,11 +304,11 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 .await?;
             }
             let saved = MemberWriteRepositoryImpl::save_with_connection(&txn, &member).await?;
-            record_events(&self.outbox, &txn, &events).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             load_member_permissions(&txn, saved).await
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn remove_member_with_events(
@@ -358,13 +325,14 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             lock_project_row(&txn, member.project_id).await?;
             let mut member =
                 require_active_locked_member(&txn, member.project_id, member.user_id).await?;
+            let change = member_change(&txn, &member).await?;
             member.remove(None, Some(grace_period_days));
             MemberWriteRepositoryImpl::save_with_connection(&txn, &member).await?;
-            record_events(&self.outbox, &txn, &events).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn grant_permission_with_events(
@@ -382,6 +350,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             lock_project_row(&txn, member.project_id).await?;
             let member =
                 require_active_locked_member(&txn, member.project_id, member.user_id).await?;
+            let change = member_change(&txn, &member).await?;
             let role_permission =
                 get_or_create_role_permission(&txn, member.project_id, resource_name, permission)
                     .await?;
@@ -392,11 +361,11 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             )
             .await?;
             let saved = MemberWriteRepositoryImpl::save_with_connection(&txn, &member).await?;
-            record_events(&self.outbox, &txn, &events).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             load_member_permissions(&txn, saved).await
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn revoke_permission_with_events(
@@ -413,17 +382,18 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             lock_project_row(&txn, member.project_id).await?;
             let member =
                 require_active_locked_member(&txn, member.project_id, member.user_id).await?;
+            let change = member_change(&txn, &member).await?;
             ProjectMemberRolePermissionWriteRepositoryImpl::revoke_with_connection(
                 &txn,
                 &member.id,
                 &role_permission_id,
             )
             .await?;
-            record_events(&self.outbox, &txn, &events).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn transfer_ownership_with_events(
@@ -459,6 +429,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 require_active_locked_member(&txn, project.id, current_owner.user_id).await?;
             let mut new_owner =
                 require_active_locked_member(&txn, project.id, new_owner.user_id).await?;
+            let change = Change::capture(&txn, project.id, Focus::All).await?;
             current_owner.is_owner = false;
             new_owner.is_owner = true;
             demote_owner_permissions(&txn, &current_owner).await?;
@@ -487,7 +458,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 MemberWriteRepositoryImpl::save_with_connection(&txn, &current_owner).await?;
             let new_owner =
                 MemberWriteRepositoryImpl::save_with_connection(&txn, &new_owner).await?;
-            record_events(&self.outbox, &txn, &events).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             Ok::<_, ApplicationError>((
                 saved_project,
                 load_member_permissions(&txn, current_owner).await?,
@@ -495,7 +466,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             ))
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn save_component_with_events(
@@ -512,6 +483,13 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             })?;
         let result = async {
             lock_project_row(&txn, project_id).await?;
+            if component.project_id != project_id {
+                return Err(ApplicationError::Validation(
+                    "Invalid component project".into(),
+                ));
+            }
+            lock_component(&txn, project_id, component.id, create_acl).await?;
+            let change = Change::capture(&txn, project_id, Focus::Component(component.id)).await?;
             if create_acl {
                 ResourceWriteRepositoryImpl::create_for_component_instance_with_connection(
                     &txn,
@@ -552,11 +530,11 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             )
             .await
             .map_err(|_| ApplicationError::Internal("runtime binding fence failed".to_owned()))?;
-            record_events(&self.outbox, &txn, &events).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             Ok::<_, ApplicationError>(saved)
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 
     async fn delete_component_with_events(
@@ -571,6 +549,8 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
             })?;
         let result = async {
             lock_project_row(&txn, project_id).await?;
+            lock_component(&txn, project_id, component_id, false).await?;
+            let change = Change::capture(&txn, project_id, Focus::Component(component_id)).await?;
             let migrated = crate::apparatus_runtime::runtime_control::fence_business_change(
                 &txn,
                 project_id,
@@ -613,11 +593,11 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 &component_id.to_string(),
             )
             .await?;
-            record_events(&self.outbox, &txn, &events).await?;
+            change.record(&txn, &self.outbox, &events).await?;
             Ok::<_, ApplicationError>(())
         }
         .await;
-        finish_txn(txn, result).await
+        self.finish_and_wake(txn, result).await
     }
 }
 
@@ -634,7 +614,7 @@ async fn lock_project_revision<C>(
     project_id: uuid::Uuid,
     expected_revision: i64,
     allow_initial_insert: bool,
-) -> Result<(), ApplicationError>
+) -> Result<bool, ApplicationError>
 where
     C: ConnectionTrait,
 {
@@ -649,7 +629,7 @@ where
             ApplicationError::Internal(format!("failed to lock project at revision: {error}"))
         })?;
     if locked.is_some() {
-        return Ok(());
+        return Ok(true);
     }
     if allow_initial_insert
         && expected_revision == 0
@@ -665,7 +645,7 @@ where
             })?
             .is_none()
     {
-        return Ok(());
+        return Ok(false);
     }
     Err(ApplicationError::Conflict(
         "Project was modified concurrently; reload it before updating".to_string(),
@@ -801,20 +781,44 @@ async fn finish_txn<T>(
     }
 }
 
-async fn record_events<C>(
-    outbox: &OutboxRecorder,
-    db: &C,
-    events: &[Box<dyn DomainEvent>],
-) -> Result<(), ApplicationError>
-where
-    C: ConnectionTrait,
-{
-    for event in events {
-        outbox.record(db, event.as_ref()).await.map_err(|e| {
-            ApplicationError::Internal(format!("failed to record AuthZ outbox event: {e}"))
-        })?;
+async fn member_change(
+    txn: &sea_orm::DatabaseTransaction,
+    member: &ProjectMember,
+) -> Result<Change, ApplicationError> {
+    Change::capture(txn, member.project_id, Focus::Account(member.user_id)).await
+}
+
+async fn insert_member(
+    txn: &sea_orm::DatabaseTransaction,
+    member: &ProjectMember,
+) -> Result<ProjectMember, ApplicationError> {
+    let row = MemberMapper::to_active_model(member)
+        .insert(txn)
+        .await
+        .map_err(|_| ApplicationError::Internal("Failed to insert project member".into()))?;
+    Ok(MemberMapper::to_domain(row)?)
+}
+
+async fn lock_component(
+    txn: &sea_orm::DatabaseTransaction,
+    project: uuid::Uuid,
+    component: uuid::Uuid,
+    creating: bool,
+) -> Result<(), ApplicationError> {
+    use crate::repository::entity::project_components;
+
+    let row = project_components::Entity::find_by_id(component)
+        .lock_exclusive()
+        .one(txn)
+        .await
+        .map_err(|_| ApplicationError::Internal("Failed to lock component".into()))?;
+    match (row, creating) {
+        (None, true) => Ok(()),
+        (Some(existing), false) if existing.project_id == project => Ok(()),
+        _ => Err(ApplicationError::Conflict(
+            "Component ownership changed".into(),
+        )),
     }
-    Ok(())
 }
 
 pub(crate) async fn lock_project_row<C>(
@@ -853,6 +857,7 @@ where
         .filter(project_members::Column::ProjectId.eq(project_id))
         .filter(project_members::Column::UserId.eq(user_id))
         .filter(project_members::Column::RemovedAt.is_null())
+        .lock_exclusive()
         .one(db)
         .await
         .map_err(|error| ApplicationError::Internal(format!("failed to check member: {error}")))?;
@@ -878,6 +883,7 @@ where
         .filter(project_members::Column::RemovedAt.is_not_null())
         .filter(project_members::Column::GracePeriodEndsAt.gt(chrono::Utc::now()))
         .order_by_desc(project_members::Column::RemovedAt)
+        .lock_exclusive()
         .one(db)
         .await
         .map_err(|error| {

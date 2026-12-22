@@ -4,6 +4,7 @@ pub mod apparatus_binding_source;
 pub mod apparatus_mapping;
 pub mod apparatus_outbox;
 pub mod apparatus_runtime;
+pub mod authorization;
 pub mod binding_grant_snapshot;
 pub mod directory;
 pub mod error_mapper;

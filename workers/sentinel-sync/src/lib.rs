@@ -1,5 +1,6 @@
 //! Sentinel-sync library surface used by the worker binary and tests.
 
+pub mod authorization;
 pub mod config;
 pub mod fga_client;
 pub mod handler;

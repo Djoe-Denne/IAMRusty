@@ -7,6 +7,7 @@ mod m20261219_000001_directory_enrollments;
 mod m20261220_000001_directory_policy;
 mod m20261220_000002_custody;
 mod m20261221_000001_invitation_delivery;
+mod m20261221_000002_authorization_journal;
 
 pub struct Migrator;
 
@@ -21,6 +22,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261220_000001_directory_policy::Migration),
             Box::new(m20261220_000002_custody::Migration),
             Box::new(m20261221_000001_invitation_delivery::Migration),
+            Box::new(m20261221_000002_authorization_journal::Migration),
         ]
     }
 }

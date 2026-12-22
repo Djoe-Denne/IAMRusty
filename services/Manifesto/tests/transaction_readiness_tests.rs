@@ -225,6 +225,34 @@ async fn project_creation_unit_of_work_records_project_created_in_outbox() {
     assert_eq!(outbox_row.status, STATUS_PENDING);
     assert_eq!(outbox_row.aggregate_id, project_id);
     assert_eq!(outbox_row.event_type, "project_created");
+    let position: serde_json::Value = serde_json::from_str(
+        outbox_row.metadata_json["authorization_position_v1"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let entry = journal_entry(db.as_ref(), project_id, 1).await;
+    assert_eq!(entry["position"], position);
+    assert_eq!(entry["events"], serde_json::json!([event_id]));
+    assert_eq!(entry["delta"]["removed"], serde_json::json!([]));
+    assert_eq!(entry["delta"]["added"].as_array().unwrap().len(), 2);
+}
+
+async fn journal_entry(
+    db: &sea_orm::DatabaseConnection,
+    project: Uuid,
+    generation: i64,
+) -> serde_json::Value {
+    db.query_one_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "SELECT payload FROM authorization_journal WHERE root_id=$1 AND generation=$2",
+        [project.into(), generation.into()],
+    ))
+    .await
+    .unwrap()
+    .expect("one durable generation")
+    .try_get("", "payload")
+    .unwrap()
 }
 
 #[tokio::test]
@@ -277,6 +305,11 @@ async fn visibility_changed_is_recorded_in_the_same_transaction_as_the_project()
         .expect("outbox row should exist");
     assert_eq!(outbox_row.status, STATUS_PENDING);
     assert_eq!(outbox_row.event_type, "project_visibility_changed");
+    // The supplied event claims an internal audience. The stored personal,
+    // private project has no organization userset and no wildcard.
+    let entry = journal_entry(db.as_ref(), project_id, 1).await;
+    assert_eq!(entry["delta"]["added"], serde_json::json!([]));
+    assert_eq!(entry["delta"]["removed"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -723,4 +756,154 @@ async fn concurrent_project_updates_only_one_commits() {
         .expect("project");
     assert_eq!(persisted.revision, 1);
     assert!(persisted.name == "first-win" || persisted.name == "second-win");
+}
+
+struct StubOrgProof(Option<authorization_journal::Level>);
+
+#[async_trait]
+impl authorization_journal::OrganizationProof for StubOrgProof {
+    async fn prove(
+        &self,
+        question: authorization_journal::Question,
+    ) -> Result<authorization_journal::OrganizationEvidence, authorization_journal::Error> {
+        Ok(authorization_journal::OrganizationEvidence {
+            question,
+            stream: Uuid::new_v4(),
+            resource: authorization_journal::Head {
+                committed: 1,
+                projected: 1,
+            },
+            principal: Some(authorization_journal::Head {
+                committed: 1,
+                projected: 1,
+            }),
+            level: self.0,
+        })
+    }
+}
+
+async fn seed_public_personal_project(
+    uow: &ProjectAuthorizationUnitOfWorkImpl,
+    owner: Uuid,
+) -> Project {
+    let project = Project::builder()
+        .name("Revocation Authority Project".into())
+        .owner_type(OwnerType::Personal)
+        .owner_id(owner)
+        .created_by(owner)
+        .status(manifesto_domain::value_objects::ProjectStatus::Active)
+        .visibility(Visibility::Public)
+        .build()
+        .unwrap();
+    let owner_member = ProjectMember::new(project.id, owner, MemberSource::Direct, Some(owner));
+    let created = ManifestoDomainEvent::ProjectCreated(ProjectCreatedEvent::new(
+        project.id,
+        project.name.clone(),
+        "personal".into(),
+        owner,
+        owner,
+        "public".into(),
+        project.created_at,
+    ));
+    uow.create_project_with_owner_permissions(
+        project,
+        owner_member,
+        &["project", "component", "member"],
+        created.into(),
+    )
+    .await
+    .unwrap()
+    .0
+}
+
+#[tokio::test]
+#[serial]
+async fn manifesto_authorization_authority_revalidates_public_and_org_projects() {
+    use manifesto_infra::authorization::{
+        HierarchyAwareChecker, ManifestoAuthorizationAuthority, ProjectHierarchyCache,
+    };
+    use rustycog::permission::{
+        CachedPermissionChecker, InMemoryPermissionChecker, Permission, PermissionChecker,
+        PrincipalPolicy, PrincipalRef, ResourceRef, Subject,
+    };
+    use std::time::Duration;
+
+    let fixture = TestFixture::new(Arc::new(ManifestoTestDescriptor))
+        .await
+        .unwrap();
+    let db = fixture.db();
+    let pool = fixture.database.as_ref().unwrap().pool.clone();
+    let policy = PrincipalPolicy::new("https://platform.example/iam", false).unwrap();
+    let (owner, org) = (Uuid::new_v4(), Uuid::new_v4());
+    let uow = ProjectAuthorizationUnitOfWorkImpl::new(pool, OutboxRecorder::new());
+    let mut saved = seed_public_personal_project(&uow, owner).await;
+    let project_id = saved.id;
+
+    let hierarchy = Arc::new(ProjectHierarchyCache::new());
+    let authority = Arc::new(ManifestoAuthorizationAuthority::new(
+        db.clone(),
+        policy.clone(),
+        hierarchy.clone(),
+        Some(Arc::new(StubOrgProof(Some(
+            authorization_journal::Level::Admin,
+        )))),
+    ));
+    let (scoped, _inv) = CachedPermissionChecker::with_invalidation(
+        Arc::new(InMemoryPermissionChecker::new()),
+        Duration::from_secs(15),
+        100,
+        authority,
+    );
+    let checker = HierarchyAwareChecker {
+        db,
+        hierarchy,
+        inner: Arc::new(scoped),
+    };
+    let res = ResourceRef::new("project", project_id);
+    assert!(checker
+        .check(Subject::wildcard(), Permission::Read, res)
+        .await
+        .unwrap());
+    let owner_sub = Subject::from_principal(
+        PrincipalRef::new(&policy.platform_issuer, owner).unwrap(),
+        &policy,
+    )
+    .unwrap();
+    assert!(checker
+        .check(owner_sub, Permission::Owner, res)
+        .await
+        .unwrap());
+    let admin = Subject::from_principal(
+        PrincipalRef::new(&policy.platform_issuer, Uuid::new_v4()).unwrap(),
+        &policy,
+    )
+    .unwrap();
+    assert!(checker
+        .check(
+            admin,
+            Permission::Admin,
+            ResourceRef::new("organization", org)
+        )
+        .await
+        .unwrap());
+
+    saved.visibility = Visibility::Private;
+    saved.revision += 1;
+    let vis_evt =
+        ManifestoDomainEvent::ProjectVisibilityChanged(ProjectVisibilityChangedEvent::new(
+            project_id,
+            "personal".into(),
+            owner,
+            "public".into(),
+            "private".into(),
+            owner,
+            Utc::now(),
+        ));
+    uow.save_project_with_events(saved, vec![vis_evt.into()])
+        .await
+        .unwrap();
+    assert!(!checker
+        .check(Subject::wildcard(), Permission::Read, res)
+        .await
+        .unwrap());
 }
