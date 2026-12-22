@@ -576,10 +576,10 @@
         "member-removed-org-a": "functional",
         "revoked-org-a-denied-immediately": "functional",
         "unrelated-org-b-stays-allowed": "functional",
-        "public-project-published": "functional",
+        "project-member-added": "functional",
         "cached-project-read-allowed": "functional",
-        "project-downgraded-private": "functional",
-        "private-project-denied-immediately": "functional",
+        "project-member-removed": "functional",
+        "revoked-project-denied-immediately": "functional",
         "owner-logout": "cleanup",
         "other-logout": "cleanup"
       }

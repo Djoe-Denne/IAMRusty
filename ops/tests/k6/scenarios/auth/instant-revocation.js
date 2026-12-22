@@ -1,6 +1,6 @@
 // Deployed instant-revocation proof with CACHE_TTL_SECONDS=15 active on both
-// Hive and Manifesto: member removal on Org A and public->private project
-// downgrade deny immediately while unrelated Org B stays accessible and
+// Hive and Manifesto: member removal on Org A and Manifesto project member
+// removal deny immediately while unrelated Org B stays accessible and
 // private authorization endpoints remain unreachable through Envoy.
 import http from 'k6/http';
 import { scenarioContract } from '../../lib/case-contract.js';
@@ -128,27 +128,28 @@ export default async function () {
       stillB.status === 200 && json(stillB)?.id === orgB, true);
 
     const createdProj = await first.resource('POST', '/manifesto/api/projects', {
-      owner_type: 'personal', name: `k6-rev-${target.run_id}`, visibility: 'public',
-    }, 'create-public-project');
+      owner_type: 'personal', name: `k6-rev-${target.run_id}`, visibility: 'private',
+    }, 'create-private-project');
     const projectId = json(createdProj)?.id;
-    const published = await first.resource('POST', `/manifesto/api/projects/${projectId}/publish`,
-      undefined, 'publish-public-project');
-    record(contract, 'public-project-published',
-      createdProj.status === 201 && uuid.test(projectId) && published.status === 200, true);
+    const projMember = await first.resource('POST', `/manifesto/api/projects/${projectId}/members`, {
+      user_id: other.id, permission: 'read', resource: 'project',
+    }, 'add-project-member');
+    record(contract, 'project-member-added',
+      createdProj.status === 201 && uuid.test(projectId)
+      && projMember.status === 201 && json(projMember)?.user_id === other.id, true);
 
     const pWarm1 = await second.resource('GET', `/manifesto/api/projects/${projectId}`, undefined, 'read-project-warm1');
     const pWarm2 = await second.resource('GET', `/manifesto/api/projects/${projectId}`, undefined, 'read-project-warm2');
     record(contract, 'cached-project-read-allowed',
       pWarm1.status === 200 && pWarm2.status === 200 && json(pWarm2)?.id === projectId, true);
 
-    const downgraded = await first.resource('PUT', `/manifesto/api/projects/${projectId}`,
-      { visibility: 'private' }, 'downgrade-private');
-    record(contract, 'project-downgraded-private',
-      downgraded.status === 200 && json(downgraded)?.visibility === 'private', true);
+    const removedProj = await first.resource('DELETE', `/manifesto/api/projects/${projectId}/members/${other.id}`,
+      undefined, 'remove-project-member');
+    record(contract, 'project-member-removed', removedProj.status === 204, true);
 
     const deniedProj = await second.resource('GET', `/manifesto/api/projects/${projectId}`,
       undefined, 'read-project-revoked');
-    record(contract, 'private-project-denied-immediately', deniedProj.status === 403, true);
+    record(contract, 'revoked-project-denied-immediately', deniedProj.status === 403, true);
   } finally {
     await close(first, 'owner-logout');
     await close(second, 'other-logout');
