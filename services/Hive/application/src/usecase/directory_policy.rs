@@ -1,5 +1,6 @@
 //! Effective access is decided at use time outside the `OpenFGA` cache.
 use super::directory_enrollment::DirectoryEnrollmentCoordinator;
+use crate::organization_admission::{Operation, Refusal, SharedBudget};
 use async_trait::async_trait;
 use hive_domain::port::{
     directory::{
@@ -29,10 +30,21 @@ pub struct Peers {
 
 /// Used by browser administration and by the permission decorator.
 pub struct DirectoryPolicy {
+    pub budget: SharedBudget,
     pub writer: Arc<dyn DirectoryPolicyRepository>,
     pub peers: Option<Peers>,
     pub uncached: Arc<dyn PermissionChecker>,
     pub policy: Arc<PrincipalPolicy>,
+}
+
+/// Browser administration can be refused independently of its authorization.
+/// Internal directory decisions continue to return only enrollment errors.
+#[derive(Debug, thiserror::Error)]
+pub enum AdministrationError {
+    #[error(transparent)]
+    Enrollment(#[from] Error),
+    #[error(transparent)]
+    Admission(#[from] Refusal),
 }
 
 pub enum DirectoryStatus {
@@ -67,7 +79,7 @@ impl DirectoryPolicy {
         &self,
         actor: &PrincipalRef,
         request: EnrollmentRequest,
-    ) -> Result<Managed, Error> {
+    ) -> Result<Managed, AdministrationError> {
         let org = request.organization_id;
         let peers = self.peers.as_ref().ok_or(Error::Unavailable)?;
         self.administrator(actor, org).await?;
@@ -80,11 +92,13 @@ impl DirectoryPolicy {
             if current.intent.enrollment_id != request.enrollment_id
                 || current.binding.scope != scope
             {
-                return Err(Error::Conflict);
+                return Err(Error::Conflict.into());
             }
             self.allowed_admin(actor, &current).await?;
+            self.budget.charge(org, Operation::Write).await?;
             return Ok(current);
         }
+        self.budget.charge(org, Operation::Write).await?;
         let profile = peers
             .directory
             .execute(&Request::new(scope, Action::Inspect))
@@ -96,7 +110,7 @@ impl DirectoryPolicy {
             || profile.binding.fingerprint == [0; 32]
             || profile.connection.is_some() != profile.login_issuer.is_some()
         {
-            return Err(Error::Conflict);
+            return Err(Error::Conflict.into());
         }
         let reservation = peers
             .coordinator
@@ -105,7 +119,7 @@ impl DirectoryPolicy {
             .await?;
         let closed = peers.coordinator.resume(reservation.fence).await?;
         if closed.phase != EnrollmentPhase::IamFenced || closed.fence != reservation.fence {
-            return Err(Error::Unavailable);
+            return Err(Error::Unavailable.into());
         }
         let intent = hive_domain::port::directory::Intent {
             enrollment_id: closed.fence.enrollment_id,
@@ -128,7 +142,7 @@ impl DirectoryPolicy {
             .execute(&Request::new(scope, action))
             .await?;
         if !result.confirms(&selected) {
-            return Err(Error::Conflict);
+            return Err(Error::Conflict.into());
         }
         self.writer.finish(actor, request, &selected).await?;
         Ok(selected)
@@ -229,12 +243,17 @@ impl DirectoryPolicy {
         Ok(())
     }
 
-    async fn manage(&self, actor: &PrincipalRef, org: Uuid) -> Result<Managed, Error> {
+    async fn manage(
+        &self,
+        actor: &PrincipalRef,
+        org: Uuid,
+    ) -> Result<Managed, AdministrationError> {
         self.administrator(actor, org).await?;
         let Management::Managed(managed) = self.writer.management(org).await? else {
-            return Err(Error::Conflict);
+            return Err(Error::Conflict.into());
         };
         self.allowed_admin(actor, &managed).await?;
+        self.budget.charge(org, Operation::Write).await?;
         Ok(managed)
     }
 
@@ -245,20 +264,25 @@ impl DirectoryPolicy {
         actor: &PrincipalRef,
         org: Uuid,
         pull: bool,
-    ) -> Result<DirectoryStatus, Error> {
+        operation: Operation,
+    ) -> Result<DirectoryStatus, AdministrationError> {
         self.administrator(actor, org).await?;
         if self.peers.is_none() {
-            return Err(Error::Unavailable);
+            return Err(Error::Unavailable.into());
         }
-        let managed = match self.writer.management(org).await? {
+        let management = self.writer.management(org).await?;
+        if let Management::Managed(managed) = &management {
+            self.allowed_admin(actor, managed).await?;
+        }
+        self.budget.charge(org, operation).await?;
+        let managed = match management {
             Management::Local if !pull => return Ok(DirectoryStatus::Enrollment(None)),
             Management::Pending(intent) if !pull => {
                 return Ok(DirectoryStatus::Enrollment(Some(intent)))
             }
             Management::Managed(grant) => grant,
-            _ => return Err(Error::Conflict),
+            _ => return Err(Error::Conflict.into()),
         };
-        self.allowed_admin(actor, &managed).await?;
         let report = self
             .source(&managed, if pull { Action::Pull } else { Action::Report })
             .await?;
@@ -277,18 +301,19 @@ impl DirectoryPolicy {
         actor: &PrincipalRef,
         org: Uuid,
         change: RuleChange,
-    ) -> Result<Rule, Error> {
+    ) -> Result<Rule, AdministrationError> {
         let managed = self.manage(actor, org).await?;
         let report = self.source(&managed, Action::Report).await?;
         if let RuleChange::Preview(mapping) = &change {
             if !report.groups.iter().any(|g| g.id == mapping.group_id) {
-                return Err(Error::Conflict);
+                return Err(Error::Conflict.into());
             }
         }
         self.allowed_admin(actor, &managed).await?;
         self.writer
             .change(actor, org, report.revision, change)
             .await
+            .map_err(Into::into)
     }
 
     /// # Errors
@@ -298,9 +323,9 @@ impl DirectoryPolicy {
         actor: &PrincipalRef,
         org: Uuid,
         target: &PrincipalRef,
-    ) -> Result<Option<Person>, Error> {
+    ) -> Result<Option<Person>, AdministrationError> {
         let managed = self.manage(actor, org).await?;
-        self.person(target, &managed).await
+        self.person(target, &managed).await.map_err(Into::into)
     }
 
     async fn reviewer(&self, actor: &PrincipalRef, org: Uuid) -> Result<Reviewer, Error> {
@@ -339,7 +364,7 @@ impl DirectoryPolicy {
         actor: &PrincipalRef,
         org: Uuid,
         target: Option<&PrincipalRef>,
-    ) -> Result<Preview, Error> {
+    ) -> Result<Preview, AdministrationError> {
         let managed = self.manage(actor, org).await?;
         let recovery = if let Some(target) = target {
             Some(self.recovery_target(target, &managed).await?)
@@ -383,14 +408,18 @@ impl DirectoryPolicy {
     /// # Errors
     /// A lost reply leaves the grant pinned until the source confirms its
     /// exact outcome. A second administrator may retire an abandoned permit.
-    pub async fn settle(&self, actor: &PrincipalRef, org: Uuid) -> Result<Option<u64>, Error> {
+    pub async fn settle(
+        &self,
+        actor: &PrincipalRef,
+        org: Uuid,
+    ) -> Result<Option<u64>, AdministrationError> {
         let managed = self.manage(actor, org).await?;
         let permit = self
             .writer
             .outstanding_permit(org)
             .await?
             .ok_or(Error::Conflict)?;
-        self.retire(&managed, permit).await
+        self.retire(&managed, permit).await.map_err(Into::into)
     }
 
     /// # Errors
@@ -401,12 +430,12 @@ impl DirectoryPolicy {
         actor: &PrincipalRef,
         org: Uuid,
         review_id: Uuid,
-    ) -> Result<u64, Error> {
+    ) -> Result<u64, AdministrationError> {
         let managed = self.manage(actor, org).await?;
         let reviewer = self.reviewer(actor, org).await?;
         if let Some((target, reviewed)) = self.writer.review_target(actor, org, review_id).await? {
             if self.recovery_target(&target, &managed).await? != reviewed {
-                return Err(Error::Conflict);
+                return Err(Error::Conflict.into());
             }
         }
         let permit = self.writer.reserve_permit(actor, org, review_id).await?;
@@ -430,6 +459,7 @@ impl DirectoryPolicy {
         self.retire(&managed, permit)
             .await?
             .ok_or_else(|| result.err().unwrap_or(Error::Unavailable))
+            .map_err(Into::into)
     }
 
     /// # Errors

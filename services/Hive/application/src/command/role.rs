@@ -341,6 +341,7 @@ impl CommandErrorMapper for RoleErrorMapper {
                 ApplicationError::ExternalService { .. } => {
                     CommandError::infrastructure("external_error", error.to_string())
                 }
+                ApplicationError::OrganizationAdmission(refusal) => (*refusal).into(),
                 ApplicationError::RateLimit { .. } => {
                     CommandError::business("rate_limit", error.to_string())
                 }

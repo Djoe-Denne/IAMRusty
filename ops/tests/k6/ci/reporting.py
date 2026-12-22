@@ -31,6 +31,7 @@ CASE_STORIES = {
     "iam-request-shape": ("Account & Authentication", ("STORY-040.01",)),
     "auth-browser-password-binding": ("Account & Authentication", ("STORY-002", "STORY-010.01", "STORY-022.02")),
     "auth-browser-recovery-cutoff": ("Account & Authentication", ("STORY-003", "STORY-003.03")),
+    "auth-shared-nat-admission": ("Account & Authentication", ("STORY-040", "STORY-040.01")),
     "auth-browser-totp": ("Account & Authentication", ("STORY-004",)),
     "auth-provider-link-email": ("Account & Authentication", ("STORY-005", "STORY-005.01", "STORY-005.02")),
     "auth-oauth-browser": ("Account & Authentication", ("STORY-006", "STORY-007")),

@@ -1,9 +1,9 @@
-//! In-process rate limiting for public IAM auth endpoints.
+//! Shared authentication admission and local work permits for IAM.
 
 use axum::{
     body::{to_bytes, Body},
     extract::{ConnectInfo, Request},
-    http::{HeaderMap, StatusCode},
+    http::{header, Extensions, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
 use iam_configuration::security::{AuthRateLimitConfig, SecurityMode};
+use rate_admission::{Admission, Refusal, Service, SourcePolicy};
 use rustycog::http::PeerClientCertificate;
 use sha2::Sha256;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -83,7 +84,22 @@ pub(crate) fn constant_time_token_eq(left: &[u8], right: &[u8]) -> bool {
     bool::from(digest_match & len_match)
 }
 
-pub(crate) fn is_limited_path(path: &str) -> bool {
+pub(crate) fn is_protected_limit(path: &str) -> bool {
+    let path = path.strip_prefix("/iam").unwrap_or(path);
+    matches!(
+        path,
+        "/api/auth/password/reset-authenticated"
+            | crate::handlers::totp::ENROLLMENT
+            | crate::handlers::totp::CONFIRM
+    ) || path
+        .strip_prefix("/api/me/totp/enrollment/")
+        .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('/'))
+}
+
+fn is_limited_path(path: &str) -> bool {
+    if is_protected_limit(path) {
+        return true;
+    }
     let path = path.strip_prefix("/iam").unwrap_or(path);
     matches!(
         path,
@@ -92,19 +108,13 @@ pub(crate) fn is_limited_path(path: &str) -> bool {
             | "/api/auth/password/reset-request"
             | "/api/auth/password/reset-confirm"
             | "/api/auth/password/reset-validate"
-            | "/api/auth/password/reset-authenticated"
             | "/api/auth/username/check"
-            | crate::handlers::totp::ENROLLMENT
-            | crate::handlers::totp::CONFIRM
     ) || path
-        .strip_prefix("/api/me/totp/enrollment/")
-        .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
-        || path
-            .strip_prefix("/api/auth/")
-            .and_then(|suffix| suffix.split_once('/'))
-            .is_some_and(|(_, action)| {
-                matches!(action, "callback" | "signup-callback" | "test-callback")
-            })
+        .strip_prefix("/api/auth/")
+        .and_then(|suffix| suffix.split_once('/'))
+        .is_some_and(|(_, action)| {
+            matches!(action, "callback" | "signup-callback" | "test-callback")
+        })
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -113,9 +123,10 @@ enum BucketKey {
     Account([u8; 32]),
 }
 
-/// Per-router limiter, without process environment bypasses or a global mutable map.
+/// Per-router permits and a shared, mandatory Redis budget outside isolated tests.
 pub struct AuthRateLimiter {
     config: AuthRateLimitConfig,
+    shared: Option<Admission>,
     buckets: Mutex<HashMap<BucketKey, (Instant, u32)>>,
     concurrency: Arc<Semaphore>,
     account_key: [u8; 32],
@@ -126,11 +137,22 @@ impl AuthRateLimiter {
     /// Construct at boot; excessive bounds and implicit exemptions are refused.
     ///
     /// # Errors
-    /// Rejects invalid budgets, unbounded proxy configuration or a non-test disable.
+    /// Rejects invalid budgets, untrusted proxy policy, missing admission material
+    /// and attempts to disable protection outside explicit isolated tests.
     pub fn new(config: AuthRateLimitConfig, mode: SecurityMode) -> Result<Self, &'static str> {
+        Self::with_shared(config, mode, || Admission::from_env(Service::Iam))
+    }
+
+    fn with_shared(
+        config: AuthRateLimitConfig,
+        mode: SecurityMode,
+        load: impl FnOnce() -> Result<Admission, &'static str>,
+    ) -> Result<Self, &'static str> {
         if config.source_limit == 0
+            || config.subnet_limit == Some(0)
             || config.account_limit == 0
             || config.browser_challenge_limit == 0
+            || config.browser_challenge_subnet_limit == Some(0)
             || !(1..=3600).contains(&config.window_seconds)
             || !(2..=100_000).contains(&config.max_buckets)
             || !(1..=256).contains(&config.max_concurrent)
@@ -140,12 +162,22 @@ impl AuthRateLimiter {
         {
             return Err("invalid IAM rate-limit policy");
         }
+        let shared = if mode == SecurityMode::IsolatedTest {
+            None
+        } else {
+            let admission = load()?;
+            if admission.service() != Service::Iam {
+                return Err("wrong admission service for IAM");
+            }
+            Some(admission)
+        };
         let mut account_key = [0; 32];
         account_key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         account_key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         Ok(Self {
             concurrency: Arc::new(Semaphore::new(config.max_concurrent)),
             config,
+            shared,
             buckets: Mutex::new(HashMap::new()),
             account_key,
             mesh_gateway_san: String::new(),
@@ -176,8 +208,10 @@ impl AuthRateLimiter {
             return false;
         }
         let entry = store.entry(key).or_insert((now, 0));
-        entry.1 = entry.1.saturating_add(1);
-        let admitted = entry.1 <= limit;
+        let admitted = entry.1 < limit;
+        if admitted {
+            entry.1 += 1;
+        }
         drop(store);
         admitted
     }
@@ -207,37 +241,59 @@ impl AuthRateLimiter {
         if account.len() > 320 || account.trim().is_empty() {
             return None;
         }
+        let normalized = account.trim().to_lowercase();
+        if let Some(shared) = &self.shared {
+            return Some(shared.account_digest(namespace, &normalized));
+        }
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.account_key).ok()?;
         mac.update(namespace.as_bytes());
-        mac.update(account.trim().to_lowercase().as_bytes());
+        mac.update(normalized.as_bytes());
         Some(mac.finalize().into_bytes().into())
     }
 
-    /// Charge the verified human subject for authenticated mutation endpoints.
-    pub(crate) fn take_authenticated_account(&self, user_id: uuid::Uuid) -> bool {
+    /// Only the platform extractor supplies this verified authority.
+    pub(crate) async fn take_authenticated_account(
+        &self,
+        issuer: &str,
+        user_id: uuid::Uuid,
+    ) -> Result<(), StatusCode> {
         if self.config.disabled {
-            return true;
+            return Ok(());
         }
-        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&self.account_key) else {
-            return false;
-        };
+        if let Some(shared) = &self.shared {
+            shared
+                .account(
+                    issuer,
+                    user_id,
+                    self.config.account_limit,
+                    self.config.window_seconds,
+                )
+                .await
+                .map_err(refusal_status)?;
+        }
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.account_key)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         mac.update(b"subject:");
+        mac.update(issuer.as_bytes());
         mac.update(user_id.as_bytes());
-        self.take_slot(
-            BucketKey::Account(mac.finalize().into_bytes().into()),
-            self.config.account_limit,
-            Instant::now(),
-        )
+        self.admit_account_digest(Some(mac.finalize().into_bytes().into()))
     }
 
     pub(crate) fn source(&self, request: &Request) -> Result<IpAddr, StatusCode> {
-        let peer = request
-            .extensions()
+        self.source_from(request.extensions(), request.headers())
+    }
+
+    pub(crate) fn source_from(
+        &self,
+        extensions: &Extensions,
+        headers: &HeaderMap,
+    ) -> Result<IpAddr, StatusCode> {
+        let peer = extensions
             .get::<ConnectInfo<SocketAddr>>()
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
             .0
             .ip();
-        let certificate = request.extensions().get::<PeerClientCertificate>();
+        let certificate = extensions.get::<PeerClientCertificate>();
         if let Some(proxy) = self
             .config
             .trusted_proxies
@@ -247,30 +303,81 @@ impl AuthRateLimiter {
             if !certificate.is_some_and(|cert| peer_has_san(&cert.der, &proxy.dns_san)) {
                 return Err(StatusCode::FORBIDDEN);
             }
-            return forwarded_source(request.headers());
+            return forwarded_source(headers);
         }
         if self.config.trusted_proxies.is_empty()
             && !self.mesh_gateway_san.is_empty()
             && certificate.is_some_and(|cert| peer_has_san(&cert.der, &self.mesh_gateway_san))
         {
-            return forwarded_source(request.headers());
+            return forwarded_source(headers);
         }
         // Even a syntactically valid XFF from an ordinary client is untrusted.
         Ok(peer)
     }
 
-    fn admit_source(&self, source: IpAddr) -> Result<OwnedSemaphorePermit, StatusCode> {
+    fn reserve_work(&self) -> Result<OwnedSemaphorePermit, StatusCode> {
+        self.concurrency
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)
+    }
+
+    fn source_policy(&self, source_limit: u32, subnet: Option<u32>) -> SourcePolicy {
+        SourcePolicy {
+            source_limit,
+            subnet_limit: subnet.unwrap_or_else(|| source_limit.saturating_mul(10)),
+            account_limit: self.config.account_limit,
+            window_seconds: self.config.window_seconds,
+        }
+    }
+
+    pub(crate) async fn admit_anonymous_challenge(&self, peer: IpAddr) -> Result<(), StatusCode> {
+        if let Some(shared) = &self.shared {
+            let policy = self.source_policy(
+                self.config.browser_challenge_limit,
+                self.config.browser_challenge_subnet_limit,
+            );
+            shared
+                .anonymous_challenge(peer, policy)
+                .await
+                .map_err(refusal_status)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn admit_session_challenge(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<(), StatusCode> {
+        if let Some(shared) = &self.shared {
+            shared
+                .session_challenge(digest)
+                .await
+                .map_err(refusal_status)?;
+        }
+        Ok(())
+    }
+
+    async fn admit_anonymous(
+        &self,
+        source: IpAddr,
+        account: Option<[u8; 32]>,
+    ) -> Result<(), StatusCode> {
+        if let Some(shared) = &self.shared {
+            let policy = self.source_policy(self.config.source_limit, self.config.subnet_limit);
+            shared
+                .anonymous(source, policy, account)
+                .await
+                .map_err(refusal_status)?;
+        }
         if !self.take_slot(
-            BucketKey::Source(source),
+            BucketKey::Source(source.to_canonical()),
             self.config.source_limit,
             Instant::now(),
         ) {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
-        self.concurrency
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)
+        self.admit_account_digest(account)
     }
 
     fn admit_account_digest(&self, account: Option<[u8; 32]>) -> Result<(), StatusCode> {
@@ -286,7 +393,7 @@ impl AuthRateLimiter {
         Ok(())
     }
 
-    pub(crate) fn admit_browser_password(
+    pub(crate) async fn admit_browser_password(
         &self,
         source: IpAddr,
         email: &str,
@@ -294,9 +401,17 @@ impl AuthRateLimiter {
         if self.config.disabled {
             return Ok(None);
         }
-        let permit = self.admit_source(source)?;
-        self.admit_account_digest(self.digest_identifier("email:", email))?;
+        let permit = self.reserve_work()?;
+        self.admit_anonymous(source, self.digest_identifier("email:", email))
+            .await?;
         Ok(Some(permit))
+    }
+}
+
+const fn refusal_status(refusal: Refusal) -> StatusCode {
+    match refusal {
+        Refusal::Exhausted(_) => StatusCode::TOO_MANY_REQUESTS,
+        Refusal::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -334,38 +449,65 @@ fn forwarded_source(headers: &HeaderMap) -> Result<IpAddr, StatusCode> {
     source.ok_or(StatusCode::BAD_REQUEST)
 }
 
-/// Middleware that rate-limits authentication work. A reliable transport peer is mandatory.
-/// Holds only a semaphore permit across awaits, never a blocking map lock.
+/// Hold a local permit across handler work. Only anonymous operations need a peer.
+/// Protected mutations charge the authenticated account in `PlatformUser`.
 pub async fn rate_limit_auth(request: Request, next: Next) -> Response {
     if !is_limited_path(request.uri().path()) {
         return next.run(request).await;
     }
     let Some(limiter) = request.extensions().get::<Arc<AuthRateLimiter>>().cloned() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CACHE_CONTROL, "no-store")],
+        )
+            .into_response();
     };
     if limiter.config.disabled {
         return next.run(request).await;
     }
-    let source = match limiter.source(&request) {
-        Ok(source) => source,
-        Err(status) => return status.into_response(),
-    };
-    let _permit = match limiter.admit_source(source) {
-        Ok(permit) => permit,
-        Err(status) => return status.into_response(),
-    };
-    let (parts, body) = request.into_parts();
-    let bytes =
-        match tokio::time::timeout(Duration::from_secs(5), to_bytes(body, MAX_AUTH_BODY)).await {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-        };
-    if parts.uri.query().is_some_and(|query| query.len() > 4096) {
-        return StatusCode::URI_TOO_LONG.into_response();
+    let mut response = limited_request(&limiter, request, next)
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
+    if matches!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    let account =
-        if parts.method == axum::http::Method::GET || parts.method == axum::http::Method::HEAD {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from(limiter.config.window_seconds.min(60)),
+        );
+    }
+    response
+}
+
+async fn limited_request(
+    limiter: &AuthRateLimiter,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let source = if is_protected_limit(request.uri().path()) {
+        None
+    } else {
+        Some(limiter.source(&request)?)
+    };
+    let _permit = limiter.reserve_work()?;
+    let (parts, body) = request.into_parts();
+    let bytes = tokio::time::timeout(Duration::from_secs(5), to_bytes(body, MAX_AUTH_BODY))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    if parts.uri.query().is_some_and(|query| query.len() > 4096) {
+        return Err(StatusCode::URI_TOO_LONG);
+    }
+    if let Some(source) = source {
+        let account = if parts.method == axum::http::Method::GET
+            || parts.method == axum::http::Method::HEAD
+        {
             parts
                 .uri
                 .query()
@@ -373,27 +515,36 @@ pub async fn rate_limit_auth(request: Request, next: Next) -> Response {
         } else {
             limiter.account_digest(&bytes)
         };
-    if let Err(status) = limiter.admit_account_digest(account) {
-        return status.into_response();
+        limiter.admit_anonymous(source, account).await?;
     }
-    next.run(Request::from_parts(parts, Body::from(bytes)))
-        .await
+    Ok(next
+        .run(Request::from_parts(parts, Body::from(bytes)))
+        .await)
 }
+
+#[cfg(test)]
+mod shared_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn limiter(max_buckets: usize) -> AuthRateLimiter {
-        AuthRateLimiter::new(
-            AuthRateLimitConfig {
-                source_limit: 2,
-                account_limit: 2,
-                max_buckets,
-                ..AuthRateLimitConfig::default()
-            },
-            SecurityMode::Verified,
-        )
+    fn verified(config: AuthRateLimitConfig) -> Result<AuthRateLimiter, &'static str> {
+        AuthRateLimiter::with_shared(config, SecurityMode::Verified, || {
+            Ok(Admission::fixture(
+                Service::Iam,
+                rate_admission::OperationPolicy::default(),
+            ))
+        })
+    }
+
+    pub(super) fn limiter(max_buckets: usize) -> AuthRateLimiter {
+        verified(AuthRateLimitConfig {
+            source_limit: 2,
+            account_limit: 2,
+            max_buckets,
+            ..AuthRateLimitConfig::default()
+        })
         .unwrap()
     }
 
@@ -410,18 +561,15 @@ mod tests {
     }
 
     fn mesh_limiter() -> AuthRateLimiter {
-        AuthRateLimiter::new(
-            AuthRateLimitConfig {
-                source_limit: 2,
-                trusted_proxies: vec![iam_configuration::security::TrustedAuthProxy {
-                    ip: "10.244.0.0".parse().unwrap(),
-                    prefix_len: Some(16),
-                    dns_san: "envoy-mesh".into(),
-                }],
-                ..AuthRateLimitConfig::default()
-            },
-            SecurityMode::Verified,
-        )
+        verified(AuthRateLimitConfig {
+            source_limit: 2,
+            trusted_proxies: vec![iam_configuration::security::TrustedAuthProxy {
+                ip: "10.244.0.0".parse().unwrap(),
+                prefix_len: Some(16),
+                dns_san: "envoy-mesh".into(),
+            }],
+            ..AuthRateLimitConfig::default()
+        })
         .unwrap()
     }
 
@@ -457,8 +605,8 @@ mod tests {
         assert_eq!(limiter.buckets.lock().unwrap().len(), 2);
     }
 
-    #[test]
-    fn configured_mesh_identity_keeps_sources_separate_on_the_shared_connection() {
+    #[tokio::test]
+    async fn configured_mesh_identity_keeps_sources_separate_on_the_shared_connection() {
         let limiter = limiter(8).with_mesh_gateway_san("envoy-mesh");
         let first = limiter.source(&mesh_request("192.0.2.1")).unwrap();
         let second = limiter.source(&mesh_request("192.0.2.2")).unwrap();
@@ -466,13 +614,16 @@ mod tests {
         for _ in 0..2 {
             assert!(limiter
                 .admit_browser_password(first, "one@example.invalid")
+                .await
                 .is_ok());
         }
         assert!(limiter
             .admit_browser_password(first, "other@example.invalid")
+            .await
             .is_err());
         assert!(limiter
             .admit_browser_password(second, "other@example.invalid")
+            .await
             .is_ok());
         let without_peer = request_from("10.244.2.19:3000", "192.0.2.2");
         assert_eq!(
@@ -507,9 +658,12 @@ mod tests {
         let browser = "192.0.2.2".parse().unwrap();
         assert!(limiter
             .admit_browser_password(browser, "owner@example.invalid")
+            .await
             .is_ok());
         assert!(matches!(
-            limiter.admit_browser_password(browser, "owner@example.invalid"),
+            limiter
+                .admit_browser_password(browser, "owner@example.invalid")
+                .await,
             Err(StatusCode::TOO_MANY_REQUESTS)
         ));
     }
@@ -580,7 +734,7 @@ mod tests {
             }],
             ..AuthRateLimitConfig::default()
         };
-        assert!(AuthRateLimiter::new(config, SecurityMode::Verified).is_err());
+        assert!(verified(config).is_err());
     }
 
     #[test]
@@ -620,7 +774,7 @@ mod tests {
                 prefix_len: None,
                 dns_san: "envoy-mesh".into(),
             });
-        let limiter = AuthRateLimiter::new(config, SecurityMode::Verified).unwrap();
+        let limiter = verified(config).unwrap();
         let mut request = request_from("198.51.100.1:3000", "192.0.2.1");
         assert_eq!(limiter.source(&request), Err(StatusCode::FORBIDDEN));
         request
@@ -640,7 +794,7 @@ mod tests {
             }],
             ..AuthRateLimitConfig::default()
         };
-        let limiter = AuthRateLimiter::new(config, SecurityMode::Verified).unwrap();
+        let limiter = verified(config).unwrap();
         let mut request = request_from("198.51.100.1:3000", "192.0.2.99, 192.0.2.1");
         for (san, expected) in [
             ("other-client", Err(StatusCode::FORBIDDEN)),
@@ -755,7 +909,7 @@ mod tests {
             disabled: true,
             ..AuthRateLimitConfig::default()
         };
-        assert!(AuthRateLimiter::new(config.clone(), SecurityMode::Verified).is_err());
+        assert!(verified(config.clone()).is_err());
         assert!(AuthRateLimiter::new(config, SecurityMode::IsolatedTest).is_ok());
     }
 
@@ -765,7 +919,7 @@ mod tests {
             browser_challenge_limit: 0,
             ..AuthRateLimitConfig::default()
         };
-        assert!(AuthRateLimiter::new(config, SecurityMode::Verified).is_err());
+        assert!(verified(config).is_err());
     }
 
     #[tokio::test]

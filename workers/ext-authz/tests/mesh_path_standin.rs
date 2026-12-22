@@ -58,7 +58,11 @@ async fn server_with_jwks(jwks: &str) -> (axum_test::TestServer, JwksFixtures) {
         poll_interval: Duration::from_secs(3600),
         negative_cache_ttl: Duration::from_secs(30),
     };
-    let state = Arc::new(AuthzState::new(config).expect("state"));
+    let admission = rate_admission::Admission::fixture(
+        rate_admission::Service::ExtAuthz,
+        rate_admission::OperationPolicy::default(),
+    );
+    let state = Arc::new(AuthzState::with_admission(config, admission).expect("state"));
     let server = axum_test::TestServer::new(check_router(state)).expect("server");
     (server, fixture)
 }

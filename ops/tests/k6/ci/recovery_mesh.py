@@ -8,6 +8,7 @@ import secrets
 import yaml
 
 from binaries import RECOVERY_ROLE, ROOT, require, strict_json
+import admission_redis
 from pki import COMPANIONS, mesh_hostname
 from runtime import NS
 import smtp_mailbox
@@ -363,7 +364,11 @@ max_retries = 0
                                  ("SERVICE_PRINCIPAL_ISSUER", "aiforall-platform")):
                 env.append({"name": "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__" + field, "value": value})
             env.append(secret_env(name, "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__HS256_SECRET", "snapshot-key"))
-        main = container(service, image, [f"/app/bin/{service}-service"], env, [TLS_MOUNT, CONFIG_MOUNT])
+        mounts = [TLS_MOUNT, CONFIG_MOUNT]
+        if service in ("hive", "manifesto"):
+            env.extend(admission_redis.env_vars(service))
+            mounts.append(admission_redis.volume_mount())
+        main = container(service, image, [f"/app/bin/{service}-service"], env, mounts)
         # Hive's private project decision route requires a TLS-only listener.
         # Kubelet has no workload identity; actual access is exercised through Envoy.
         probe = ({"tcpSocket": {"port": "https"}} if service == "hive" else
@@ -379,6 +384,8 @@ max_retries = 0
         deployment = campaign.state["name"] + "-" + role
         volumes = [secret_volume("tls", tls_name, files),
                    secret_volume("config", name + "-" + service, sorted(application_files[service]))]
+        if service in ("hive", "manifesto"):
+            volumes.append(admission_redis.volume(f"{campaign.state['name']}-admission-{service}"))
         containers = [main]
         if service == "telegraph":
             containers.append(attach_mailbox(main, volumes, campaign.state["name"]))

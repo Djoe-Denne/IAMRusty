@@ -1,5 +1,6 @@
 //! Directory administration through the same command registry as Hive resources.
-use crate::usecase::directory_policy::{DirectoryPolicy, DirectoryStatus};
+use crate::organization_admission::Operation as BudgetOperation;
+use crate::usecase::directory_policy::{AdministrationError, DirectoryPolicy, DirectoryStatus};
 use async_trait::async_trait;
 use hive_domain::port::{
     directory::{Group, Mapping, Preview, Report, Reservation, Rule, RuleChange, SourceKind},
@@ -96,18 +97,25 @@ pub struct DirectoryCommand {
     org: Uuid,
     actor: PrincipalRef,
     operation: Operation,
+    budget_operation: BudgetOperation,
 }
 
 impl DirectoryCommand {
     pub(super) const KEY: &str = "administer_directory";
 
     #[must_use]
-    pub fn new(org: Uuid, actor: PrincipalRef, operation: Operation) -> Self {
+    pub fn new(
+        org: Uuid,
+        actor: PrincipalRef,
+        operation: Operation,
+        budget_operation: BudgetOperation,
+    ) -> Self {
         Self {
             id: Uuid::new_v4(),
             org,
             actor,
             operation,
+            budget_operation,
         }
     }
 }
@@ -302,25 +310,28 @@ impl DirectoryHandler {
         actor: &PrincipalRef,
         org: Uuid,
         pull: bool,
-    ) -> Result<Outcome, EnrollmentError> {
-        Ok(match self.0.report(actor, org, pull).await? {
-            DirectoryStatus::Enrollment(pending) => Outcome::Enrollment { pending },
-            DirectoryStatus::Published(reply, rules, pending_approval) => Outcome::Status {
-                kind: reply.binding.kind,
-                profile_id: reply.binding.scope.source,
-                binding_id: reply.binding.scope.population,
-                state: reply.state,
-                cursor: reply.cursor,
-                revision: reply.revision,
-                report: reply.report,
-                groups: reply.groups,
-                rules,
-                pending_approval,
+        budget_operation: BudgetOperation,
+    ) -> Result<Outcome, AdministrationError> {
+        Ok(
+            match self.0.report(actor, org, pull, budget_operation).await? {
+                DirectoryStatus::Enrollment(pending) => Outcome::Enrollment { pending },
+                DirectoryStatus::Published(reply, rules, pending_approval) => Outcome::Status {
+                    kind: reply.binding.kind,
+                    profile_id: reply.binding.scope.source,
+                    binding_id: reply.binding.scope.population,
+                    state: reply.state,
+                    cursor: reply.cursor,
+                    revision: reply.revision,
+                    report: reply.report,
+                    groups: reply.groups,
+                    rules,
+                    pending_approval,
+                },
             },
-        })
+        )
     }
 
-    async fn dispatch(&self, request: DirectoryCommand) -> Result<Outcome, EnrollmentError> {
+    async fn dispatch(&self, request: DirectoryCommand) -> Result<Outcome, AdministrationError> {
         let org = request.org;
         let actor = &request.actor;
         let change = match request.operation {
@@ -345,7 +356,12 @@ impl DirectoryHandler {
             }
             Operation::Report | Operation::Pull => {
                 return self
-                    .report(actor, org, matches!(request.operation, Operation::Pull))
+                    .report(
+                        actor,
+                        org,
+                        matches!(request.operation, Operation::Pull),
+                        request.budget_operation,
+                    )
                     .await;
             }
             Operation::CheckWithdrawal { issuer, subject } => {
@@ -398,13 +414,14 @@ fn unavailable() -> CommandError {
 impl CommandHandler<DirectoryCommand> for DirectoryHandler {
     async fn handle(&self, request: DirectoryCommand) -> Result<Outcome, CommandError> {
         self.dispatch(request).await.map_err(|error| match error {
-            EnrollmentError::Denied => {
+            AdministrationError::Admission(refusal) => refusal.into(),
+            AdministrationError::Enrollment(EnrollmentError::Denied) => {
                 CommandError::authentication("directory_denied", "Administration required")
             }
-            EnrollmentError::Conflict => {
+            AdministrationError::Enrollment(EnrollmentError::Conflict) => {
                 CommandError::business("directory_conflict", "Directory state changed")
             }
-            EnrollmentError::Unavailable => unavailable(),
+            AdministrationError::Enrollment(EnrollmentError::Unavailable) => unavailable(),
         })
     }
 }

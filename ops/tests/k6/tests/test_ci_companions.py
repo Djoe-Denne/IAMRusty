@@ -186,10 +186,16 @@ class CompanionTests(unittest.TestCase):
                     self.assertEqual(volumes["delivery"]["secret"]["secretName"], values["name"] + "-delivery-private")
                     self.assertEqual(volumes["reset"]["secret"]["secretName"], values["name"] + "-reset-delivery")
                     self.assertEqual(volumes["resources"]["configMap"]["name"], values["name"] + "-mail-resources")
+                    self.assertNotIn("admission", volumes)
                     self.assertTrue(all(m["readOnly"] for m in main["volumeMounts"]))
                 else:
                     self.assertTrue({"delivery", "reset", "resources"}.isdisjoint(volumes))
                     self.assertNotIn("TELEGRAPH_DELIVERY_PRIVATE_KEY_FILE", env)
+                    self.assertEqual(volumes["admission"]["secret"]["secretName"],
+                                     values["name"] + "-admission-" + service)
+                    self.assertEqual(env[prefix + "_ADMISSION_REDIS_URL"]["value"],
+                                     "rediss://redis.aiforall-local-full.svc.cluster.local:6379")
+                    self.assertEqual(env[prefix + "_ADMISSION_KEY_FILE"]["value"], "/app/admission/key")
                 if service == "hive":
                     self.assertEqual(env["HIVE_OPENFGA__CACHE_TTL_SECONDS"]["value"], "0")
                     self.assertEqual(env["HIVE_VERIFIED_ADDRESS__ORIGIN"]["value"],

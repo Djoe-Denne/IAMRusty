@@ -37,7 +37,7 @@ pub struct PlatformUser {
 }
 
 impl PlatformUser {
-    fn extract(parts: &Parts) -> Result<Self, StatusCode> {
+    async fn extract(parts: &Parts) -> Result<Self, StatusCode> {
         let expected = parts
             .extensions
             .get::<PlatformIssuer>()
@@ -49,14 +49,14 @@ impl PlatformUser {
         if principal.iss != expected.0 || principal.org.is_some() {
             return Err(StatusCode::FORBIDDEN);
         }
-        if crate::rate_limit::is_limited_path(parts.uri.path()) {
+        if crate::rate_limit::is_protected_limit(parts.uri.path()) {
             let limiter = parts
                 .extensions
                 .get::<std::sync::Arc<crate::rate_limit::AuthRateLimiter>>()
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            if !limiter.take_authenticated_account(principal.sub) {
-                return Err(StatusCode::TOO_MANY_REQUESTS);
-            }
+            limiter
+                .take_authenticated_account(&principal.iss, principal.sub)
+                .await?;
         }
         Ok(Self {
             user_id: principal.sub,
@@ -67,11 +67,8 @@ impl PlatformUser {
 impl<S: Send + Sync> FromRequestParts<S> for PlatformUser {
     type Rejection = StatusCode;
 
-    fn from_request_parts(
-        parts: &mut Parts,
-        _state: &S,
-    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
-        std::future::ready(Self::extract(parts))
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Self::extract(parts).await
     }
 }
 

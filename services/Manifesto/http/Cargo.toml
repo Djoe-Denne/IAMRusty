@@ -39,4 +39,7 @@ thiserror = { workspace = true }
 # Logging
 tracing = { workspace = true }
 
+[dev-dependencies]
+async-trait.workspace = true
+
 

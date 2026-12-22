@@ -79,13 +79,17 @@ impl TrustedAuthProxy {
     }
 }
 
-/// Per-instance bounded IAM abuse budget. Disable is legal only in an isolated test.
+/// IAM authentication budgets and local capacity. Only isolated tests may disable limits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AuthRateLimitConfig {
     pub source_limit: u32,
+    /// IPv4 /24 or IPv6 /64 cap; defaults to ten times the address budget.
+    pub subnet_limit: Option<u32>,
     pub account_limit: u32,
     pub browser_challenge_limit: u32,
+    /// Network cap for pending browser challenges; defaults to ten address budgets.
+    pub browser_challenge_subnet_limit: Option<u32>,
     pub window_seconds: u64,
     pub max_buckets: usize,
     pub max_concurrent: usize,
@@ -99,8 +103,10 @@ impl Default for AuthRateLimitConfig {
         // Never implicitly trust all peers (or even all pods) in generic defaults.
         Self {
             source_limit: 30,
+            subnet_limit: None,
             account_limit: 10,
             browser_challenge_limit: 60,
+            browser_challenge_subnet_limit: None,
             window_seconds: 60,
             max_buckets: 10_000,
             max_concurrent: 8,
@@ -217,7 +223,13 @@ mod tests {
         assert!(config.trusted_proxies.is_empty());
         assert!(!config.disabled);
         assert_eq!(config.source_limit, 30);
+        assert_eq!(config.subnet_limit, None);
+        assert_eq!(config.account_limit, 10);
         assert_eq!(config.browser_challenge_limit, 60);
+        assert_eq!(config.browser_challenge_subnet_limit, None);
+        assert_eq!(config.max_concurrent, 8);
+        assert_eq!(config.max_buckets, 10_000);
+        assert_eq!(config.window_seconds, 60);
         let proxy: TrustedAuthProxy =
             serde_json::from_str(r#"{"ip":"10.244.0.0","prefix_len":16,"dns_san":"envoy-mesh"}"#)
                 .unwrap();

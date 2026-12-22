@@ -111,14 +111,17 @@ impl BrowserSessionUseCase {
     ///
     /// # Errors
     /// Rejects invalid input/flow; uncertain persistence never returns success.
-    pub async fn signup<P: Send>(
+    pub async fn signup<P: Send, F>(
         &self,
         reference: &str,
         proof: &str,
         email: String,
         password: String,
-        admit: impl FnOnce() -> Result<P, BrowserSessionError> + Send,
-    ) -> Result<(), BrowserSessionError> {
+        admit: impl FnOnce() -> F + Send,
+    ) -> Result<(), BrowserSessionError>
+    where
+        F: std::future::Future<Output = Result<P, BrowserSessionError>> + Send,
+    {
         // Refuse misconfigured adapters before creating any registration state.
         self.registration
             .as_ref()
@@ -126,7 +129,7 @@ impl BrowserSessionUseCase {
         let grant = self
             .consume(BrowserOperation::Signup, reference, proof)
             .await?;
-        let _permit = admit()?;
+        let _permit = admit().await?;
         writer_budget(self.store.begin_signup(&grant)).await?;
         let registration_token = self
             .login
@@ -429,18 +432,21 @@ impl BrowserSessionUseCase {
     /// # Errors
     /// Returns generic credential refusal, verified pending-stage feedback,
     /// writer protocol errors, or `Unavailable`.
-    pub async fn password<P: Send>(
+    pub async fn password<P: Send, F>(
         &self,
         commands: &GenericCommandService,
         request: &BrowserPasswordRequest<'_>,
-        admit: impl FnOnce() -> Result<P, BrowserSessionError> + Send,
-    ) -> Result<BrowserCompletion, BrowserSessionError> {
+        admit: impl FnOnce() -> F + Send,
+    ) -> Result<BrowserCompletion, BrowserSessionError>
+    where
+        F: std::future::Future<Output = Result<P, BrowserSessionError>> + Send,
+    {
         let grant = self
             .consume(BrowserOperation::Password, request.reference, request.proof)
             .await?;
         // HTTP owns the limiter implementation; application owns its ordering and
         // holds its permit through command execution and the final writer fence.
-        let _permit = admit()?;
+        let _permit = admit().await?;
         let snapshot = self
             .login
             .prepare_browser_password(request.email, request.password)

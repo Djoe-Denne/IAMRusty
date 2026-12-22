@@ -38,6 +38,7 @@ def identities(run_id, *, companion_mesh=False):
         # with hostname verification, using the same server certificate.
         "openfga": ["DNS:openfga", "DNS:openfga" + suffix, "IP:127.0.0.1"],
         "localstack": ["DNS:localstack", "DNS:localstack" + suffix, "DNS:localhost", "IP:127.0.0.1"],
+        "redis": ["DNS:redis", "DNS:redis" + suffix],
     }
     if companion_mesh:
         names.update({f"mesh-{service}": ["DNS:" + mesh_hostname(run_id, service)] for service in COMPANIONS})

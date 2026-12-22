@@ -25,6 +25,7 @@ import uuid
 import yaml
 
 from artifacts import premerge_job
+import admission_redis
 from binaries import RECOVERY_ROLE, ROLES, ROOT, Refused, command, require, sha, strict_json
 import browser as browser_profile
 import campaign_browser
@@ -48,6 +49,7 @@ HERE = Path(__file__).resolve().parent
 BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
 BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
 BROWSER_BINDING_CASE = "auth-browser-password-binding"
+SHARED_NAT_ADMISSION_CASE = "auth-shared-nat-admission"
 WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
@@ -98,6 +100,7 @@ SHARD_ASSIGNMENTS = {
         "auth-browser-totp",
         BROWSER_BINDING_CASE,
         BROWSER_RECOVERY_CASE,
+        SHARED_NAT_ADMISSION_CASE,
     )),
     "enterprise-custody": frozenset((
         "auth-browser-logout",
@@ -134,8 +137,8 @@ def shard_needs_companions(catalog, shard=None):
 
 
 def shard_needs_mail(catalog, shard=None):
-    dependent = {BROWSER_SIGNUP_CASE, *BROWSER_PASSWORD_CASES, evidence.LINK_EMAIL_CASE,
-                 *PROFILE_CASES, *INVITATION_CASES, *COMPANION_MESH_CASES}
+    dependent = {BROWSER_SIGNUP_CASE, *BROWSER_PASSWORD_CASES, SHARED_NAT_ADMISSION_CASE,
+                 evidence.LINK_EMAIL_CASE, *PROFILE_CASES, *INVITATION_CASES, *COMPANION_MESH_CASES}
     return bool(dependent.intersection(shard_cases(catalog, shard)))
 
 
@@ -476,11 +479,11 @@ class Campaign:
         require(bool(result), "E2E_EMPTY_RENDER")
         return result
 
-    def backings(self, session_replica=None, **selection):
+    def backings(self, session_replica=None, admission=None, **selection):
         values = yaml.safe_load((HERE / "values.yaml").read_text(encoding="utf-8"))
         for name, enabled in selection.items():
             group, key = name.split("_")
-            require(group in {"postgres", "openfga", "localstack", "network"} and key in {"create", "initialize"}, "E2E_BACKING_SELECTION")
+            require(group in {"postgres", "openfga", "localstack", "redis", "network"} and key in {"create", "initialize"}, "E2E_BACKING_SELECTION")
             values.setdefault(group, {})[key] = enabled
         for item in self.render(ROOT / "ops/deploy/charts/kind-minimal", values):
             if session_replica is not None:
@@ -488,6 +491,8 @@ class Campaign:
                 if self.state.get("shard") == "enterprise-custody":
                     from custody_backup import configure
                     configure(item)
+            if admission is not None:
+                admission.redis_options(item)
             self.create(item)
 
     def rollout(self, name):
@@ -874,6 +879,32 @@ class Campaign:
         return {"stalled_apply": True, "writer_unavailable_refused": True, "caught_up": True,
                 "iam_requests": downstream}
 
+    def run_shared_nat_admission(self, accounts):
+        run = self.state["run_id"]
+        name = self.state["name"]
+        owner, other = accounts["auth-browser-logout"], accounts["owner-attested"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run)
+                and owner["email"] == f"{run}-auth-browser-logout@example.invalid"
+                and other["email"] == f"{run}-owner-attested@example.invalid"
+                and owner["id"] != other["id"]
+                and all(smtp_mailbox.UUID.fullmatch(a["id"]) for a in (owner, other)),
+                "E2E_SHARED_NAT_SCOPE")
+        iam_secret = self.admission_redis.rotate_window_secret(self, "iam", "nat")
+        ext_secret = self.admission_redis.rotate_window_secret(self, "ext-authz", "nat")
+        admission_redis.patch_window_deployment(
+            self, f"{name}-iam", "iam", f"{name}-admission-iam", iam_secret,
+            "IAM_SECURITY__RATE_LIMIT__SOURCE_LIMIT", "3",
+        )
+        admission_redis.patch_window_deployment(
+            self, f"{name}-browser-check", "ext-authz", f"{name}-admission-ext-authz", ext_secret,
+            "EXT_AUTHZ_ADMISSION_READ_LIMIT", "1",
+        )
+        self.rollout(f"{name}-iam")
+        self.wait_endpoint()
+        self.rollout(f"{name}-browser-check")
+        self.scenario(SHARED_NAT_ADMISSION_CASE,
+                      browser_account={"run_id": run, "owner": owner, "other": other})
+
     def run_browser_logout(self, account):
         # k6 checks the application responses. Envoy independently attributes
         # each successful request to its service and each refusal to the edge.
@@ -914,9 +945,9 @@ class Campaign:
             marker.write("attempted")
         try:
             with ExitStack() as stack:
-                if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE,
-                                                             WORK_ORGANIZATIONS, evidence.CUSTODY_CASE,
-                                                             *PROFILE_CASES, *INVITATION_CASES):
+                if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, SHARED_NAT_ADMISSION_CASE,
+                                                             evidence.LINK_EMAIL_CASE, WORK_ORGANIZATIONS,
+                                                             evidence.CUSTODY_CASE, *PROFILE_CASES, *INVITATION_CASES):
                     require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                     fixture = output / "private/browser-account.json"
                     env["K6_BROWSER_FIXTURE_FILE"] = stack.enter_context(private_input(fixture, browser_account))
@@ -1078,6 +1109,7 @@ class Campaign:
     def bootstrap(self):
         values = self.state["values"]
         self.session_replica = replica = SessionReplica(self.state["run_id"], values["database"])
+        self.admission_redis = admission = admission_redis.AdmissionRedis(self.state["run_id"])
         root = self.root / "private/pki"
         root.mkdir(mode=0o700)
         companion_mesh = RECOVERY_ROLE in self.state["images"]["roles"]
@@ -1096,24 +1128,26 @@ class Campaign:
         ca = (root / "ca.crt").read_bytes()
         self.secret("transport-ca", {"ca.crt": ca})
         self.secret("postgres-credentials", {"password": values["database_password"]})
-        for role in ("postgres", "openfga", "localstack"):
+        for role in ("postgres", "openfga", "localstack", "redis"):
             self.secret(role + "-server-tls", {"tls.crt": (root / (role + ".crt")).read_bytes(),
                                                "tls.key": (root / (role + ".key")).read_bytes()})
+        admission.provision(self)
         uri = "postgres://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/openfga_dev?sslmode=verify-full&sslrootcert=/tls/ca.crt"
         self.secret("openfga-datastore", {"uri": uri})
-        self.backings(session_replica=replica, postgres_create=True, openfga_create=False, localstack_create=False)
+        self.backings(session_replica=replica, postgres_create=True, openfga_create=False, localstack_create=False, redis_create=False)
         self.rollout("postgres")
         self.sql("CREATE DATABASE " + values["database"] + ";")
         self.sql("CREATE DATABASE openfga_dev;")
         replica.create_database(self.sql)
         self.state["database_oid"] = int(self.sql("SELECT oid FROM pg_database WHERE datname='" + values["database"] + "'"))
         self.r.save()
-        self.backings(postgres_create=False, openfga_create=True, localstack_create=True, network_create=False)
+        self.backings(admission=admission, postgres_create=False, openfga_create=True, localstack_create=True, redis_create=True, network_create=False)
         self.rollout("openfga")
         self.rollout("localstack")
+        self.rollout("redis")
         self.create({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "kind-local-fga-model"},
                      "data": {"model.fga": (ROOT / "ops/openfga/model.fga").read_text()}})
-        self.backings(postgres_create=False, openfga_create=False, localstack_create=False, network_create=False,
+        self.backings(postgres_create=False, openfga_create=False, localstack_create=False, redis_create=False, network_create=False,
                       openfga_initialize=True, localstack_initialize=True)
         for name in ("kind-local-fga-initialize", "kind-local-sqs-initialize"):
             self.r.k(["wait", "--for=condition=complete", "job/" + name, "--timeout=180s"], timeout=200)
@@ -1277,6 +1311,9 @@ class Campaign:
             elif case == BROWSER_RECOVERY_CASE:
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 correlation["browser_recovery"] = self.run_browser_recovery(browser_accounts[case])
+            elif case == SHARED_NAT_ADMISSION_CASE:
+                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                self.run_shared_nat_admission(browser_accounts)
             elif case in BROWSER_PASSWORD_CASES:
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 if case == "auth-browser-logout":

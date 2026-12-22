@@ -19,7 +19,8 @@ RUN = "a" * 32
 class PkiInputsTests(unittest.TestCase):
     def test_identities_are_closed_and_negative_has_no_iam_name(self):
         names = pki.identities(RUN)
-        self.assertEqual(len(names), 11)
+        self.assertEqual(len(names), 12)
+        self.assertEqual(names["redis"], ["DNS:redis", "DNS:redis.aiforall-local-full.svc.cluster.local"])
         self.assertIn("DNS:iam.aiforall-local-full.svc.cluster.local", names["iam-service"])
         self.assertTrue(all("iam" not in value for value in names["hive-service"]))
         self.assertIn("DNS:localhost", names["idp"])
@@ -205,6 +206,8 @@ class RealPkiTests(unittest.TestCase):
                      str(root / "idp.crt")])
             execute(["verify", "-CAfile", str(root / "ca.crt"), "-verify_hostname", "browser-check",
                      str(root / "browser-check.crt")])
+            execute(["verify", "-CAfile", str(root / "ca.crt"), "-verify_hostname",
+                     "redis.aiforall-local-full.svc.cluster.local", str(root / "redis.crt")])
             with self.assertRaises(ValueError):
                 pki.generate(root, RUN, execute)
 

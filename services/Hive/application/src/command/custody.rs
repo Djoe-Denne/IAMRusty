@@ -214,6 +214,15 @@ impl CommandHandler<Administration> for CustodyHandler {
             .map_err(directory_error)?;
         self.check(organization, &actor, None, Permission::Admin)
             .await?;
+        let operation = if action == Action::Report {
+            crate::organization_admission::Operation::Read
+        } else {
+            crate::organization_admission::Operation::Write
+        };
+        self.directory
+            .budget
+            .charge(organization, operation)
+            .await?;
         self.store
             .administer(organization, &actor, action)
             .await

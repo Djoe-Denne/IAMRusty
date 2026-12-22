@@ -87,6 +87,10 @@ spec:
             # Shorter than the product ceiling so the Link case can observe real expiry.
             - {name: IAM_BROWSER__LINK__MAXIMUM_AUTH_AGE_SECONDS, value: "30"}
             - {name: IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN, value: envoy-mesh}
+            - {name: IAM_ADMISSION_REDIS_URL, value: "rediss://redis.aiforall-local-full.svc.cluster.local:6379"}
+            - {name: IAM_ADMISSION_REDIS_PASSWORD_FILE, value: /app/admission/password}
+            - {name: IAM_ADMISSION_KEY_FILE, value: /app/admission/key}
+            - {name: IAM_ADMISSION_REDIS_CA_FILE, value: /app/certs/ca.crt}
             {{- if $v.mailEnabled }}
             - name: IAM_DELIVERY_PUBLIC_KEY
               valueFrom: {secretKeyRef: {name: "{{ $v.name }}-delivery-public", key: key}}
@@ -119,6 +123,9 @@ spec:
             {{- end }}
           volumeMounts:
             - {name: tls, mountPath: /app/certs, readOnly: true}
+            {{- if and $v.ciEnabled (eq $role "iam") }}
+            - {name: admission, mountPath: /app/admission, readOnly: true}
+            {{- end }}
             {{- if and $v.ciEnabled $v.mailEnabled (eq $role "iam") }}
             - {name: reset, mountPath: /app/reset, readOnly: true}
             {{- end }}
@@ -133,6 +140,10 @@ spec:
       volumes:
         - name: tls
           secret: {secretName: "{{ $v.name }}-{{ $role }}-tls", defaultMode: 0440}
+        {{- if and $v.ciEnabled (eq $role "iam") }}
+        - name: admission
+          secret: {secretName: "{{ $v.name }}-admission-iam", defaultMode: 0440}
+        {{- end }}
         {{- if and $v.ciEnabled $v.mailEnabled (eq $role "iam") }}
         - name: reset
           secret: {secretName: "{{ $v.name }}-reset-delivery", defaultMode: 0440}

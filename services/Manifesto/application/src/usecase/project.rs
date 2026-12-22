@@ -352,6 +352,7 @@ impl ProjectAccess {
 
 /// Default [`ProjectUseCase`] implementation.
 pub struct ProjectUseCaseImpl {
+    organization_budget: Option<crate::organization_budget::SharedBudget>,
     project_service: Arc<dyn ProjectService>,
     component_service: Arc<dyn ComponentService>,
     member_service: Arc<dyn MemberService>,
@@ -378,6 +379,7 @@ impl ProjectUseCaseImpl {
         access: ProjectAccess,
     ) -> Self {
         Self {
+            organization_budget: None,
             project_service,
             component_service,
             member_service,
@@ -391,6 +393,16 @@ impl ProjectUseCaseImpl {
             custody: None,
             publications: None,
         }
+    }
+
+    /// Require shared budget after resolving an authorized organization owner.
+    #[must_use]
+    pub fn with_organization_budget(
+        mut self,
+        budget: crate::organization_budget::SharedBudget,
+    ) -> Self {
+        self.organization_budget = Some(budget);
+        self
     }
 
     /// Resolve organization withdrawal and mapped permissions on the current scope.
@@ -653,6 +665,12 @@ impl ProjectUseCaseImpl {
                 "Not a writer on the target organization",
             ));
         }
+        crate::organization_budget::admit_owner_write(
+            self.organization_budget.as_ref(),
+            kind,
+            owner,
+        )
+        .await?;
         Ok((kind, owner))
     }
 

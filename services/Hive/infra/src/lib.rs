@@ -4,6 +4,7 @@ pub mod custody;
 pub mod event;
 pub mod external_provider;
 pub mod iam;
+pub mod organization_admission;
 pub mod repository;
 pub mod transaction;
 pub mod work_directory;

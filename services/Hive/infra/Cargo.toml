@@ -15,6 +15,7 @@ hive-configuration = { path = "../configuration" }
 # Shared crates
 delivery-envelope = { path = "../../../crates/delivery-envelope" }
 iam-events = { path = "../../../crates/iam-events" }
+rate-admission = { path = "../../../crates/rate-admission" }
 readiness = { path = "../../../crates/readiness" }
 tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
@@ -57,7 +58,7 @@ tokio = { workspace = true }
 lettre = { workspace = true }
 
 [features]
-test-utils = []
+test-utils = ["rate-admission/test-fixtures"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

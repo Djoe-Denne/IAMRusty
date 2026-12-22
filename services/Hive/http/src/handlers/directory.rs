@@ -7,6 +7,7 @@ use axum::{
     Json,
 };
 use hive_application::command::directory::{DirectoryCommand, Operation};
+use hive_application::organization_admission::Operation as BudgetOperation;
 use rustycog::{
     command::{CommandContext, CommandError},
     http::{AppState, AuthPrincipal, RouteBuilder},
@@ -51,16 +52,26 @@ async fn dispatch(
     } else {
         return Err(StatusCode::BAD_REQUEST);
     };
-    let command = DirectoryCommand::new(org, actor.principal, operation);
+    let budget_operation = if parts.method == Method::GET {
+        BudgetOperation::Read
+    } else {
+        BudgetOperation::Write
+    };
+    let command = DirectoryCommand::new(org, actor.principal, operation, budget_operation);
     let result = state
         .command_service
         .execute_once(command, CommandContext::new())
-        .await
-        .map_err(|error| match error {
-            CommandError::Validation { .. } => StatusCode::BAD_REQUEST,
-            CommandError::Authentication { .. } => StatusCode::FORBIDDEN,
-            CommandError::Business { .. } => StatusCode::CONFLICT,
-            _ => StatusCode::SERVICE_UNAVAILABLE,
-        })?;
+        .await;
+    if let Err(error) = &result {
+        if let Some(response) = crate::organization_admission::command_refusal(error) {
+            return Ok(response);
+        }
+    }
+    let result = result.map_err(|error| match error {
+        CommandError::Validation { .. } => StatusCode::BAD_REQUEST,
+        CommandError::Authentication { .. } => StatusCode::FORBIDDEN,
+        CommandError::Business { .. } => StatusCode::CONFLICT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    })?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }

@@ -171,7 +171,9 @@ async fn spawn_server(
     config: ServerConfig,
 ) -> owned_task::OwnedTask<anyhow::Result<()>> {
     let mut security = iam_configuration::security::SecurityConfig::default();
-    security.mode = iam_configuration::security::SecurityMode::LocalInsecure;
+    // This isolated health fixture has no Redis lease. Listener TLS, client CA
+    // and SAN verification still use the real dual-bind ServerConfig below.
+    security.mode = iam_configuration::security::SecurityMode::IsolatedTest;
     security.rate_limit.disabled = false;
     // Real shared composition root supplies all three mandatory HTTP dependencies;
     // no unrelated fake OAuth use-case or manually injected transport extensions.

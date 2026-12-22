@@ -168,6 +168,17 @@ async fn control_requires_distinct_credentials_and_interprets_only_closed_replie
 struct Decisions;
 
 #[async_trait]
+impl hive_application::organization_admission::OrganizationBudget for Decisions {
+    async fn charge(
+        &self,
+        _: Uuid,
+        _: hive_application::organization_admission::Operation,
+    ) -> Result<(), hive_application::organization_admission::Refusal> {
+        panic!("private workload requests must not spend an organization budget")
+    }
+}
+
+#[async_trait]
 impl CommandHandler<ResolveDirectoryAccess> for Decisions {
     async fn handle(&self, _: ResolveDirectoryAccess) -> Result<Verdict, CommandError> {
         Ok(Verdict::Independent)
@@ -274,7 +285,13 @@ async fn manifesto_decision_route_requires_the_verified_leaf_and_separate_operat
     let probe = Arc::new(ReadinessProbe::new("hive"));
     let server = dual_bind_config(&pki, 0, port, pki.client_ca_path.clone());
     let client = project_client(&pki, true);
-    let handle = tokio::spawn(hive_http::serve_with_directory(state, server, probe, peer));
+    let handle = tokio::spawn(hive_http::serve_with_directory(
+        state,
+        server,
+        probe,
+        peer,
+        Arc::new(Decisions),
+    ));
     wait_until_ready(&handle, &client, &format!("{origin}/hive/ready")).await;
     let path = format!("{origin}{PROJECT}");
     let body = json!({"actor":PrincipalRef::new("https://platform.example/iam",Uuid::new_v4()).unwrap(),
@@ -344,7 +361,13 @@ async fn project_content_has_an_independent_workload_credential_and_a_private_re
     let probe = Arc::new(ReadinessProbe::new("hive"));
     let server = dual_bind_config(&pki, 0, port, pki.client_ca_path.clone());
     let client = project_client(&pki, true);
-    let handle = tokio::spawn(hive_http::serve_with_directory(state, server, probe, peer));
+    let handle = tokio::spawn(hive_http::serve_with_directory(
+        state,
+        server,
+        probe,
+        peer,
+        Arc::new(Decisions),
+    ));
     wait_until_ready(&handle, &client, &format!("{origin}/hive/ready")).await;
     let path = format!("{origin}/hive/internal/directory/v1/project-content");
     let action = "x-hive-project-custody";

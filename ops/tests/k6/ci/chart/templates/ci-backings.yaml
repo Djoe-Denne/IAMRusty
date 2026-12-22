@@ -62,6 +62,10 @@ spec:
             - {name: EXT_AUTHZ_TLS_CA, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_TLS_CERT, value: /app/certs/{{ $role }}.crt}
             - {name: EXT_AUTHZ_TLS_KEY, value: /app/certs/{{ $role }}.key}
+            - {name: EXT_AUTHZ_ADMISSION_REDIS_URL, value: "rediss://redis.aiforall-local-full.svc.cluster.local:6379"}
+            - {name: EXT_AUTHZ_ADMISSION_REDIS_PASSWORD_FILE, value: /app/admission/password}
+            - {name: EXT_AUTHZ_ADMISSION_KEY_FILE, value: /app/admission/key}
+            - {name: EXT_AUTHZ_ADMISSION_REDIS_CA_FILE, value: /app/certs/ca.crt}
             {{- if $browser }}
             - {name: EXT_AUTHZ_CHECKPOINT_CA_FILE, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_CHECKPOINT_IDENTITY_FILE, value: /app/replica/workload.pem}
@@ -86,12 +90,15 @@ spec:
             limits: {cpu: "1", memory: 256Mi}
           volumeMounts:
             - {name: tls, mountPath: /app/certs, readOnly: true}
+            - {name: admission, mountPath: /app/admission, readOnly: true}
             {{- if $browser }}
             - {name: workload, mountPath: /app/replica, readOnly: true}
             {{- end }}
       volumes:
         - name: tls
           secret: {secretName: "{{ $v.name }}-{{ $role }}-tls", defaultMode: 0440}
+        - name: admission
+          secret: {secretName: "{{ $v.name }}-admission-ext-authz", defaultMode: 0440}
         {{- if $browser }}
         - name: workload
           secret:

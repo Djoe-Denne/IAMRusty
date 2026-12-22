@@ -31,7 +31,7 @@ use manifesto_migration::{Migrator, MigratorTrait};
 use async_trait::async_trait;
 use manifesto_configuration::ManifestoConfig;
 use manifesto_http_server::SERVICE_PREFIX;
-use manifesto_setup::build_and_run;
+use manifesto_infra::organization_budget::Client as AdmissionClient;
 use reqwest::Client;
 use rustycog::config::ServerConfig;
 use std::sync::Arc;
@@ -145,6 +145,7 @@ pub async fn start_browser_server(
         config,
         publisher,
         manifesto_setup::ManifestoOutboundOverrides::default(),
+        AdmissionClient::fixture(600, 120),
     )
     .await
 }
@@ -156,13 +157,15 @@ async fn start_with_peers(
         Arc<dyn rustycog::events::EventPublisher<rustycog::core::error::DomainError>>,
     >,
     peers: manifesto_setup::ManifestoOutboundOverrides,
+    admission: AdmissionClient,
 ) -> anyhow::Result<(ManifestoServerFixture, String, Client)> {
     browser_gateway::configure(&mut config.auth)?;
-    let app = Box::pin(manifesto_setup::Application::with_outbound(
+    let app = Box::pin(manifesto_setup::Application::with_organization_budget(
         config,
         publisher,
         manifesto_setup::runtime_maintenance::RuntimeMaintenanceOverrides::default(),
         peers,
+        admission,
     ))
     .await?;
     let router = axum::Router::new().nest(SERVICE_PREFIX, app.router());
@@ -187,6 +190,28 @@ async fn start_with_peers(
 }
 pub struct ManifestoTestDescriptor;
 
+/// Start the normal service with an explicitly isolated request budget.
+///
+/// # Errors
+/// Returns service initialization or listener failures.
+pub async fn build_and_run_fixture(
+    config: ManifestoConfig,
+    server: ServerConfig,
+    publisher: Option<
+        Arc<dyn rustycog::events::EventPublisher<rustycog::core::error::DomainError>>,
+    >,
+) -> anyhow::Result<()> {
+    let app = Box::pin(manifesto_setup::Application::with_organization_budget(
+        config,
+        publisher,
+        manifesto_setup::runtime_maintenance::RuntimeMaintenanceOverrides::default(),
+        manifesto_setup::ManifestoOutboundOverrides::default(),
+        AdmissionClient::fixture(600, 120),
+    ))
+    .await?;
+    app.run(server).await
+}
+
 #[path = "common/migration_roundtrip.rs"]
 pub mod migration_roundtrip;
 
@@ -207,7 +232,7 @@ impl ServiceTestDescriptor<TestFixture> for ManifestoTestDescriptor {
         config: ManifestoConfig,
         server_config: ServerConfig,
     ) -> anyhow::Result<()> {
-        Box::pin(build_and_run(config, server_config, None)).await
+        Box::pin(build_and_run_fixture(config, server_config, None)).await
     }
 
     async fn run_migrations_up(
@@ -310,6 +335,24 @@ pub async fn setup_with_peers(
     ),
     Box<dyn std::error::Error>,
 > {
+    setup_with_organization_budget(peers, AdmissionClient::fixture(600, 120)).await
+}
+
+/// # Errors
+/// Returns the real database, authorization or listener fixture error.
+pub async fn setup_with_organization_budget(
+    peers: manifesto_setup::ManifestoOutboundOverrides,
+    admission: AdmissionClient,
+) -> Result<
+    (
+        ManifestoServerFixture,
+        String,
+        Client,
+        TestOpenFga,
+        ComponentServiceMockService,
+    ),
+    Box<dyn std::error::Error>,
+> {
     // Bring up the OpenFGA testcontainer + database first so the env
     // vars are populated before the app boots.
     let descriptor = Arc::new(ManifestoTestDescriptor);
@@ -328,6 +371,6 @@ pub async fn setup_with_peers(
 
     let config = rustycog::config::load_config_fresh::<ManifestoConfig>()?;
     let (fixture, server_url, client) =
-        Box::pin(start_with_peers(fixture, config, None, peers)).await?;
+        Box::pin(start_with_peers(fixture, config, None, peers, admission)).await?;
     Ok((fixture, server_url, client, openfga, components))
 }

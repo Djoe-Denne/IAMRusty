@@ -319,18 +319,23 @@ async fn dispatch(
     let result = state
         .command_service
         .execute_once(command, CommandContext::new())
-        .await
-        .map_err(|error| match error {
-            CommandError::Validation { .. } => BAD,
-            CommandError::Authentication { .. } => StatusCode::FORBIDDEN,
-            CommandError::Business { code, .. } if code == "work_connection_not_found" => {
-                StatusCode::NOT_FOUND
-            }
-            CommandError::Business { code, .. } if code == "work_connection_conflict" => {
-                StatusCode::CONFLICT
-            }
-            _ => StatusCode::SERVICE_UNAVAILABLE,
-        })?;
+        .await;
+    if let Err(error) = &result {
+        if let Some(response) = crate::organization_admission::command_refusal(error) {
+            return Ok(response);
+        }
+    }
+    let result = result.map_err(|error| match error {
+        CommandError::Validation { .. } => BAD,
+        CommandError::Authentication { .. } => StatusCode::FORBIDDEN,
+        CommandError::Business { code, .. } if code == "work_connection_not_found" => {
+            StatusCode::NOT_FOUND
+        }
+        CommandError::Business { code, .. } if code == "work_connection_conflict" => {
+            StatusCode::CONFLICT
+        }
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    })?;
     reply(action, &result)
 }
 

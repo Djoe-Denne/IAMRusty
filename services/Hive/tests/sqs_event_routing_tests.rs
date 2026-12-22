@@ -3,7 +3,6 @@ use common::BrowserRequest as _;
 use hive_configuration::AppConfig;
 use hive_http::SERVICE_PREFIX;
 use hive_migration::{Migrator, MigratorTrait};
-use hive_setup::app::AppBuilder;
 use reqwest::Client;
 use reqwest::StatusCode;
 use rustycog::config::ServerConfig;
@@ -66,7 +65,7 @@ impl ServiceTestDescriptor<TestFixture> for HiveSqsTestDescriptor {
         common::browser_gateway::configure(&mut config.auth)?;
         config.delivery_public_key =
             Some(delivery_envelope::fixture_key().public_key().to_base64());
-        let app = AppBuilder::new(config)
+        let app = common::fixture_builder(config)
             .with_outbound(hive_setup::HiveOutboundOverrides {
                 verified_address: Some(Arc::new(common::invitation::Addresses)),
                 ..Default::default()

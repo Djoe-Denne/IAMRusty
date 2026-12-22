@@ -15,7 +15,7 @@ pub(crate) mod work_test;
 use axum::{
     body::{to_bytes, Bytes},
     extract::{Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::any,
@@ -279,6 +279,10 @@ async fn boundary(
         let context = context.as_ref().ok_or_else(unavailable)?;
         context.check(&request)?;
         let _permit = context.slots.try_acquire().map_err(|_| unavailable())?;
+        if request.uri().path().ends_with("/enterprise/connections") {
+            let peer = context.source(&request)?;
+            context.charge(peer).await?;
+        }
         let response_budget = match (
             context.replicated_account(),
             request.uri().path().rsplit('/').next(),
@@ -324,9 +328,11 @@ async fn dispatch(
             "invalid_request",
         ));
     }
+    if operation == "challenge" {
+        return challenge(context, request).await;
+    }
     let (headers, body) = browser_body(request).await?;
     match operation.as_str() {
-        "challenge" => challenge(context, &headers, &body).await,
         "complete" => provider::complete(&context.service, &state, &headers, &body).await,
         "account" if body.is_empty() => account(&context.service, &state, &headers).await,
         "mfa" => mfa(context, &state, &headers, &body).await,
@@ -351,14 +357,13 @@ fn guided_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool
     bool::deserialize(input).map(Some)
 }
 
-async fn challenge(
+async fn admitted_challenge(
     context: &BrowserHttpContext,
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Result<Response, BrowserRejection> {
-    let service = &context.service;
-    let body: ChallengeBody = object_body(body)?;
-    let operation = match body.operation.as_str() {
+    parts: &Parts,
+    name: &str,
+) -> Result<(BrowserOperation, Option<String>), BrowserRejection> {
+    let headers = &parts.headers;
+    let operation = match name {
         "password" => BrowserOperation::Password,
         "account" => BrowserOperation::Account,
         "mfa" => BrowserOperation::Mfa,
@@ -374,11 +379,39 @@ async fn challenge(
         "github_signup_complete" => BrowserOperation::GithubSignupComplete,
         "github_signup_confirm" => BrowserOperation::GithubSignupConfirm,
         name if context.enterprise_sign_in() => {
-            enterprise_signup::operation(name, headers, service).await?
+            // Enterprise signup may consult the writer to rule out an active session.
+            context.charge_pending(&parts.extensions, headers).await?;
+            let operation = enterprise_signup::operation(name, headers, &context.service).await?;
+            return Ok((operation, operation_reference(headers, operation)?));
         }
         _ => return Err(invalid_request()),
     };
+    if context.replicated_account() && !operation.uses_pending_reference() {
+        // The established route belongs exclusively to the Check worker.
+        return Err(invalid_request());
+    }
     let reference = operation_reference(headers, operation)?;
+    if let Some(digest) = guard::challenge_reference(operation, reference.as_deref())? {
+        context
+            .limiter
+            .admit_session_challenge(&digest)
+            .await
+            .map_err(guard::admission_error)?;
+    } else {
+        context.charge_pending(&parts.extensions, headers).await?;
+    }
+    Ok((operation, reference))
+}
+
+async fn challenge(
+    context: &BrowserHttpContext,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let service = &context.service;
+    let (parts, bytes) = browser_parts(request).await?;
+    let headers = &parts.headers;
+    let body: ChallengeBody = object_body(&bytes)?;
+    let (operation, reference) = admitted_challenge(context, &parts, &body.operation).await?;
     let public_jwk = body.public_jwk.as_ref().map(|value| value.get());
     let shared = context.enterprise_sign_in()
         && matches!(
@@ -553,11 +586,12 @@ async fn password(
                 password: &body.password,
                 return_to: body.return_to.as_deref(),
             },
-            || {
+            || async {
                 context
                     .limiter
                     .admit_browser_password(source, &body.email)
-                    .map_err(|_| BrowserSessionError::Throttled)
+                    .await
+                    .map_err(guard::admission_error)
             },
         )
         .await?;
@@ -565,13 +599,18 @@ async fn password(
 }
 
 async fn browser_body(request: Request) -> Result<(HeaderMap, Bytes), BrowserRejection> {
+    let (parts, bytes) = browser_parts(request).await?;
+    Ok((parts.headers, bytes))
+}
+
+async fn browser_parts(request: Request) -> Result<(Parts, Bytes), BrowserRejection> {
     let (parts, body) = request.into_parts();
     // Both references are parsed even if only one kind is selected.
     cookies::validate(&parts.headers)?;
     let bytes = to_bytes(body, 16 * 1024)
         .await
         .map_err(|_| invalid_request())?;
-    Ok((parts.headers, bytes))
+    Ok((parts, bytes))
 }
 
 fn finalized(outcome: BrowserCompletion) -> Result<Response, BrowserRejection> {

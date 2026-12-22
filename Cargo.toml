@@ -4,6 +4,7 @@ members = [
     # Core shared crates
     "crates/browser-session-proof",
     "crates/password-kdf",
+    "crates/rate-admission",
     "crates/transit-transport",
     "crates/tenant-vault",
     "crates/platform-user-auth",

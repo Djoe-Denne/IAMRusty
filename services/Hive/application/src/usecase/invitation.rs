@@ -177,6 +177,8 @@ impl InvitationUseCase for InvitationUseCaseImpl {
         let addresses = self.addresses.as_deref().ok_or_else(|| {
             ApplicationError::external_service_error("IAM", "Address verification unavailable")
         })?;
+        // Only the writer unit of work can bind admission to the same owner
+        // it subsequently checks under lock.
         self.outbox_unit_of_work
             .accept_invitation(&token, user_id, issuer, self.directory.as_ref(), addresses)
             .await?;

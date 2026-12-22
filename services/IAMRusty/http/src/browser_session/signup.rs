@@ -1,7 +1,7 @@
 //! Email registration adapter: pending proof only, never authenticated output.
 use super::{
     browser_body, cookies, invalid_request, object_body, request_proof, unavailable,
-    BrowserHttpContext, BrowserOperation, BrowserRejection, BrowserSessionError, ReferenceKind,
+    BrowserHttpContext, BrowserOperation, BrowserRejection, ReferenceKind,
 };
 use axum::{
     extract::Request,
@@ -40,11 +40,12 @@ pub(super) async fn start(
     let limiter_email = body.email.clone();
     context
         .service
-        .signup(&reference, proof, body.email, body.password, || {
+        .signup(&reference, proof, body.email, body.password, || async {
             context
                 .limiter
                 .admit_browser_password(source, &limiter_email)
-                .map_err(|_| BrowserSessionError::Throttled)
+                .await
+                .map_err(super::guard::admission_error)
         })
         .await?;
     Ok((

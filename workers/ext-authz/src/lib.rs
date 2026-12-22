@@ -4,6 +4,7 @@
 
 #![allow(missing_docs)]
 
+mod admission;
 mod browser;
 pub mod check;
 mod clock;

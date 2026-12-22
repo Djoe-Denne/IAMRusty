@@ -13,6 +13,7 @@ use std::sync::Arc;
 use anyhow::anyhow;
 use hive_configuration::AppConfig;
 use hive_http::SERVICE_PREFIX;
+use hive_infra::organization_admission::Client as AdmissionClient;
 use hive_migration::{Migrator, MigratorTrait};
 use hive_setup::app::AppBuilder;
 
@@ -73,6 +74,12 @@ static BROWSER_SERVER: std::sync::Mutex<Option<(rustycog::http::OwnedHttpServer,
 /// `Hive` test descriptor following [`rustycog::testing`] patterns
 pub struct HiveTestDescriptor;
 
+/// Construct an isolated admission authority with the normal operation limits.
+#[must_use]
+pub fn fixture_builder(config: AppConfig) -> AppBuilder {
+    AppBuilder::new(config).with_organization_admission(AdmissionClient::fixture(600, 120))
+}
+
 #[async_trait]
 impl ServiceTestDescriptor<HiveTestFixture> for HiveTestDescriptor {
     type Config = AppConfig;
@@ -85,7 +92,7 @@ impl ServiceTestDescriptor<HiveTestFixture> for HiveTestDescriptor {
         browser_gateway::configure(&mut config.auth)?;
         config.delivery_public_key =
             Some(delivery_envelope::fixture_key().public_key().to_base64());
-        let app = AppBuilder::new(config)
+        let app = fixture_builder(config)
             .with_outbound(hive_setup::HiveOutboundOverrides {
                 verified_address: Some(Arc::new(invitation::Addresses)),
                 ..Default::default()
@@ -427,6 +434,15 @@ pub async fn browser_listener_with_peers(
     peers: Option<hive_setup::HiveOutboundOverrides>,
     custody: Vec<hive_configuration::custody::TransitProfile>,
 ) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
+    browser_listener(fixture, peers, custody, AdmissionClient::fixture(600, 120)).await
+}
+
+async fn browser_listener(
+    fixture: &HiveTestFixture,
+    peers: Option<hive_setup::HiveOutboundOverrides>,
+    custody: Vec<hive_configuration::custody::TransitProfile>,
+    budget: AdmissionClient,
+) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
     let db = fixture.db();
     let mut config = owned_listeners()
         .lock()
@@ -443,9 +459,16 @@ pub async fn browser_listener_with_peers(
         config.directory_enrollment.enabled = true;
         config.directory_enrollment.provisioning = true;
         config.openfga.cache_ttl_seconds = Some(120);
-        AppBuilder::new(config).with_outbound(peers).build().await?
+        AppBuilder::new(config)
+            .with_organization_admission(budget)
+            .with_outbound(peers)
+            .build()
+            .await?
     } else {
-        AppBuilder::new(config).build().await?
+        AppBuilder::new(config)
+            .with_organization_admission(budget)
+            .build()
+            .await?
     };
     browser_gateway::start(
         axum::Router::new().nest(SERVICE_PREFIX, app.router()),
@@ -463,8 +486,18 @@ pub async fn with_directory_peers(
     fixture: &mut HiveTestFixture,
     peers: hive_setup::HiveOutboundOverrides,
 ) -> anyhow::Result<(String, Client)> {
+    with_directory_budget(fixture, peers, AdmissionClient::fixture(600, 120)).await
+}
+
+/// # Errors
+/// Returns the real listener's startup error for the injected fixture policy.
+pub async fn with_directory_budget(
+    fixture: &mut HiveTestFixture,
+    peers: hive_setup::HiveOutboundOverrides,
+    budget: AdmissionClient,
+) -> anyhow::Result<(String, Client)> {
     let (listener, base, client) =
-        browser_listener_with_peers(fixture, Some(peers), Vec::new()).await?;
+        browser_listener(fixture, Some(peers), Vec::new(), budget).await?;
     fixture.browser_server = Some(listener);
     Ok((base, client))
 }
@@ -542,7 +575,7 @@ async fn setup_owned_test_server(
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let app = Arc::new(AppBuilder::new(config).build().await?);
+    let app = Arc::new(fixture_builder(config).build().await?);
     let effective_auth = app.config.auth.clone();
     let router = axum::Router::new().nest(SERVICE_PREFIX, app.router());
     let (shutdown, stop) = tokio::sync::watch::channel(false);

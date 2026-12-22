@@ -24,6 +24,9 @@ pub enum ApplicationError {
 
     #[error("Protected project unavailable")]
     ProtectedContentUnavailable,
+
+    #[error(transparent)]
+    OrganizationBudget(#[from] crate::organization_budget::Refusal),
 }
 
 impl From<ApplicationError> for CommandError {
@@ -60,6 +63,7 @@ impl From<ApplicationError> for CommandError {
             ApplicationError::AlreadyExists(msg) => Self::business("already_exists", msg),
             ApplicationError::Conflict(msg) => Self::business("conflict", msg),
             ApplicationError::Internal(msg) => Self::infrastructure("internal_error", msg),
+            ApplicationError::OrganizationBudget(refusal) => refusal.into(),
             ApplicationError::ProtectedContentUnavailable => {
                 Self::business("protection_unavailable", "Protected project unavailable")
             }

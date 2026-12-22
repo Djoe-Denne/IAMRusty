@@ -1,5 +1,11 @@
-use axum::{extract::DefaultBodyLimit, routing::post, Router};
+use axum::{
+    extract::DefaultBodyLimit,
+    routing::{delete, get, patch, post, put},
+    Extension, Router,
+};
+use hive_application::organization_admission::SharedBudget;
 use hive_configuration::ServerConfig;
+use organization_admission::scoped;
 use readiness::{attach_ready, ReadinessProbe};
 use rustycog::http::{AppState, RouteBuilder};
 use rustycog::permission::Permission;
@@ -7,6 +13,7 @@ use std::sync::Arc;
 
 pub mod error;
 pub mod handlers;
+mod organization_admission;
 mod project_admission;
 pub mod validation;
 
@@ -18,101 +25,110 @@ pub const SERVICE_PREFIX: &str = "/hive";
 
 /// Create the application routes using the fluent builder API
 ///
-/// All authorization goes through `AppState.permission_checker` (set up in
-/// `hive_setup`) which talks to the centralized `OpenFGA` store. Org-scoped
-/// routes check `"organization"`. Nested member/role/invitation routes bind
-/// `{organization_id}` via `with_permission_on_param` so the last UUID
-/// (`user_id`, `role_id`, `invitation_id`) is not used as the object id.
-/// Both invitation acceptance routes require an authenticated principal.
-/// Membership is decided by the invitation writer after recipient verification.
+/// `RustyCog` installs authentication and permission guards outside `scoped`.
+/// The application supplies the shared budget through a router extension.
+/// Both invitation acceptance routes require an authenticated principal and
+/// charge inside their commands after recipient verification.
 pub fn create_router(state: AppState) -> Router {
-    let builder = with_invitation_routes(
-        RouteBuilder::new(state)
-            .health_check()
-            // Search remains public (Public orgs only). GET by id requires membership.
-            .get("/api/organizations/search", search_organizations)
-            .might_be_authenticated()
-            .get("/api/organizations/{organization_id}", get_organization)
-            .authenticated()
-            .with_permission_on(Permission::Read, "organization")
-            // Authenticated organization routes
-            .post("/api/organizations", create_organization)
-            .authenticated()
-            .put("/api/organizations/{organization_id}", update_organization)
-            .authenticated()
-            .with_permission_on(Permission::Admin, "organization")
-            .delete("/api/organizations/{organization_id}", delete_organization)
-            .authenticated()
-            .with_permission_on(Permission::Admin, "organization")
-            .get("/api/organizations", list_organizations)
-            .authenticated()
-            // Sync job routes
-            .post(
-                "/api/organizations/{organization_id}/sync-jobs",
-                start_sync_job,
-            )
-            .authenticated()
-            .with_permission_on(Permission::Write, "organization")
-            // Role routes
-            .get("/api/organizations/{organization_id}/roles", list_roles)
-            .authenticated()
-            .with_permission_on(Permission::Read, "organization")
-            .get(
-                "/api/organizations/{organization_id}/roles/{role_id}",
-                get_role,
-            )
-            .authenticated()
-            .with_permission_on_param(Permission::Read, "organization", "organization_id")
-            // Member routes (scoped to the organization in OpenFGA)
-            .post("/api/organizations/{organization_id}/members", add_member)
-            .authenticated()
-            .with_permission_on(Permission::Write, "organization")
-            .delete(
-                "/api/organizations/{organization_id}/members/{user_id}",
-                remove_member,
-            )
-            .authenticated()
-            .with_permission_on_param(Permission::Write, "organization", "organization_id")
-            .get("/api/organizations/{organization_id}/members", list_members)
-            .authenticated()
-            .with_permission_on(Permission::Read, "organization")
-            .get(
-                "/api/organizations/{organization_id}/members/{user_id}",
-                get_member,
-            )
-            .authenticated()
-            .with_permission_on_param(Permission::Read, "organization", "organization_id")
-            .patch(
-                "/api/organizations/{organization_id}/members/{user_id}",
-                update_member,
-            )
-            .authenticated()
-            .with_permission_on_param(Permission::Write, "organization", "organization_id"),
-    );
-    with_organization_signer_routes(
-        builder
-            // External link routes (admin-only action on the parent organization)
-            .post(
-                "/api/organizations/{organization_id}/external-links",
-                create_external_link,
-            )
-            .authenticated()
-            .with_permission_on(Permission::Admin, "organization"),
-    )
-    .into_router()
+    let builder = RouteBuilder::new(state)
+        .health_check()
+        .get("/api/organizations/search", search_organizations)
+        .might_be_authenticated()
+        .post("/api/organizations", create_organization)
+        .authenticated()
+        .get("/api/organizations", list_organizations)
+        .authenticated()
+        .route(
+            "/api/organizations/{organization_id}",
+            scoped(get(get_organization)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Read, "organization")
+        .route(
+            "/api/organizations/{organization_id}",
+            scoped(put(update_organization)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "organization")
+        .route(
+            "/api/organizations/{organization_id}",
+            scoped(delete(delete_organization)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "organization")
+        .route(
+            "/api/organizations/{organization_id}/sync-jobs",
+            scoped(post(start_sync_job)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Write, "organization")
+        .route(
+            "/api/organizations/{organization_id}/external-links",
+            scoped(post(create_external_link)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "organization");
+    with_organization_signer_routes(with_invitation_routes(with_membership_routes(builder)))
+        .into_router()
+}
+
+fn with_membership_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
+        .route(
+            "/api/organizations/{organization_id}/roles",
+            scoped(get(list_roles)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Read, "organization")
+        .route(
+            "/api/organizations/{organization_id}/roles/{role_id}",
+            scoped(get(get_role)),
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Read, "organization", "organization_id")
+        .route(
+            "/api/organizations/{organization_id}/members",
+            scoped(post(add_member)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Write, "organization")
+        .route(
+            "/api/organizations/{organization_id}/members/{user_id}",
+            scoped(delete(remove_member)),
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Write, "organization", "organization_id")
+        .route(
+            "/api/organizations/{organization_id}/members",
+            scoped(get(list_members)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Read, "organization")
+        .route(
+            "/api/organizations/{organization_id}/members/{user_id}",
+            scoped(get(get_member)),
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Read, "organization", "organization_id")
+        .route(
+            "/api/organizations/{organization_id}/members/{user_id}",
+            scoped(patch(update_member)),
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Write, "organization", "organization_id")
 }
 
 fn with_invitation_routes(builder: RouteBuilder) -> RouteBuilder {
     builder
-        .post(
+        .route(
             "/api/organizations/{organization_id}/invitations",
-            create_invitation,
+            scoped(post(create_invitation)),
         )
         .authenticated()
         .with_permission_on(Permission::Write, "organization")
-        .delete(
+        .route(
             "/api/organizations/{organization_id}/invitations/{invitation_id}",
-            cancel_invitation,
+            scoped(delete(cancel_invitation)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Write, "organization", "organization_id")
@@ -130,27 +146,27 @@ fn with_organization_signer_routes(builder: RouteBuilder) -> RouteBuilder {
     let builder = handlers::custody::routes(builder);
     handlers::work_connections::routes(handlers::directory::routes(builder))
         // Organization signer (Hive → IAM ADR-0306)
-        .post(
+        .route(
             "/api/organizations/{organization_id}/signer/configure",
-            configure_organization_signer,
+            scoped(post(configure_organization_signer)),
         )
         .authenticated()
         .with_permission_on(Permission::Admin, "organization")
-        .post(
+        .route(
             "/api/organizations/{organization_id}/signer/test",
-            test_organization_signer,
+            scoped(post(test_organization_signer)),
         )
         .authenticated()
         .with_permission_on(Permission::Admin, "organization")
-        .post(
+        .route(
             "/api/organizations/{organization_id}/signer/rotate",
-            rotate_organization_signer,
+            scoped(post(rotate_organization_signer)),
         )
         .authenticated()
         .with_permission_on(Permission::Admin, "organization")
-        .post(
+        .route(
             "/api/organizations/{organization_id}/signer/disable",
-            disable_organization_signer,
+            scoped(post(disable_organization_signer)),
         )
         .authenticated()
         .with_permission_on(Permission::Admin, "organization")
@@ -170,8 +186,10 @@ pub async fn create_app_routes(
     state: AppState,
     config: ServerConfig,
     probe: Arc<ReadinessProbe>,
+    budget: SharedBudget,
 ) -> anyhow::Result<()> {
-    rustycog::http::serve_router(create_prefixed_router(state, probe), config).await
+    let routes = create_prefixed_router(state, probe).layer(Extension(budget));
+    rustycog::http::serve_router(routes, config).await
 }
 
 /// # Errors
@@ -181,6 +199,7 @@ pub async fn serve_with_directory(
     config: ServerConfig,
     probe: Arc<ReadinessProbe>,
     peer: hive_configuration::directory_enrollment::ProjectPeer,
+    budget: SharedBudget,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         config.tls_enabled
@@ -193,7 +212,8 @@ pub async fn serve_with_directory(
                 .is_none_or(|pin| pin != [0; 32] && pin != peer.token_sha256),
         "Invalid directory decision peer"
     );
-    let routes =
-        create_prefixed_router(state.clone(), probe).merge(project_admission::routes(state, peer));
+    let routes = create_prefixed_router(state.clone(), probe)
+        .layer(Extension(budget))
+        .merge(project_admission::routes(state, peer));
     rustycog::http::serve_router(routes, config).await
 }
