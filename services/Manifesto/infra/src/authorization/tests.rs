@@ -1,14 +1,15 @@
 use super::{
-    allowed_during_suspension, assemble_versions, evaluate_component, evaluate_project,
-    project_audience, user_grant, ProjectHierarchyCache, ProjectScopeAudience,
+    allowed_during_suspension, assemble_versions, evaluate_component, evaluate_project, failure,
+    org_head_for_scope, project_audience, unavailable, user_grant, ManifestoAuthorizationAuthority,
+    ProjectHierarchyCache, ProjectScopeAudience,
 };
 use authorization_journal::{
-    Audience, Delta, Grant, Head, Level, OrganizationEvidence, Question, Target,
+    Audience, Delta, Error, Grant, Head, Level, OrganizationEvidence, Principal, Question, Target,
 };
 use rustycog::permission::{
-    Permission, PermissionScope, PrincipalPolicy, ResourceRef, ScopeVersion,
+    Permission, PermissionScope, PrincipalPolicy, PrincipalRef, ResourceRef, ScopeVersion, Subject,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
 
 #[test]
@@ -279,4 +280,158 @@ fn hierarchy_cache_scope_mapping_and_version_assembly_work_cleanly() {
     assert_eq!(out[0].committed, 1);
     assert_eq!(out[1].committed, 3);
     assert_eq!(out[1].projected, 2);
+}
+
+#[test]
+fn component_admin_owner_and_scope_edge_cases_stay_closed() {
+    let policy = PrincipalPolicy::new("https://platform.example/iam", false).unwrap();
+    let proj = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    let comp = Uuid::new_v4();
+    let uid = Uuid::new_v4();
+    let grants = BTreeSet::from([
+        Grant::ComponentParent(comp),
+        Grant::Project {
+            account: uid,
+            level: Level::Owner,
+        },
+        Grant::Component {
+            account: uid,
+            component: None,
+            edit: true,
+        },
+    ]);
+    assert!(evaluate_component(
+        comp,
+        &grants,
+        Some(uid),
+        None,
+        Permission::Owner
+    ));
+    assert!(evaluate_component(
+        comp,
+        &grants,
+        Some(uid),
+        None,
+        Permission::Admin
+    ));
+    assert!(!evaluate_component(
+        comp,
+        &BTreeSet::from([Grant::ComponentParent(comp)]),
+        None,
+        None,
+        Permission::Read
+    ));
+    assert!(!evaluate_component(
+        comp,
+        &BTreeSet::from([
+            Grant::ComponentParent(comp),
+            Grant::Component {
+                account: uid,
+                component: Some(comp),
+                edit: false,
+            },
+        ]),
+        Some(uid),
+        None,
+        Permission::Write
+    ));
+
+    let legacy_scope = PermissionScope::LegacyPlatform {
+        resource: ResourceRef::new("project", proj),
+        user_id: uid,
+    };
+    assert_eq!(
+        project_audience(&legacy_scope, proj, &policy),
+        ProjectScopeAudience::Audience(Audience::Account(uid))
+    );
+    let foreign_scope = PermissionScope::Principal {
+        resource: ResourceRef::new("project", proj),
+        principal: PrincipalRef::new("https://foreign.example/idp", uid).unwrap(),
+    };
+    assert_eq!(
+        project_audience(&foreign_scope, proj, &policy),
+        ProjectScopeAudience::NonPlatform
+    );
+
+    let ev = OrganizationEvidence {
+        question: Question {
+            target: Target::Component(comp),
+            action: Permission::Read,
+            organization: org,
+            principal: Some(Principal {
+                issuer: policy.platform_issuer.clone(),
+                subject: uid,
+            }),
+        },
+        stream: Uuid::new_v4(),
+        resource: Head {
+            committed: 2,
+            projected: 2,
+        },
+        principal: Some(Head {
+            committed: 4,
+            projected: 3,
+        }),
+        level: Some(Level::Admin),
+    };
+    let org_principal = PermissionScope::Principal {
+        resource: ResourceRef::new("organization", org),
+        principal: PrincipalRef::new(&policy.platform_issuer, uid).unwrap(),
+    };
+    assert_eq!(org_head_for_scope(&org_principal, &ev), ev.principal);
+    assert_eq!(org_head_for_scope(&legacy_scope, &ev), None);
+}
+
+#[test]
+fn authority_target_resolution_and_version_assembly_reject_invalid_scopes() {
+    let policy = PrincipalPolicy::new("https://platform.example/iam", false).unwrap();
+    let proj = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    let comp = Uuid::new_v4();
+    let uid = Uuid::new_v4();
+
+    let comp_req = vec![ScopeVersion {
+        scope: PermissionScope::Resource(ResourceRef::new("component", comp)),
+        committed: 0,
+        projected: 0,
+    }];
+    let assembled = assemble_versions(&comp_req, &[], None).unwrap();
+    assert_eq!((assembled[0].committed, assembled[0].projected), (0, 0));
+    let bad_req = vec![ScopeVersion {
+        scope: PermissionScope::Resource(ResourceRef::new("unknown", proj)),
+        committed: 0,
+        projected: 0,
+    }];
+    assert!(assemble_versions(&bad_req, &[], None).is_err());
+
+    let hierarchy = Arc::new(ProjectHierarchyCache::new());
+    hierarchy
+        .components
+        .write()
+        .unwrap()
+        .insert(comp, (proj, Some(org)));
+    let authority = ManifestoAuthorizationAuthority::new(
+        Arc::new(sea_orm::DatabaseConnection::default()),
+        policy,
+        hierarchy,
+        None,
+    );
+    assert_eq!(
+        authority
+            .resolve_target(ResourceRef::new("component", comp))
+            .unwrap(),
+        (proj, Some(comp), Target::Component(comp))
+    );
+    assert!(authority
+        .resolve_target(ResourceRef::new("component", Uuid::new_v4()))
+        .is_err());
+    assert!(authority
+        .resolve_target(ResourceRef::new("other", proj))
+        .is_err());
+    assert_eq!(authority.platform_account(&Subject::wildcard()), None);
+    assert_eq!(authority.platform_account(&Subject::new(uid)), Some(uid));
+    assert!(ManifestoAuthorizationAuthority::principal_for_hive(&Subject::wildcard()).is_none());
+    assert_eq!(unavailable("db"), Error::Unavailable);
+    assert!(!failure(Error::Invalid).to_string().is_empty());
 }

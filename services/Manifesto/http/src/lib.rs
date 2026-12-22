@@ -365,3 +365,94 @@ pub async fn create_app_routes_with_private(
     }
     rustycog::http::serve_router(router, config).await
 }
+
+#[cfg(test)]
+mod private_route_tests {
+    use super::{create_app_routes_with_private, RejectRuntimeServiceOrigin};
+    use axum::Router;
+    use manifesto_application::organization_budget::{
+        Operation, OrganizationBudget, Refusal, Scope,
+    };
+    use readiness::ReadinessProbe;
+    use rustycog::{
+        command::{CommandRegistry, GenericCommandService},
+        config::{AuthConfig, ServerConfig},
+        core::error::DomainError,
+        http::{AppState, UserIdExtractor},
+        permission::{Permission, PermissionChecker, ResourceRef, Subject},
+    };
+    use std::sync::Arc;
+
+    struct DenyAll;
+
+    #[async_trait::async_trait]
+    impl PermissionChecker for DenyAll {
+        async fn check(
+            &self,
+            _: Subject,
+            _: Permission,
+            _: ResourceRef,
+        ) -> Result<bool, DomainError> {
+            Ok(false)
+        }
+    }
+
+    struct AllowBudget;
+
+    #[async_trait::async_trait]
+    impl OrganizationBudget for AllowBudget {
+        async fn charge(&self, _: Scope, _: Operation) -> Result<(), Refusal> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn private_routes_require_verified_client_certificates() {
+        let mut auth = AuthConfig::default();
+        auth.jwt.hs256_secret = Some("fixture-only-key".into());
+        auth.jwt.platform_issuer = Some("https://platform.example/iam".into());
+        auth.jwt.allow_historical_platform_issuer = Some(false);
+        let extractor = UserIdExtractor::new(auth).unwrap();
+        let state = AppState::new(
+            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+            extractor.clone(),
+            Arc::new(DenyAll),
+        );
+        let probe = Arc::new(ReadinessProbe::new("manifesto"));
+        let budget: Arc<dyn OrganizationBudget> = Arc::new(AllowBudget);
+        let config = ServerConfig {
+            tls_enabled: false,
+            ..ServerConfig::default()
+        };
+        let err = create_app_routes_with_private(
+            state.clone(),
+            Arc::new(extractor.clone()),
+            Arc::new(RejectRuntimeServiceOrigin),
+            config,
+            probe.clone(),
+            budget.clone(),
+            Some(Router::new()),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("TLS client certificates"));
+
+        let no_ca = ServerConfig {
+            tls_enabled: true,
+            tls_require_client_cert: true,
+            tls_client_ca_path: "   ".into(),
+            ..ServerConfig::default()
+        };
+        assert!(create_app_routes_with_private(
+            state,
+            Arc::new(extractor),
+            Arc::new(RejectRuntimeServiceOrigin),
+            no_ca,
+            probe,
+            budget,
+            Some(Router::new()),
+        )
+        .await
+        .is_err());
+    }
+}

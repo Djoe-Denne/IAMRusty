@@ -157,3 +157,155 @@ fn feed_rejects_missing_reordered_foreign_and_regressing_evidence() {
     page.through.offset = 17;
     assert!(page.validate(Writer::Hive, cursor).is_err());
 }
+
+#[cfg(feature = "redis-wake")]
+mod wake_unit_tests {
+    use crate::wake::{
+        notice_notifications, NotifyingProjection, WakeConfig, WakePublisher, WakeSubscriber,
+    };
+    use crate::{Audience, Entry, Error, Notice, Phase, Position, Projection, Root};
+    use async_trait::async_trait;
+    use rustycog::permission::{
+        CachedPermissionChecker, Permission, PermissionAuthority, PermissionChecker,
+        PermissionNotification, PermissionProof, PermissionRequest, PrincipalPolicy, ResourceRef,
+        RevalidatedDecision, ScopeVersion, Subject,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::time::Duration;
+    use tokio::sync::watch;
+    use uuid::Uuid;
+
+    struct StubProjection {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Projection for StubProjection {
+        async fn entry(&self, _root: Root, _generation: i64) -> Result<Entry, Error> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(Error::Gap)
+        }
+
+        async fn acknowledge(&self, _position: Position) -> Result<(), Error> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn pending(&self, _after: Option<Uuid>) -> Result<Vec<Position>, Error> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![])
+        }
+    }
+
+    struct StubChecker;
+
+    #[async_trait]
+    impl PermissionChecker for StubChecker {
+        async fn check(
+            &self,
+            _: Subject,
+            _: Permission,
+            _: ResourceRef,
+        ) -> Result<bool, rustycog::core::error::DomainError> {
+            Ok(false)
+        }
+    }
+
+    struct StubAuthority;
+
+    #[async_trait]
+    impl PermissionAuthority for StubAuthority {
+        fn dependencies(&self, _: PermissionRequest<'_>) -> Option<Vec<ResourceRef>> {
+            Some(vec![])
+        }
+
+        async fn revalidate(
+            &self,
+            req: PermissionRequest<'_>,
+            _: &[ScopeVersion],
+            _: bool,
+        ) -> Result<PermissionProof, rustycog::core::error::DomainError> {
+            Ok(PermissionProof::new(
+                req,
+                RevalidatedDecision::Authoritative(false),
+                vec![],
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn local_wake_publisher_and_notifying_projection_forward_and_signal() {
+        let wake = WakePublisher::local_only();
+        wake.signal();
+        wake.publish_now().await.unwrap();
+        let (tx, rx) = watch::channel(false);
+        let pump = tokio::spawn({
+            let wake = wake.clone();
+            async move { wake.run_pump(rx).await }
+        });
+        tx.send(true).unwrap();
+        pump.await.unwrap();
+
+        let inner = Arc::new(StubProjection {
+            calls: AtomicUsize::new(0),
+        });
+        let notifying = NotifyingProjection::new(inner.clone(), wake);
+        let pos = Position {
+            stream: Uuid::new_v4(),
+            root: Root::Organization(Uuid::new_v4()),
+            generation: 1,
+            mutation: Uuid::new_v4(),
+        };
+        assert!(notifying.entry(pos.root, 1).await.is_err());
+        assert!(notifying.pending(None).await.unwrap().is_empty());
+        notifying.acknowledge(pos).await.unwrap();
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn notice_notifications_and_wake_config_validation_cover_edges() {
+        let policy = PrincipalPolicy::new("https://platform.example/iam", true).unwrap();
+        let uid = Uuid::new_v4();
+        let mut notice = Notice {
+            cursor: 1,
+            position: Position {
+                stream: Uuid::new_v4(),
+                root: Root::Project(Uuid::new_v4()),
+                generation: 2,
+                mutation: Uuid::new_v4(),
+            },
+            audience: Audience::Account(uid),
+            phase: Phase::Projected,
+        };
+        let notes = notice_notifications(&notice, &policy).unwrap();
+        assert_eq!(notes.len(), 3);
+        assert!(matches!(notes[0], PermissionNotification::Projected { .. }));
+
+        notice.audience = Audience::All;
+        assert_eq!(notice_notifications(&notice, &policy).unwrap().len(), 1);
+        notice.audience = Audience::Account(Uuid::nil());
+        assert!(notice_notifications(&notice, &policy).is_err());
+        notice.audience = Audience::All;
+        notice.position.generation = 0;
+        assert!(notice_notifications(&notice, &policy).is_err());
+
+        let bad_cfg = WakeConfig {
+            redis_url: "redis://127.0.0.1:6379".into(),
+            username: "authz-hive".into(),
+            password_file: "missing".into(),
+            ca_file: "missing".into(),
+            channel: "authz:v1:wake:hive".into(),
+        };
+        assert!(WakePublisher::connect(&bad_cfg).is_err());
+        let (_, invalidator) = CachedPermissionChecker::with_invalidation(
+            Arc::new(StubChecker),
+            Duration::from_secs(15),
+            16,
+            Arc::new(StubAuthority),
+        );
+        assert!(WakeSubscriber::new(&bad_cfg, vec![], policy, invalidator).is_err());
+    }
+}

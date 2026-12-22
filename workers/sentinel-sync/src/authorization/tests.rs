@@ -1,5 +1,5 @@
 use super::{
-    schedule, CheckedWriter, Entry, Grant, JournalLedger, Level, Ordered, Position,
+    schedule, translate, CheckedWriter, Entry, Grant, JournalLedger, Level, Ordered, Position,
     PrincipalPolicy, Projection, Result, Root, Schedule, Step, TupleDelta, Uuid, Writer,
 };
 use async_trait::async_trait;
@@ -263,4 +263,76 @@ async fn committed_but_undelivered_mutations_can_be_repaired_from_the_writer() {
     worker.catch_up(Writer::Hive, None).await.unwrap();
     assert_eq!(writer.receipts.lock().await.len(), 2);
     assert_eq!(effects.calls.lock().await.len(), 2);
+}
+
+#[test]
+fn translate_covers_all_project_component_and_organization_grant_variants() {
+    let policy = PrincipalPolicy::new("https://platform.example/iam", false).unwrap();
+    let project = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    let comp = Uuid::new_v4();
+    let account = Uuid::new_v4();
+    let entry = Entry {
+        position: Position {
+            stream: Uuid::new_v4(),
+            root: Root::Project(project),
+            generation: 1,
+            mutation: Uuid::new_v4(),
+        },
+        audience: Audience::All,
+        events: vec![Uuid::new_v4()],
+        delta: Delta {
+            added: vec![
+                Grant::Project {
+                    account,
+                    level: Level::Owner,
+                },
+                Grant::Project {
+                    account,
+                    level: Level::Admin,
+                },
+                Grant::Component {
+                    account,
+                    component: Some(comp),
+                    edit: true,
+                },
+                Grant::Component {
+                    account,
+                    component: Some(comp),
+                    edit: false,
+                },
+                Grant::Component {
+                    account,
+                    component: None,
+                    edit: true,
+                },
+                Grant::Component {
+                    account,
+                    component: None,
+                    edit: false,
+                },
+                Grant::OrganizationParent(org),
+                Grant::OrganizationViewers(org),
+                Grant::ComponentParent(comp),
+                Grant::Public,
+            ],
+            removed: vec![],
+        },
+    };
+    let delta = translate(&entry, &policy).unwrap();
+    assert_eq!(delta.writes.len(), 10);
+    assert!(delta.deletes.is_empty());
+    let relations: Vec<&str> = delta.writes.iter().map(|t| t.relation.as_str()).collect();
+    for expected in [
+        "owner",
+        "admin",
+        "editor",
+        "viewer",
+        "component_editor",
+        "component_viewer",
+        "organization",
+        "project",
+    ] {
+        assert!(relations.contains(&expected), "missing relation {expected}");
+    }
 }
