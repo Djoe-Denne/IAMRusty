@@ -853,8 +853,9 @@ fn setup_authorization(
             invalidator,
         )
         .map_err(|_| Error::msg("Invalid Hive authorization wake subscriber"))?;
+        let fenced = sub.wrap_checker(Arc::new(scoped));
         (
-            Arc::new(MetricsPermissionChecker::new(Arc::new(scoped))) as Arc<dyn PermissionChecker>,
+            Arc::new(MetricsPermissionChecker::new(fenced)) as Arc<dyn PermissionChecker>,
             Some(Arc::new(sub)),
         )
     } else {

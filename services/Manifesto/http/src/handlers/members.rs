@@ -173,7 +173,7 @@ pub async fn remove_member(
     State(state): State<AppState>,
     Path((project_id, user_id)): Path<(ResourceId, Uuid)>,
     auth_user: AuthUser,
-) -> Result<(StatusCode, Json<()>), HttpError> {
+) -> Result<StatusCode, HttpError> {
     tracing::info!("Removing member {} from project {}", user_id, project_id);
 
     let command = RemoveMemberCommand::new(project_id.id(), user_id, auth_user.user_id);
@@ -185,7 +185,7 @@ pub async fn remove_member(
         .await
         .map_err(error_mapper)?;
 
-    Ok((StatusCode::NO_CONTENT, Json(())))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 use validator::Validate;
@@ -277,7 +277,7 @@ pub async fn revoke_permission(
     State(state): State<AppState>,
     Path((project_id, user_id, resource)): Path<(ResourceId, Uuid, String)>,
     auth_user: AuthUser,
-) -> Result<(StatusCode, Json<()>), HttpError> {
+) -> Result<StatusCode, HttpError> {
     tracing::info!(
         "Revoking permission on resource {} from member {} in project {}",
         resource,
@@ -295,7 +295,7 @@ pub async fn revoke_permission(
         .await
         .map_err(error_mapper)?;
 
-    Ok((StatusCode::NO_CONTENT, Json(())))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Revoke a permission from a member on a specific resource (e.g., a specific component)
@@ -308,7 +308,7 @@ pub async fn revoke_permission_specific(
     State(state): State<AppState>,
     Path((project_id, user_id, resource, resource_id)): Path<(ResourceId, Uuid, String, Uuid)>,
     auth_user: AuthUser,
-) -> Result<(StatusCode, Json<()>), HttpError> {
+) -> Result<StatusCode, HttpError> {
     let specific_resource = specific_resource_name(&resource, resource_id);
 
     tracing::info!(
@@ -333,7 +333,7 @@ pub async fn revoke_permission_specific(
         .await
         .map_err(error_mapper)?;
 
-    Ok((StatusCode::NO_CONTENT, Json(())))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Transfer project ownership to another active member.

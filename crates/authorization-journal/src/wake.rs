@@ -10,9 +10,13 @@ use crate::{
 use async_trait::async_trait;
 use futures::StreamExt;
 use redis::{aio::MultiplexedConnection, AsyncConnectionConfig, Client, ConnectionInfo};
-use rustycog::permission::{
-    PermissionInvalidator, PermissionNotification, PermissionScope, PermissionSubscription,
-    PrincipalPolicy, PrincipalRef, ResourceRef,
+use rustycog::{
+    core::error::DomainError,
+    permission::{
+        Permission, PermissionChecker, PermissionInvalidator, PermissionNotification,
+        PermissionScope, PermissionSubscription, PrincipalPolicy, PrincipalRef, ResourceRef,
+        Subject,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,6 +40,7 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(1);
 const WAKE_PAYLOAD: &str = "1";
+const MAX_RACE_ATTEMPTS: usize = 3;
 
 /// TLS + ACL Redis configuration for one writer wake channel.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -511,6 +516,7 @@ pub struct WakeSubscriber {
     sources: Vec<FeedSource>,
     policy: PrincipalPolicy,
     invalidator: PermissionInvalidator,
+    epoch: Arc<AtomicU64>,
     heartbeat: Duration,
 }
 
@@ -534,6 +540,7 @@ impl WakeSubscriber {
             sources,
             policy,
             invalidator,
+            epoch: Arc::new(AtomicU64::new(0)),
             heartbeat: DEFAULT_HEARTBEAT,
         })
     }
@@ -542,6 +549,13 @@ impl WakeSubscriber {
     pub const fn with_heartbeat(mut self, interval: Duration) -> Self {
         self.heartbeat = interval;
         self
+    }
+
+    /// Wrap a fenced checker so denials racing a concurrent `Committed`,
+    /// `Projected`, or reconnect transition retry against the settled state.
+    #[must_use]
+    pub fn wrap_checker(&self, inner: Arc<dyn PermissionChecker>) -> Arc<dyn PermissionChecker> {
+        Arc::new(EpochRetryChecker::new(inner, Arc::clone(&self.epoch)))
     }
 
     /// Run until `shutdown` becomes `true`. Reconnects automatically on transport loss.
@@ -580,6 +594,8 @@ impl WakeSubscriber {
                 .map_err(|_| false)?;
         }
         let subscription = self.invalidator.attach();
+        self.epoch.fetch_add(1, Ordering::Release);
+        let _epoch_guard = EpochGuard(&self.epoch);
         let mut cursors = Vec::with_capacity(self.sources.len());
         for source in &self.sources {
             cursors.push(source.feed.heartbeat().await.map_err(|_| true)?);
@@ -698,6 +714,7 @@ impl WakeSubscriber {
             for notice in &page.notices {
                 for notification in notice_notifications(notice, &self.policy)? {
                     subscription.notify(notification);
+                    self.epoch.fetch_add(1, Ordering::Release);
                 }
             }
             *cursor = next;
@@ -712,5 +729,54 @@ async fn wait_local(notify: Option<&LocalWake>) {
     match notify {
         Some(n) => n.notified().await,
         None => std::future::pending().await,
+    }
+}
+
+struct EpochGuard<'a>(&'a AtomicU64);
+
+impl Drop for EpochGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Retries a denied check only when the attached invalidation subscriber
+/// applied a state transition while the check was in flight.
+///
+/// True denials never retry because the transition epoch does not change.
+/// Concurrent revocations remain fail-closed because the retry re-observes
+/// the post-commit fence against the authoritative writer.
+pub struct EpochRetryChecker {
+    inner: Arc<dyn PermissionChecker>,
+    epoch: Arc<AtomicU64>,
+}
+
+impl EpochRetryChecker {
+    #[must_use]
+    pub fn new(inner: Arc<dyn PermissionChecker>, epoch: Arc<AtomicU64>) -> Self {
+        Self { inner, epoch }
+    }
+}
+
+#[async_trait]
+impl PermissionChecker for EpochRetryChecker {
+    async fn check(
+        &self,
+        subject: Subject,
+        action: Permission,
+        resource: ResourceRef,
+    ) -> Result<bool, DomainError> {
+        let mut attempt = 0;
+        loop {
+            let before = self.epoch.load(Ordering::Acquire);
+            let allowed = self.inner.check(subject.clone(), action, resource).await?;
+            attempt += 1;
+            if allowed
+                || attempt == MAX_RACE_ATTEMPTS
+                || self.epoch.load(Ordering::Acquire) == before
+            {
+                return Ok(allowed);
+            }
+        }
     }
 }

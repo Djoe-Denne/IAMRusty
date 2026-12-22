@@ -1014,6 +1014,11 @@ class Campaign:
                         output / "private/summary.json.editor.json", self.state["run_id"], case)
                     if editor is not None:
                         process["editor_observation"] = editor
+                if case == INSTANT_REVOCATION_CASE and child.cleanup is True:
+                    revocation = read_response_receipt(
+                        output / "private/summary.json.revocation.json", self.state["run_id"], case, set())
+                    if revocation is not None:
+                        process["revocation_failed_status"] = revocation["status"]
                 if case == evidence.AD_CASE and child.cleanup is True:
                     process["domain_readiness"] = read_domain_readiness(
                         output / "private/summary.json.domain.json", self.state["run_id"])

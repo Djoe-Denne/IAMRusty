@@ -176,7 +176,7 @@ pub async fn remove_component(
     State(state): State<AppState>,
     Path((project_id, component_id)): Path<(ResourceId, ResourceId)>,
     auth_user: AuthUser,
-) -> Result<(StatusCode, Json<()>), HttpError> {
+) -> Result<StatusCode, HttpError> {
     tracing::info!(
         "Removing component {} from project {}",
         component_id,
@@ -193,5 +193,5 @@ pub async fn remove_component(
         .await
         .map_err(error_mapper)?;
 
-    Ok((StatusCode::NO_CONTENT, Json(())))
+    Ok(StatusCode::NO_CONTENT)
 }

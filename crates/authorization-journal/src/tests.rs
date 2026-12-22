@@ -331,4 +331,106 @@ mod wake_unit_tests {
         );
         assert!(WakeSubscriber::new(&bad_cfg, vec![], policy, invalidator).is_err());
     }
+
+    struct ScriptedChecker {
+        epoch: Arc<std::sync::atomic::AtomicU64>,
+        calls: AtomicUsize,
+        steps: Vec<(Result<bool, &'static str>, bool)>,
+    }
+
+    #[async_trait]
+    impl PermissionChecker for ScriptedChecker {
+        async fn check(
+            &self,
+            _: Subject,
+            _: Permission,
+            _: ResourceRef,
+        ) -> Result<bool, rustycog::core::error::DomainError> {
+            let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+            let (outcome, bump) = self.steps.get(idx).copied().unwrap_or((Ok(false), false));
+            if bump {
+                self.epoch.fetch_add(1, Ordering::Release);
+            }
+            outcome.map_err(rustycog::core::error::DomainError::internal_error)
+        }
+    }
+
+    #[tokio::test]
+    async fn epoch_retry_checker_retries_only_when_epoch_advances_during_denial() {
+        use crate::wake::EpochRetryChecker;
+        use std::sync::atomic::AtomicU64;
+
+        let subject = Subject::new(Uuid::new_v4());
+        let resource = ResourceRef::new("project", Uuid::new_v4());
+
+        // 1. Steady-state denial does not retry.
+        let epoch = Arc::new(AtomicU64::new(0));
+        let inner = Arc::new(ScriptedChecker {
+            epoch: epoch.clone(),
+            calls: AtomicUsize::new(0),
+            steps: vec![(Ok(false), false), (Ok(true), false)],
+        });
+        let checker = EpochRetryChecker::new(inner.clone(), epoch);
+        assert!(!checker
+            .check(subject.clone(), Permission::Admin, resource)
+            .await
+            .unwrap());
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
+
+        // 2. Denial racing a concurrent Projected transition retries and succeeds.
+        let epoch = Arc::new(AtomicU64::new(0));
+        let inner = Arc::new(ScriptedChecker {
+            epoch: epoch.clone(),
+            calls: AtomicUsize::new(0),
+            steps: vec![(Ok(false), true), (Ok(true), false)],
+        });
+        let checker = EpochRetryChecker::new(inner.clone(), epoch);
+        assert!(checker
+            .check(subject.clone(), Permission::Admin, resource)
+            .await
+            .unwrap());
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
+
+        // 3. Denial racing a real revocation re-evaluates and remains denied.
+        let epoch = Arc::new(AtomicU64::new(0));
+        let inner = Arc::new(ScriptedChecker {
+            epoch: epoch.clone(),
+            calls: AtomicUsize::new(0),
+            steps: vec![(Ok(false), true), (Ok(false), false)],
+        });
+        let checker = EpochRetryChecker::new(inner.clone(), epoch);
+        assert!(!checker
+            .check(subject.clone(), Permission::Admin, resource)
+            .await
+            .unwrap());
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
+
+        // 4. Continuous churn is strictly bounded at 3 attempts.
+        let epoch = Arc::new(AtomicU64::new(0));
+        let inner = Arc::new(ScriptedChecker {
+            epoch: epoch.clone(),
+            calls: AtomicUsize::new(0),
+            steps: vec![(Ok(false), true), (Ok(false), true), (Ok(false), true)],
+        });
+        let checker = EpochRetryChecker::new(inner.clone(), epoch);
+        assert!(!checker
+            .check(subject.clone(), Permission::Admin, resource)
+            .await
+            .unwrap());
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 3);
+
+        // 5. Errors propagate immediately without retrying.
+        let epoch = Arc::new(AtomicU64::new(0));
+        let inner = Arc::new(ScriptedChecker {
+            epoch: epoch.clone(),
+            calls: AtomicUsize::new(0),
+            steps: vec![(Err("boom"), true), (Ok(true), false)],
+        });
+        let checker = EpochRetryChecker::new(inner.clone(), epoch);
+        assert!(checker
+            .check(subject, Permission::Admin, resource)
+            .await
+            .is_err());
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
+    }
 }

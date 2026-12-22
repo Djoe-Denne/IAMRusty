@@ -3,6 +3,7 @@
 // removal deny immediately while unrelated Org B stays accessible and
 // private authorization endpoints remain unreachable through Envoy.
 import http from 'k6/http';
+import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import {
@@ -15,6 +16,7 @@ import {
 } from '../../lib/browser-session.js';
 
 const CASE = 'auth-instant-revocation';
+const failedStatus = new Gauge('revocation_failed_status');
 const contract = scenarioContract(CASE);
 const target = campaignTarget();
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -69,6 +71,13 @@ async function close(session, name) {
   record(contract, name, confirmed);
 }
 
+function observe(name, condition, response) {
+  if (!condition && response && Number.isInteger(response.status)) {
+    failedStatus.add(response.status);
+  }
+  record(contract, name, condition, true);
+}
+
 export default async function () {
   contract.start();
   const first = await browserSession(target.origin);
@@ -117,15 +126,15 @@ export default async function () {
 
     const removed = await first.resource('DELETE', `/hive/api/organizations/${orgA}/members/${other.id}`,
       undefined, 'remove-member-a');
-    record(contract, 'member-removed-org-a', removed.status === 200, true);
+    observe('member-removed-org-a', removed.status === 200, removed);
 
     const deniedA = await second.resource('GET', `/hive/api/organizations/${orgA}`, undefined, 'read-org-a-revoked');
-    record(contract, 'revoked-org-a-denied-immediately',
-      deniedA.status === 403 && !deniedA.body.includes(slugA), true);
+    observe('revoked-org-a-denied-immediately',
+      deniedA.status === 403 && !deniedA.body.includes(slugA), deniedA);
 
     const stillB = await second.resource('GET', `/hive/api/organizations/${orgB}`, undefined, 'read-org-b-isolated');
-    record(contract, 'unrelated-org-b-stays-allowed',
-      stillB.status === 200 && json(stillB)?.id === orgB, true);
+    observe('unrelated-org-b-stays-allowed',
+      stillB.status === 200 && json(stillB)?.id === orgB, stillB);
 
     const createdProj = await first.resource('POST', '/manifesto/api/projects', {
       owner_type: 'personal', name: `k6-rev-${target.run_id}`, visibility: 'private',
@@ -134,22 +143,24 @@ export default async function () {
     const projMember = await first.resource('POST', `/manifesto/api/projects/${projectId}/members`, {
       user_id: other.id, permission: 'read', resource: 'project',
     }, 'add-project-member');
-    record(contract, 'project-member-added',
+    observe('project-member-added',
       createdProj.status === 201 && uuid.test(projectId)
-      && projMember.status === 201 && json(projMember)?.user_id === other.id, true);
+      && projMember.status === 201 && json(projMember)?.user_id === other.id,
+      createdProj.status !== 201 ? createdProj : projMember);
 
     const pWarm1 = await second.resource('GET', `/manifesto/api/projects/${projectId}`, undefined, 'read-project-warm1');
     const pWarm2 = await second.resource('GET', `/manifesto/api/projects/${projectId}`, undefined, 'read-project-warm2');
-    record(contract, 'cached-project-read-allowed',
-      pWarm1.status === 200 && pWarm2.status === 200 && json(pWarm2)?.id === projectId, true);
+    observe('cached-project-read-allowed',
+      pWarm1.status === 200 && pWarm2.status === 200 && json(pWarm2)?.id === projectId,
+      pWarm1.status !== 200 ? pWarm1 : pWarm2);
 
     const removedProj = await first.resource('DELETE', `/manifesto/api/projects/${projectId}/members/${other.id}`,
       undefined, 'remove-project-member');
-    record(contract, 'project-member-removed', removedProj.status === 204, true);
+    observe('project-member-removed', removedProj.status === 204, removedProj);
 
     const deniedProj = await second.resource('GET', `/manifesto/api/projects/${projectId}`,
       undefined, 'read-project-revoked');
-    record(contract, 'revoked-project-denied-immediately', deniedProj.status === 403, true);
+    observe('revoked-project-denied-immediately', deniedProj.status === 403, deniedProj);
   } finally {
     await close(first, 'owner-logout');
     await close(second, 'other-logout');
@@ -157,4 +168,13 @@ export default async function () {
   contract.finish();
 }
 
-export function handleSummary(data) { return contract.summary(data); }
+export function handleSummary(data) {
+  const summary = contract.summary(data);
+  const status = data.metrics.revocation_failed_status?.values?.value;
+  if (Number.isInteger(status)) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.revocation.json`] = JSON.stringify({
+      case: CASE, run_id: __ENV.K6_RUN_ID, status,
+    });
+  }
+  return summary;
+}

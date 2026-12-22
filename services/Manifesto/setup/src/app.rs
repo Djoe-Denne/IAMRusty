@@ -985,7 +985,7 @@ fn build_fenced_checker(
     let aware = Arc::new(manifesto_infra::authorization::HierarchyAwareChecker {
         db: db_write,
         hierarchy,
-        inner: Arc::new(scoped),
+        inner: sub.wrap_checker(Arc::new(scoped)),
     });
     Ok((
         Arc::new(MetricsPermissionChecker::new(aware)),
