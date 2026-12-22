@@ -132,10 +132,9 @@ export function ClientIntegrityPolicyToggle({
 }: ClientIntegrityPolicyToggleProps) {
   const strictEnabled = policy === "strict_verified_client_required";
   return (
-    <label
-      htmlFor="client-integrity-policy-checkbox"
+    <div
       data-testid="client-integrity-policy-toggle"
-      style={{ display: "flex", alignItems: "flex-start", gap: "0.625rem", cursor: saving ? "wait" : "pointer" }}
+      style={{ display: "flex", alignItems: "flex-start", gap: "0.625rem" }}
     >
       <input
         id="client-integrity-policy-checkbox"
@@ -146,13 +145,16 @@ export function ClientIntegrityPolicyToggle({
           onChange(event.target.checked ? "strict_verified_client_required" : "standard");
         }}
       />
-      <span>
+      <label
+        htmlFor="client-integrity-policy-checkbox"
+        style={{ cursor: saving ? "wait" : "pointer" }}
+      >
         <strong>Require verified client integrity for Owner/Admin mutations and private custody</strong>
         <br />
         <small style={{ color: "#94a3b8" }}>
           Off by default. Unverified browsers degrade gracefully to read-only non-custody mode instead of locking out members.
         </small>
-      </span>
-    </label>
+      </label>
+    </div>
   );
 }
