@@ -56,6 +56,9 @@ fn new_end_entity(
     issuer: Option<(&Certificate, &KeyPair)>,
 ) -> (Certificate, KeyPair) {
     let mut params = CertificateParams::new(sans).unwrap();
+    let now = std::time::SystemTime::now();
+    params.not_before = (now - std::time::Duration::from_secs(60)).into();
+    params.not_after = (now + std::time::Duration::from_secs(3500)).into();
     params
         .distinguished_name
         .push(DnType::CommonName, common_name);
