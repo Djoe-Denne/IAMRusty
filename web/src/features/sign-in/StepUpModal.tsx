@@ -73,14 +73,18 @@ export function StepUpModal({
   }
 
   return (
-    <div
-      role="dialog"
+    <dialog
+      open
       aria-modal="true"
       aria-labelledby="step-up-modal-title"
       data-testid="step-up-modal"
       style={{
         position: "fixed",
         inset: 0,
+        width: "100%",
+        height: "100%",
+        border: "none",
+        margin: 0,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -172,6 +176,6 @@ export function StepUpModal({
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

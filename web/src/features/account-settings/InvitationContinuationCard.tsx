@@ -89,9 +89,9 @@ export function InvitationContinuationCard({
       </form>
 
       {statusMessage && (
-        <p role="status" style={{ color: "#86efac", fontSize: "0.875rem", marginBottom: "0.75rem" }}>
+        <output style={{ display: "block", color: "#86efac", fontSize: "0.875rem", marginBottom: "0.75rem" }}>
           {statusMessage}
-        </p>
+        </output>
       )}
       {errorMessage && (
         <p role="alert" style={{ color: "#fca5a5", fontSize: "0.875rem", marginBottom: "0.75rem" }}>
