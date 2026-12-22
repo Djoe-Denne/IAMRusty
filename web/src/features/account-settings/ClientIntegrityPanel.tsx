@@ -93,10 +93,10 @@ export function ClientIntegrityDegradedBanner({
   }
 
   return (
-    <aside
-      role="status"
+    <output
       data-testid="client-integrity-degraded-banner"
       style={{
+        display: "block",
         padding: "0.875rem 1.125rem",
         borderRadius: "10px",
         border: "1px solid #f59e0b",
@@ -116,7 +116,7 @@ export function ClientIntegrityDegradedBanner({
         oodhive Desktop Shell
       </a>
       .
-    </aside>
+    </output>
   );
 }
 

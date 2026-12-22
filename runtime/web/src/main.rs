@@ -91,7 +91,7 @@ fn routes(dist: &Path) -> Router {
             HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
         ))
         .layer(SetResponseHeaderLayer::overriding(
-            header::HeaderName::from_static("integrity-policy"),
+            header::HeaderName::from_static("integrity-policy-report-only"),
             HeaderValue::from_static(
                 "blocked-destinations=(script), endpoints=(\"/.well-known/web-integrity-manifest.json\")",
             ),
@@ -159,7 +159,7 @@ mod tests {
                 "camera=(), microphone=(), geolocation=()"
             );
             assert!(
-                headers["integrity-policy"]
+                headers["integrity-policy-report-only"]
                     .to_str()
                     .unwrap()
                     .contains("blocked-destinations=(script)")
@@ -168,7 +168,7 @@ mod tests {
             assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
             assert!(!headers.contains_key(header::REFERRER_POLICY));
             assert!(!headers.contains_key("permissions-policy"));
-            assert!(!headers.contains_key("integrity-policy"));
+            assert!(!headers.contains_key("integrity-policy-report-only"));
         }
     }
 
