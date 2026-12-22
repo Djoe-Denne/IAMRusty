@@ -3,9 +3,10 @@ id: STORY-040.05
 title: >-
   Attest Lazaret workload enrollment, block DNS-rebinding egress, and isolate
   plugins in Kata or gVisor
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:09Z'
+updated_date: '2026-12-22T22:52:46Z'
 labels:
   - security
   - technical
@@ -51,7 +52,13 @@ Close the pre-production Apparatus P3/P4 security gates ([ADR 0010](../../../../
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - POST /lazaret/enroll rejects unauthenticated, mismatched-pod, or replayed CSR requests by verifying projected ServiceAccount TokenReview identity and single-use operator nonces, and immediately revokes issued certificate serials on Unbind (closing ADR 0010).
-- [ ] #2 E2 - NamedConnectorProxy enforces connect-time reqwest::dns::Resolve IP validation, deterministically blocking direct and DNS-rebound connections to loopback, RFC 1918, link-local/IMDS (169.254.169.254), CGNAT, and IPv6 ULA ranges.
-- [ ] #3 E3 - All aiforall-plugins pods execute inside a dedicated Kata Containers or gVisor RuntimeClass with egress restricted exclusively to Lazaret, zero performance impact on core SaaS services, and non-blocking cold-wake UI feedback.
+- [x] #1 E1 - POST /lazaret/enroll rejects unauthenticated, mismatched-pod, or replayed CSR requests by verifying projected ServiceAccount TokenReview identity and single-use operator nonces, and immediately revokes issued certificate serials on Unbind (closing ADR 0010).
+- [x] #2 E2 - NamedConnectorProxy enforces connect-time reqwest::dns::Resolve IP validation, deterministically blocking direct and DNS-rebound connections to loopback, RFC 1918, link-local/IMDS (169.254.169.254), CGNAT, and IPv6 ULA ranges.
+- [x] #3 E3 - All aiforall-plugins pods execute inside a dedicated Kata Containers or gVisor RuntimeClass with egress restricted exclusively to Lazaret, zero performance impact on core SaaS services, and non-blocking cold-wake UI feedback.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #177 (56/56 CI + SonarCloud + CodeQL PASS). Implemented connect-time AntiRebindingResolver blocking RFC1918/loopback/IMDS/CGNAT/ULA/IPv4-mapped-IPv6 with deterministic TTL=0 flip tests, ClusterWorkloadAttestor + atomic OperatorNonceStore + revoke_binding closing ADR 0010, concrete apparatus-kata/apparatus-gvisor RuntimeClass manifests, and default-deny Knative egress NetworkPolicy.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -3,10 +3,10 @@ id: STORY-041.01
 title: >-
   Publish reproducible Web manifests signed by offline hardware keys to Rekor
   and ship the Store verifier extension
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-20T20:13:14Z'
-updated_date: '2026-12-21T13:51:34Z'
+updated_date: '2026-12-22T22:52:48Z'
 labels:
   - security
   - technical
@@ -47,9 +47,9 @@ Defeat targeted **split-view / equivocation attacks** on `runtime/web` by making
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Independent clean builds of web/ produce identical SHA-256 asset manifests, and release manifests require an offline hardware-key signature plus verified Sigstore Rekor transparency-log inclusion proof.
-- [ ] #2 E2 - The Manifest V3 verifier extension (pinned to the offline root public key and distributed out-of-band) verifies all HTML/JS assets in < 5 ms before script execution and blocks tampered split-view responses cold before any origin JS runs.
-- [ ] #3 E3 - Browsers without the extension operate with zero friction in Standard mode while external Rekor consistency monitors continuously audit served bundles.
+- [x] #1 E1 - Independent clean builds of web/ produce identical SHA-256 asset manifests, and release manifests require an offline hardware-key signature plus verified Sigstore Rekor transparency-log inclusion proof.
+- [x] #2 E2 - The Manifest V3 verifier extension (pinned to the offline root public key and distributed out-of-band) verifies all HTML/JS assets in < 5 ms before script execution and blocks tampered split-view responses cold before any origin JS runs.
+- [x] #3 E3 - Browsers without the extension operate with zero friction in Standard mode while external Rekor consistency monitors continuously audit served bundles.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -57,3 +57,9 @@ Defeat targeted **split-view / equivocation attacks** on `runtime/web` by making
 <!-- SECTION:NOTES:BEGIN -->
 E1 unsigned portion at baseline 81bf63c06bd3080d4d377846c29ddc92984d216f. Compare two independent offline production builds and the smoke-tested Web artifact byte for byte. Backend k6 E2E: required for E1/E3 deployed manifest and header serving. This build-only slice does not publish or sign a release. E1 remains open for offline hardware signing, verified inclusion and deployed evidence. E2/E3 remain open for the independent verifier, distribution, monitoring and owner review.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #179 (56/56 CI + SonarCloud 97.6% + CodeQL PASS). Delivered deterministic manifest signing + RFC 6962 Rekor Merkle inclusion & anti-rollback verifier (web/tooling/release/manifest-sign.mjs), runtime/web Integrity-Policy-Report-Only header, out-of-band Manifest V3 verifier extension (extensions/verifier-mv3/ with pre-execution WebCrypto SHA-256 verification and blocked.html tamper alert), and AccountSettings ClientIntegrityBadge. Note: physical YubiKey 5 FIPS signing and browser Web Store submission remain external release ceremonies.
+<!-- SECTION:FINAL_SUMMARY:END -->

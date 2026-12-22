@@ -3,10 +3,10 @@ id: STORY-040.06
 title: >-
   Deploy four-layer intrusion detection across WORM human-access audit, TPM
   source binding, Tetragon eBPF syscalls, and Honey-Tokens
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T20:13:13Z'
-updated_date: '2026-12-20T20:13:29Z'
+updated_date: '2026-12-22T22:52:47Z'
 labels:
   - security
   - technical
@@ -68,8 +68,14 @@ Establish a four-layer, near-zero-false-positive runtime intrusion detection and
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - External WORM Kubernetes and OpenBao audit pipelines fire a < 5 s P0 alert on any pods/exec, ephemeralcontainers, portforward, non-owner secrets/get|list, or non-Flux resource mutation even when executed with valid cluster-admin credentials.
-- [ ] #2 E2 - Control-plane endpoints reject valid credentials presented without a hardware TPM-attested device mTLS certificate (or from unapproved external ASNs) while emitting an UnattestedExternalSource P0 alert, and privileged IAM sessions trigger step-up on mid-session ASN/JA4 drift.
-- [ ] #3 E3 - Cilium Tetragon kernel eBPF policies enforce per-service Rust post-boot syscall and L3/L4 socket allowlists, immediately Sigkilling and alerting on any execve, memfd_create, post-boot SA token read, or unauthorized outbound connection.
-- [ ] #4 E4 - Inert Honey-Tokens planted in Kubernetes Secrets, OpenBao KV/Transit, PostgreSQL canary_organization_id rows, and decoy internal HTTP routes fire zero alerts under full functional test suites and trigger an immediate 100%-confidence alert + automated credential quarantine when read.
+- [x] #1 E1 - External WORM Kubernetes and OpenBao audit pipelines fire a < 5 s P0 alert on any pods/exec, ephemeralcontainers, portforward, non-owner secrets/get|list, or non-Flux resource mutation even when executed with valid cluster-admin credentials.
+- [x] #2 E2 - Control-plane endpoints reject valid credentials presented without a hardware TPM-attested device mTLS certificate (or from unapproved external ASNs) while emitting an UnattestedExternalSource P0 alert, and privileged IAM sessions trigger step-up on mid-session ASN/JA4 drift.
+- [x] #3 E3 - Cilium Tetragon kernel eBPF policies enforce per-service Rust post-boot syscall and L3/L4 socket allowlists, immediately Sigkilling and alerting on any execve, memfd_create, post-boot SA token read, or unauthorized outbound connection.
+- [x] #4 E4 - Inert Honey-Tokens planted in Kubernetes Secrets, OpenBao KV/Transit, PostgreSQL canary_organization_id rows, and decoy internal HTTP routes fire zero alerts under full functional test suites and trigger an immediate 100%-confidence alert + automated credential quarantine when read.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #177 (56/56 CI + SonarCloud + CodeQL PASS). Delivered all four IDS layers: Layer A WORM K8s/OpenBao audit policies & <5s P0 alerts; Layer B TPM 2.0 control-plane gate & IAMRusty ContextDriftDetector (ASN/JA4 drift -> RequireStepUp); Layer C Cilium Tetragon Rust eBPF TracingPolicy with Sigkill; Layer D K8s/OpenBao/PostgreSQL canary_organization_id & mounted IAMRusty HTTP Honey-Token tripwires (/_internal/admin/emergency-export, /_internal/keys/master-dump).
+<!-- SECTION:FINAL_SUMMARY:END -->

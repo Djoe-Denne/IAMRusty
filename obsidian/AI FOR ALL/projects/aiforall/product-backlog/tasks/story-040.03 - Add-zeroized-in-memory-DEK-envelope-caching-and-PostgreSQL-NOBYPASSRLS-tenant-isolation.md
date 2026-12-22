@@ -3,10 +3,10 @@ id: STORY-040.03
 title: >-
   Add zeroized in-memory DEK envelope caching and PostgreSQL NOBYPASSRLS tenant
   isolation
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:09Z'
-updated_date: '2026-12-21T16:11:14Z'
+updated_date: '2026-12-22T22:52:47Z'
 labels:
   - security
   - technical
@@ -51,8 +51,8 @@ Extend per-organization AEAD envelope encryption (`AAD = organization_id || reso
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Per-tenant AES-256-GCM envelope encryption binds AAD = organization_id || resource_type || resource_id and caches unwrapped DEKs in zeroize-on-drop memory (TTL <= 60 s, evicted immediately on KMS withdrawal), protecting connector and notification secrets without per-row OpenBao RPCs.
-- [ ] #2 E2 - Runtime services connect as DML-only NOBYPASSRLS PostgreSQL roles under FORCE ROW LEVEL SECURITY scalar organization_id policies via transaction-local set_config, preventing cross-tenant reads or writes even if an application query omits an organization filter.
+- [x] #1 E1 - Per-tenant AES-256-GCM envelope encryption binds AAD = organization_id || resource_type || resource_id and caches unwrapped DEKs in zeroize-on-drop memory (TTL <= 60 s, evicted immediately on KMS withdrawal), protecting connector and notification secrets without per-row OpenBao RPCs.
+- [x] #2 E2 - Runtime services connect as DML-only NOBYPASSRLS PostgreSQL roles under FORCE ROW LEVEL SECURITY scalar organization_id policies via transaction-local set_config, preventing cross-tenant reads or writes even if an application query omits an organization filter.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -60,3 +60,9 @@ Extend per-organization AEAD envelope encryption (`AAD = organization_id || reso
 <!-- SECTION:NOTES:BEGIN -->
 E1/E2 partial at 81bf63c06bd3080d4d377846c29ddc92984d216f. Tenant vault and initial Hive integration. Owner mismatch and expiry-task cancellation regressions reproduced then corrected; 16 tests and two compile-fail examples passed. The isolated PostgreSQL 15 fixture proved restricted-role row isolation and single-connection reuse for two tenants against a synthetic schema. The matching fixture was removed. Backend k6 E2E: required for actual roles, provider withdrawal and deployed consumers. Online Transit verification remains mandatory. No production provider cache, migration, deployment, timing or formal proof claimed. Both criteria remain open.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #178 (56/56 CI + SonarCloud 95.7% + CodeQL PASS). Added DekEvictionBus + DekCache::eviction_callback for <50ms custody withdrawal/rotation DEK cache eviction over oodhive:custody:invalidation:v1 and ops/deploy/security/postgres-rls-roles.sql enforcing NOBYPASSRLS DML-only roles and purely scalar FORCE ROW LEVEL SECURITY + leading (organization_id, id) indexes across Hive, Manifesto, and Telegraph.
+<!-- SECTION:FINAL_SUMMARY:END -->

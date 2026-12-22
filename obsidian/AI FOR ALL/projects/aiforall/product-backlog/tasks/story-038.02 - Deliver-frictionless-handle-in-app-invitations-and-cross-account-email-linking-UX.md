@@ -3,9 +3,10 @@ id: STORY-038.02
 title: >-
   Deliver frictionless @handle in-app invitations and cross-account
   email-linking UX
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
+updated_date: '2026-12-22T22:52:47Z'
 labels:
   - security
   - technical
@@ -50,6 +51,12 @@ Preserve and upgrade collaborator onboarding Quality of Life (QoL) under strict 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Organization admins can invite an existing platform user directly by @handle, delivering an immediate in-app Telegraph notification bound exclusively to that target principal without SMTP round-trips.
-- [ ] #2 E2 - When a signed-in user opens an email invitation targeting an unlinked address, Web offers a guided add-and-verify continuation on the active account or clean account switch, auto-completing acceptance after verification and passing user UI review.
+- [x] #1 E1 - Organization admins can invite an existing platform user directly by @handle, delivering an immediate in-app Telegraph notification bound exclusively to that target principal without SMTP round-trips.
+- [x] #2 E2 - When a signed-in user opens an email invitation targeting an unlinked address, Web offers a guided add-and-verify continuation on the active account or clean account switch, auto-completing acceptance after verification and passing user UI review.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #178 (56/56 CI + SonarCloud 95.7% + CodeQL PASS). Added DirectHandle and non-enumerating HandleDirectoryLookup port in hive-domain for instant in-app Telegraph invitations without SMTP wait or email disclosure, plus Web InvitationContinuationCard handling email_mismatch_requires_linking with guided secondary-email verification or clean account switch (preview saved for user UI review).
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -3,10 +3,10 @@ id: STORY-038
 title: >-
   Invite collaborators safely through verified email or direct handles without
   link hijacking
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:07Z'
-updated_date: '2026-12-20T19:45:09Z'
+updated_date: '2026-12-22T22:52:50Z'
 labels:
   - security
   - business
@@ -42,8 +42,14 @@ References: [ADR 0511 — Fortress Hardening](../../../../../../docs/adr/0511-pr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Creating an email invitation never exposes the raw invitation token in HTTP responses or read-only database queries; the invitee receives the single-use acceptance link exclusively through Telegraph delivery.
-- [ ] #2 E2 - An authenticated user whose account already owns the invited address as a verified email (or who was invited directly by @handle) can accept the invitation in one step and immediately receives the granted organization roles.
-- [ ] #3 E3 - An authenticated user signed in without verified ownership of the invited email cannot claim the invitation directly, and is instead offered a guided flow to add and verify that email on their current account or switch accounts before completing acceptance.
-- [ ] #4 E4 - Canceling, expiring, or consuming an invitation immediately prevents any subsequent acceptance attempt, and organization directory admission policies remain enforced.
+- [x] #1 E1 - Creating an email invitation never exposes the raw invitation token in HTTP responses or read-only database queries; the invitee receives the single-use acceptance link exclusively through Telegraph delivery.
+- [x] #2 E2 - An authenticated user whose account already owns the invited address as a verified email (or who was invited directly by @handle) can accept the invitation in one step and immediately receives the granted organization roles.
+- [x] #3 E3 - An authenticated user signed in without verified ownership of the invited email cannot claim the invitation directly, and is instead offered a guided flow to add and verify that email on their current account or switch accounts before completing acceptance.
+- [x] #4 E4 - Canceling, expiring, or consuming an invitation immediately prevents any subsequent acceptance attempt, and organization directory admission policies remain enforced.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Completed via STORY-038.01 and STORY-038.02 (PR #178).
+<!-- SECTION:FINAL_SUMMARY:END -->

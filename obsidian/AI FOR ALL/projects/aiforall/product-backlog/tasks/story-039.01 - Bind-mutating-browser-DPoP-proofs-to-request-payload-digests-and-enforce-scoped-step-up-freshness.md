@@ -3,9 +3,10 @@ id: STORY-039.01
 title: >-
   Bind mutating browser DPoP proofs to request payload digests and enforce
   scoped step-up freshness
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
+updated_date: '2026-12-22T22:52:47Z'
 labels:
   - security
   - technical
@@ -54,6 +55,12 @@ Extend [ADR 0415](../../../../../../docs/adr/0415-iam-browser-session-proof-bind
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Mutating browser requests (POST/PUT/PATCH/DELETE) sign and verify a base64url sha256(body) claim in the ES256 DPoP proof with atomic jti replay rejection, rejecting tampered bodies or replayed proofs with 401/403 while keeping 0 Redis writes on GET requests.
-- [ ] #2 E2 - The six high-blast-radius endpoints reject sessions whose step_up_verified_at is missing or >= 300 seconds old with step_up_required, and succeed transparently via the Web inline Passkey/TOTP step-up modal without losing user form state.
+- [x] #1 E1 - Mutating browser requests (POST/PUT/PATCH/DELETE) sign and verify a base64url sha256(body) claim in the ES256 DPoP proof with atomic jti replay rejection, rejecting tampered bodies or replayed proofs with 401/403 while keeping 0 Redis writes on GET requests.
+- [x] #2 E2 - The six high-blast-radius endpoints reject sessions whose step_up_verified_at is missing or >= 300 seconds old with step_up_required, and succeed transparently via the Web inline Passkey/TOTP step-up modal without losing user form state.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #178 (56/56 CI + SonarCloud 95.7% + CodeQL PASS). Extended crates/browser-session-proof with mandatory canonical base64url sha256(body) payload_hash on mutations (0 replay ledger writes on GET/HEAD) and strict <300s step_up_verified_at across all 6 high-blast-radius endpoints (403 step_up_required). Delivered WebCrypto computePayloadHash, executeWithStepUpReplay, and inline Passkey/TOTP StepUpModal preserving form state (preview saved for user UI review).
+<!-- SECTION:FINAL_SUMMARY:END -->

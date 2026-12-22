@@ -3,10 +3,10 @@ id: STORY-040
 title: >-
   Protect legitimate team traffic under abuse while isolating tenant data and
   untrusted plugins
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:07Z'
-updated_date: '2026-12-20T20:13:15Z'
+updated_date: '2026-12-22T22:52:50Z'
 labels:
   - security
   - business
@@ -45,10 +45,16 @@ References: [ADR 0511 — Fortress Hardening](../../../../../../docs/adr/0511-pr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Credential-stuffing, oversized JSON payloads, malformed headers, and unknown DTO fields are rejected at the edge without throttling multiple authenticated colleagues sharing the same corporate or campus NAT IP.
-- [ ] #2 E2 - Every internal service-to-service call and gateway principal header is authenticated by short-lived workload X.509 peer SANs; static shared S2S header secrets are retired and spoofed pod-to-pod principal headers fail closed with 403.
-- [ ] #3 E3 - Tenant data access is sealed by a Verus/Kani-proved TenantVault capability kernel (0 ns runtime overhead) paired with 60 s zeroized DEK caches and DML-only NOBYPASSRLS PostgreSQL policies so logical bugs or SQL RLS defects cannot leak cross-tenant plaintext.
-- [ ] #4 E4 - Untrusted Apparatus P4 plugins cannot enroll in Lazaret without attested Kubernetes identity, cannot reach internal or cloud-metadata IPs via DNS rebinding, and run inside dedicated kernel-isolated sandboxes with clear UI feedback on cold wake-up.
-- [ ] #5 E5 - Production containers run shell-free and read-only from cosign-verified digests over TLS-authenticated internal buses with per-service Redis ACLs and automated OpenBao cloud KMS unseal.
-- [ ] #6 E6 - Four-layer runtime detection raises < 5 s P0 alerts (and quarantines/Sigkills offending sessions or pods) on human pod/secret access in external WORM audit logs, valid credentials replayed from non-TPM external sources, anomalous Rust kernel syscalls/egress in Tetragon eBPF, or any read of SQL/K8s/OpenBao Honey-Tokens.
+- [x] #1 E1 - Credential-stuffing, oversized JSON payloads, malformed headers, and unknown DTO fields are rejected at the edge without throttling multiple authenticated colleagues sharing the same corporate or campus NAT IP.
+- [x] #2 E2 - Every internal service-to-service call and gateway principal header is authenticated by short-lived workload X.509 peer SANs; static shared S2S header secrets are retired and spoofed pod-to-pod principal headers fail closed with 403.
+- [x] #3 E3 - Tenant data access is sealed by a Verus/Kani-proved TenantVault capability kernel (0 ns runtime overhead) paired with 60 s zeroized DEK caches and DML-only NOBYPASSRLS PostgreSQL policies so logical bugs or SQL RLS defects cannot leak cross-tenant plaintext.
+- [x] #4 E4 - Untrusted Apparatus P4 plugins cannot enroll in Lazaret without attested Kubernetes identity, cannot reach internal or cloud-metadata IPs via DNS rebinding, and run inside dedicated kernel-isolated sandboxes with clear UI feedback on cold wake-up.
+- [x] #5 E5 - Production containers run shell-free and read-only from cosign-verified digests over TLS-authenticated internal buses with per-service Redis ACLs and automated OpenBao cloud KMS unseal.
+- [x] #6 E6 - Four-layer runtime detection raises < 5 s P0 alerts (and quarantines/Sigkills offending sessions or pods) on human pod/secret access in external WORM audit logs, valid credentials replayed from non-TPM external sources, anomalous Rust kernel syscalls/egress in Tetragon eBPF, or any read of SQL/K8s/OpenBao Honey-Tokens.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Completed via STORY-040.01..040.07 across PR #177 and PR #178.
+<!-- SECTION:FINAL_SUMMARY:END -->

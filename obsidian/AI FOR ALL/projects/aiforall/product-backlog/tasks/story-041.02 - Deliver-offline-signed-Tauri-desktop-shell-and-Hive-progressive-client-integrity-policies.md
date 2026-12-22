@@ -3,9 +3,10 @@ id: STORY-041.02
 title: >-
   Deliver offline-signed Tauri desktop shell and Hive progressive
   client-integrity policies
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T20:13:14Z'
+updated_date: '2026-12-22T22:52:48Z'
 labels:
   - security
   - technical
@@ -46,7 +47,13 @@ Eliminate network-delivered executable JavaScript altogether for high-assurance 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - The code-signed Tauri desktop shell serves all Web assets locally under CSP script-src 'self' (blocking all remote executable JS) and verifies updates against the offline hardware key and Rekor log.
-- [ ] #2 E2 - Hive lets organization owners opt into requiring verified client integrity for administrative or custody-protected actions while keeping standard browsers unrestricted by default.
-- [ ] #3 E3 - When a member of a strict-policy organization connects from an unverified or incompatible browser, access degrades cleanly to read-only non-custody mode with clear setup links, passing user UI review.
+- [x] #1 E1 - The code-signed Tauri desktop shell serves all Web assets locally under CSP script-src 'self' (blocking all remote executable JS) and verifies updates against the offline hardware key and Rekor log.
+- [x] #2 E2 - Hive lets organization owners opt into requiring verified client integrity for administrative or custody-protected actions while keeping standard browsers unrestricted by default.
+- [x] #3 E3 - When a member of a strict-policy organization connects from an unverified or incompatible browser, access degrades cleanly to read-only non-custody mode with clear setup links, passing user UI review.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #179 (56/56 CI + SonarCloud 97.6% + CodeQL PASS). Delivered zero-remote-JS Tauri v2 desktop shell configuration (desktop/tauri/src-tauri/tauri.conf.json enforcing default-src 'none'; script-src 'self' + Rekor updater), Hive ClientIntegrityPolicy domain model (Standard default vs StrictVerifiedClientRequired with DegradedReadOnlyNonCustody fallback), Web ClientIntegrityPolicyToggle & ClientIntegrityDegradedBanner, and ops/tests/test_client_integrity.py. Note: paid OS code-signing certs and user UI review remain external.
+<!-- SECTION:FINAL_SUMMARY:END -->

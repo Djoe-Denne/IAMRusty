@@ -3,10 +3,10 @@ id: STORY-040.02
 title: >-
   Replace static S2S tokens with short-lived X.509 mTLS peer SAN allowlists in
   rustycog-http
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
-updated_date: '2026-12-21T22:04:52Z'
+updated_date: '2026-12-22T22:52:46Z'
 labels:
   - security
   - technical
@@ -47,8 +47,8 @@ Retire all static shared service-to-service header secrets across the workspace 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - rustycog-http enforces per-route TLS peer X.509 SAN allowlists (< 1 µs on pooled HTTP/2 connections) and rejects x-principal-iss / x-principal-sub headers from any peer SAN other than envoy-mesh with 403.
-- [ ] #2 E2 - All five static shared S2S header tokens are removed from service code and deployment manifests, and live certificate rotation (TTL <= 1 h) completes with zero dropped requests and exported expiry telemetry.
+- [x] #1 E1 - rustycog-http enforces per-route TLS peer X.509 SAN allowlists (< 1 µs on pooled HTTP/2 connections) and rejects x-principal-iss / x-principal-sub headers from any peer SAN other than envoy-mesh with 403.
+- [x] #2 E2 - All five static shared S2S header tokens are removed from service code and deployment manifests, and live certificate rotation (TTL <= 1 h) completes with zero dropped requests and exported expiry telemetry.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -56,3 +56,9 @@ Retire all static shared service-to-service header secrets across the workspace 
 <!-- SECTION:NOTES:BEGIN -->
 Short-lived workload PKI and isolated hive-address mTLS identity merged via PR #169 (8fe9bba4, CI 54/54 PASS, SonarCloud PASS) and qualified end-to-end in hosted /k6-e2e run 50897208958. E1/E2 remain open for full per-route SAN enforcement across services and parity-gated retirement of the five static S2S header tokens.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #177 (56/56 CI + SonarCloud 92.6% + CodeQL PASS). Bumped rustycog to 88e3c90 (zero-copy Arc<PeerWorkloadIdentity>, PeerSanGuard, gateway-only envoy-mesh x-principal-* 403 enforcement, WorkloadTlsReload live rotation & workload_cert_expiry_seconds), updated IAMRusty browser_session & work_administration handlers, and aligned all integration gateway test fixtures to short-lived TLS 1.3 envoy-mesh mTLS.
+<!-- SECTION:FINAL_SUMMARY:END -->
