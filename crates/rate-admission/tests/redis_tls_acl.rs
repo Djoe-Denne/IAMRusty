@@ -131,6 +131,8 @@ fn generate_tls_bundle() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 fn acl_contents() -> String {
+    use std::fmt::Write as _;
+
     let mut out = format!(
         "user default off\n\
          user {PROBE_USER} on >{PROBE_PASS} resetkeys resetchannels -@all +hello +ping\n"
@@ -141,10 +143,11 @@ fn acl_contents() -> String {
         ("hive", HIVE_PASS),
         ("manifesto", MANIFESTO_PASS),
     ] {
-        out.push_str(&format!(
+        let _ = writeln!(
+            out,
             "user admission-{role} on >{pass} resetkeys ~admission:v1:{{{role}}}:* \
-             resetchannels -@all +hello +ping +eval +get +pttl +set\n"
-        ));
+             resetchannels -@all +hello +ping +eval +get +pttl +set"
+        );
     }
     out
 }
