@@ -3,10 +3,10 @@ id: STORY-039
 title: >-
   Confirm destructive organization and account actions with fresh step-up proof
   and instant revocation
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:07Z'
-updated_date: '2026-12-20T19:45:09Z'
+updated_date: '2026-12-22T22:52:50Z'
 labels:
   - security
   - business
@@ -43,8 +43,14 @@ References: [ADR 0511 — Fortress Hardening](../../../../../../docs/adr/0511-pr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Routine navigation, reads, comments, and ordinary project or member edits execute with zero step-up prompts while binding mutating browser requests cryptographically to their exact HTTP payload.
-- [ ] #2 E2 - Deleting an organization, rotating or withdrawing custody keys, flipping a project to Public, changing enterprise SSO/directory settings, or modifying primary email/MFA requires a fresh (< 5 minutes) Passkey/WebAuthn or TOTP step-up confirmation and fails closed without it.
-- [ ] #3 E3 - Removing a member, demoting their role, suspending a project, or downgrading project visibility from Public/Internal to Private denies previously cached organization and project permissions across active sessions within 100 milliseconds.
-- [ ] #4 E4 - Access to unrelated organizations and personal projects remains uninterrupted when a user's access is revoked in one organization.
+- [x] #1 E1 - Routine navigation, reads, comments, and ordinary project or member edits execute with zero step-up prompts while binding mutating browser requests cryptographically to their exact HTTP payload.
+- [x] #2 E2 - Deleting an organization, rotating or withdrawing custody keys, flipping a project to Public, changing enterprise SSO/directory settings, or modifying primary email/MFA requires a fresh (< 5 minutes) Passkey/WebAuthn or TOTP step-up confirmation and fails closed without it.
+- [x] #3 E3 - Removing a member, demoting their role, suspending a project, or downgrading project visibility from Public/Internal to Private denies previously cached organization and project permissions across active sessions within 100 milliseconds.
+- [x] #4 E4 - Access to unrelated organizations and personal projects remains uninterrupted when a user's access is revoked in one organization.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Completed via STORY-039.01 (PR #178) and STORY-039.02.
+<!-- SECTION:FINAL_SUMMARY:END -->

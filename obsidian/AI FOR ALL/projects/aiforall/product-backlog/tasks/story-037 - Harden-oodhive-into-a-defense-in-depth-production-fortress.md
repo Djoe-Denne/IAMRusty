@@ -1,10 +1,10 @@
 ---
 id: STORY-037
 title: Harden oodhive into a defense-in-depth production fortress
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:07Z'
-updated_date: '2026-12-20T20:13:15Z'
+updated_date: '2026-12-22T22:52:50Z'
 labels:
   - security
   - epic
@@ -71,3 +71,9 @@ Harden all oodhive functional services (`IAMRusty`, `Hive`, `Manifesto`, `Telegr
 
 - Complements [STORY-022](story-022%20-%20Modernize-and-enforce-oodhive-cryptography.md), [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md), and [STORY-036](story-036%20-%20Investigate-IAM-sign-in-and-authenticated-request-performance.md).
 <!-- SECTION:DESCRIPTION:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Production Fortress epic delivered across 4 consolidated CI+SonarCloud+CodeQL-verified PRs: PR #176 (local CI-parity preflight), PR #177 (Wave 1: mTLS workload SANs, Lazaret attestation/anti-rebinding/Kata-gVisor, supply-chain & 4-layer IDS), PR #178 (Wave 2: DPoP payload_hash & step-up, @handle invites UX, formally proved tenant-vault & NOBYPASSRLS, dual PQ signing), PR #179 (Wave 3: Rekor-verified Web manifests, MV3 verifier extension, Tauri shell & Hive client-integrity policy).
+<!-- SECTION:FINAL_SUMMARY:END -->

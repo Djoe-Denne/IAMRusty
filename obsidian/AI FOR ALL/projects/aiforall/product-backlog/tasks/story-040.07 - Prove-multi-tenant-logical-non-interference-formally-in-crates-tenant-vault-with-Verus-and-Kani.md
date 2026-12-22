@@ -3,9 +3,10 @@ id: STORY-040.07
 title: >-
   Prove multi-tenant logical non-interference formally in crates/tenant-vault
   with Verus and Kani
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T20:13:14Z'
+updated_date: '2026-12-22T22:52:47Z'
 labels:
   - security
   - technical
@@ -50,6 +51,12 @@ Eliminate logical cross-tenant data leakage by construction at compile and verif
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Protected tenant data and DEK APIs require a compile-time sealed VerifiedTenantCap<OrgGhost> token minted solely by the authorization boundary, adding 0 ns of runtime overhead.
-- [ ] #2 E2 - Verus (Z3) and Kani CI gates formally prove memory/DEK non-interference, mandatory AAD = org_id || resource_type || resource_id binding, and SQL set_config transaction scoping across crates/tenant-vault, backed by negative mutation self-tests that fail verification when cross-tenant leakage is injected.
+- [x] #1 E1 - Protected tenant data and DEK APIs require a compile-time sealed VerifiedTenantCap<OrgGhost> token minted solely by the authorization boundary, adding 0 ns of runtime overhead.
+- [x] #2 E2 - Verus (Z3) and Kani CI gates formally prove memory/DEK non-interference, mandatory AAD = org_id || resource_type || resource_id binding, and SQL set_config transaction scoping across crates/tenant-vault, backed by negative mutation self-tests that fail verification when cross-tenant leakage is injected.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #178 (56/56 CI + SonarCloud 95.7% + CodeQL PASS). Added Verus SMT non-interference theorems, Kani bounded model-checking harnesses, adversarial RLS-bypass AEAD rejection tests in crates/tenant-vault/src/formal_proofs.rs, and ops/ci/tenant_vault_proof.py --verify-mutations CI gate + ops/tests/test_tenant_vault_proof.py.
+<!-- SECTION:FINAL_SUMMARY:END -->

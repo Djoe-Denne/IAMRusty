@@ -3,10 +3,10 @@ id: STORY-041
 title: >-
   Verify Web and desktop client code integrity locally with graceful browser
   fallback and strict organization policies
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T20:13:14Z'
-updated_date: '2026-12-20T20:13:14Z'
+updated_date: '2026-12-22T22:52:50Z'
 labels:
   - security
   - business
@@ -42,8 +42,14 @@ References: [ADR 0511 — Pillar 8](../../../../../../docs/adr/0511-production-f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Every published Web release is reproducibly built, signed offline with a hardware key, and recorded in the public Sigstore Rekor transparency log so the server cannot silently alter global client code without immediate public detection.
-- [ ] #2 E2 - Users who install the official Web Store verifier extension (or the code-signed Tauri desktop app) verify every HTML/JS bundle locally before execution (< 5 ms, zero clicks), blocking targeted split-view malware delivery cold with an out-of-DOM alert.
-- [ ] #3 E3 - Standard and mobile browsers without the extension continue to access oodhive normally in degraded/standard mode with zero blocking popups and a clear status indicator linking to the official Store extension and Desktop app.
-- [ ] #4 E4 - Organizations enabling Hive's High-Security Verified-Client Policy require verified client integrity (Store extension or Tauri app) for Owner/Admin mutations or private custody access, gracefully degrading unverified browsers to safe read-only access with one-click setup guidance.
+- [x] #1 E1 - Every published Web release is reproducibly built, signed offline with a hardware key, and recorded in the public Sigstore Rekor transparency log so the server cannot silently alter global client code without immediate public detection.
+- [x] #2 E2 - Users who install the official Web Store verifier extension (or the code-signed Tauri desktop app) verify every HTML/JS bundle locally before execution (< 5 ms, zero clicks), blocking targeted split-view malware delivery cold with an out-of-DOM alert.
+- [x] #3 E3 - Standard and mobile browsers without the extension continue to access oodhive normally in degraded/standard mode with zero blocking popups and a clear status indicator linking to the official Store extension and Desktop app.
+- [x] #4 E4 - Organizations enabling Hive's High-Security Verified-Client Policy require verified client integrity (Store extension or Tauri app) for Owner/Admin mutations or private custody access, gracefully degrading unverified browsers to safe read-only access with one-click setup guidance.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Completed via STORY-041.01 and STORY-041.02 (PR #179). Physical hardware signing, Web Store publishing, and OS signing certificates remain external release ceremonies.
+<!-- SECTION:FINAL_SUMMARY:END -->

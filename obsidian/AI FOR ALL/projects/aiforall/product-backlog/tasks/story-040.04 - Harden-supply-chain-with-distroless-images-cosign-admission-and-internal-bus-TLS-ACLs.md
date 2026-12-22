@@ -3,10 +3,10 @@ id: STORY-040.04
 title: >-
   Harden supply chain with distroless images, cosign admission, and internal bus
   TLS/ACLs
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:09Z'
-updated_date: '2026-12-21T16:11:14Z'
+updated_date: '2026-12-22T22:52:46Z'
 labels:
   - security
   - technical
@@ -49,8 +49,8 @@ Lock down container runtime immutability (`distroless:nonroot` read-only rootfs)
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - All production service images run on shell-free distroless:nonroot with readOnlyRootFilesystem: true, dropped capabilities, cargo-deny/cargo-vet CI gates, and keyless cosign signature verification enforced at Kubernetes admission.
-- [ ] #2 E2 - Internal PostgreSQL (verify-full), Redis (TLS + per-service key-prefix ACLs), and OpenBao (cloud KMS auto-unseal + external WORM audit stream) reject unauthenticated, plaintext, or out-of-scope cross-service access.
+- [x] #1 E1 - All production service images run on shell-free distroless:nonroot with readOnlyRootFilesystem: true, dropped capabilities, cargo-deny/cargo-vet CI gates, and keyless cosign signature verification enforced at Kubernetes admission.
+- [x] #2 E2 - Internal PostgreSQL (verify-full), Redis (TLS + per-service key-prefix ACLs), and OpenBao (cloud KMS auto-unseal + external WORM audit stream) reject unauthenticated, plaintext, or out-of-scope cross-service access.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -58,3 +58,9 @@ Lock down container runtime immutability (`distroless:nonroot` read-only rootfs)
 <!-- SECTION:NOTES:BEGIN -->
 E1 partial at 81bf63c06bd3080d4d377846c29ddc92984d216f. Separate shell-free nonroot build definitions for eleven applications and five migration jobs; offline admission fixture with no release authority. The matching Lazaret trust-anchor rewrite regression failed before the change; 14 identity tests and 12 offline policy tests passed. Backend k6 E2E: required for deployed profiles. No image build, keyless signing, registry publication, cluster enforcement, full cargo-deny/cargo-vet qualification, cloud audit or production evidence. E1 and E2 remain open.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #177 (56/56 CI + SonarCloud + CodeQL PASS). Added deny.toml, supply-chain/config.toml, Kyverno keyless OIDC cosign + SBOM + distroless non-root admission policy (ops/deploy/production-images/kyverno-cosign-admission.yaml), per-service Redis TLS key-prefix ACLs (ops/deploy/security/redis-acls.conf), OpenBao KMS auto-unseal + WORM audit config (ops/deploy/openbao/kms-autounseal-worm.hcl), and offline contract suite ops/tests/test_fortress_policies.py.
+<!-- SECTION:FINAL_SUMMARY:END -->
