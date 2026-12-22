@@ -3,10 +3,10 @@ id: STORY-040.01
 title: >-
   Enforce Envoy L7 protocol guards, NAT-safe principal rate budgets, closed
   Serde DTOs, and SQL timeouts
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
-updated_date: '2026-12-21T22:04:52Z'
+updated_date: '2026-12-22T19:54:43Z'
 labels:
   - security
   - technical
@@ -50,7 +50,7 @@ Harden the external L7 perimeter and application request parsers across all serv
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 E1 - Envoy rejects headers with underscores, unknown :authority hosts, and JSON bodies exceeding per-route max_request_bytes caps across local, CI, and Helm deployment profiles.
-- [ ] #2 E2 - Distributed rate limiting throttles anonymous /auth/* floods by IP/subnet before Argon2id work while allowing concurrent authenticated principals behind a single shared NAT IP to operate unthrottled within their per-principal budgets.
+- [x] #2 E2 - Distributed rate limiting throttles anonymous /auth/* floods by IP/subnet before Argon2id work while allowing concurrent authenticated principals behind a single shared NAT IP to operate unthrottled within their per-principal budgets.
 - [x] #3 E3 - All public Rust HTTP request DTOs enforce #[serde(deny_unknown_fields)] and collection bounds (passing ADR 0510 contract proof), and runtime PostgreSQL pools enforce statement_timeout = 3s.
 <!-- AC:END -->
 
@@ -62,4 +62,6 @@ Delivery baseline 81bf63c06bd3080d4d377846c29ddc92984d216f. Backend k6 E2E: requ
 E1 verified on PR #164 (merged as 82527aae): CI 50838476176/1 (56/56 PASS, Sonar PASS) and hosted full k6 E2E run 50845155059 (all 6 Kind shards + edge-request-limits + Allure merge + verify-current PASS on merge 56925c43). E3 (closed Serde DTOs, nested bounds, RustyCog 33f619af runtime PostgreSQL statement_timeout=3s / idle_in_transaction_session_timeout=5s, and smoke/request-shape.js) staged on feat/story-040-01-runtime-dto awaiting CI and deployed k6 verification. E2 (distributed NAT-safe Redis quotas) remains open.
 
 E3 verified and merged on master via PR #168 (c33b5e4f, CI 50901249851 54/54 PASS, SonarCloud 98.5% new coverage / 0 code smells, ADR 0510 contract proof 42/5/8/8, RustyCog 33f619af statement_timeout=3s / idle_in_transaction_session_timeout=5s, and hosted /k6-e2e run 50906203659 6/6 Kind shards PASS including smoke/request-shape.js + Allure PASS + verify-current PASS). E2 remains open on Draft PR #171 pending shared Redis TLS + ACL deployment wiring.
+
+PR #171 merged into origin/master at 93ef07596a08ffa32d9463d34ed7c4e3d089b6ab (E2 shared Redis TLS + per-service ACL admission and NAT-safe per-principal budgets). Verified full CI 51027249701 (58/58 PASS), SonarCloud OK (95.2% new coverage, 0 code smells, 0.0% duplication), CodeQL PASS, and hosted 6-shard Kind /k6-e2e campaign 51030672569 PASS (6/6 shards, 21 cases, 709/709 checks, including auth-shared-nat-admission). All three acceptance criteria (E1-E3) are verified on master.
 <!-- SECTION:NOTES:END -->
