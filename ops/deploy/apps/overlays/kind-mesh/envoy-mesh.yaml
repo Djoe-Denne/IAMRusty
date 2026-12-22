@@ -219,6 +219,14 @@ data:
                               match: {prefix: /hive/internal/directory/}
                               direct_response: {status: 404}
                               typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_hive_authorization
+                              match: {prefix: /hive/internal/authorization/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_manifesto_authorization
+                              match: {prefix: /manifesto/internal/authorization/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
                             - match:
                                 prefix: "/iam/"
                               route:

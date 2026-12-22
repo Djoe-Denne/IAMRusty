@@ -87,7 +87,14 @@ class PkiInputsTests(unittest.TestCase):
                 with self.subTest(role=role):
                     self.assertIn("subjectAltName=" + ",".join(sans), signed[role])
                     self.assertIn("basicConstraints=critical,CA:FALSE", signed[role])
-                    client_only = role in ("hive-address", "hive-fence", "hive-provisioning", "manifesto-access")
+                    client_only = role in (
+                        "hive-address",
+                        "hive-fence",
+                        "hive-provisioning",
+                        "manifesto-access",
+                        "sentinel-projection",
+                        "manifesto-authz",
+                    )
                     usage = "clientAuth" if client_only else "serverAuth,clientAuth"
                     self.assertIn("extendedKeyUsage=" + usage, signed[role])
             self.assertFalse(any(path.is_dir() for path in root.iterdir()))

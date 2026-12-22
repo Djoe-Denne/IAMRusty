@@ -247,7 +247,12 @@ class ShippedScenarioTests(unittest.TestCase):
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",
                                  "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
-            if case["id"] in {"auth-work-organizations", "auth-organization-custody", "auth-shared-nat-admission"}:
+            if case["id"] in {
+                "auth-work-organizations",
+                "auth-organization-custody",
+                "auth-shared-nat-admission",
+                "auth-instant-revocation",
+            }:
                 fixture = directory / "work-organizations.json"
                 tenant_input = {
                     "run_id": RUN, "organization": "00000000-0000-4000-8000-000000000003",
@@ -256,7 +261,7 @@ class ShippedScenarioTests(unittest.TestCase):
                     "other": {"id": "00000000-0000-4000-8000-000000000002",
                               "email": f"{RUN}-owner-attested@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
                 }
-                if case["id"] == "auth-shared-nat-admission":
+                if case["id"] in {"auth-shared-nat-admission", "auth-instant-revocation"}:
                     tenant_input.pop("organization")
                 if case["id"] == "auth-organization-custody":
                     tenant_input.pop("organization")

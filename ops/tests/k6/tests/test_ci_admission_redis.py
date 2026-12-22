@@ -30,7 +30,18 @@ class AdmissionRedisTests(unittest.TestCase):
             self.assertIn(f"~admission:v1:{{{service}}}:*", rule)
             self.assertIn("-@all +hello +ping +eval +get +pttl +set", rule)
             self.assertNotIn("flush", rule.lower())
-        self.assertEqual(len({fixture.probe_password, *fixture.passwords.values()}), 5)
+        hive_authz, = [line for line in lines if line.startswith("user authz-hive ")]
+        self.assertIn("&authz:v1:wake:hive -@all +hello +ping +publish +subscribe +unsubscribe", hive_authz)
+        self.assertNotIn("authz:v1:wake:manifesto", hive_authz)
+        manifesto_authz, = [line for line in lines if line.startswith("user authz-manifesto ")]
+        self.assertIn(
+            "&authz:v1:wake:hive &authz:v1:wake:manifesto -@all +hello +ping +publish +subscribe +unsubscribe",
+            manifesto_authz,
+        )
+        self.assertEqual(
+            len({fixture.probe_password, *fixture.passwords.values(), *fixture.authz_passwords.values()}),
+            7,
+        )
 
     def test_redis_options_harden_configmap_and_deployment_in_place(self):
         fixture = ar.AdmissionRedis(RUN)
@@ -76,6 +87,7 @@ class AdmissionRedisTests(unittest.TestCase):
         self.assertEqual(set(created), {
             f"k6-{RUN}-redis-acl",
             *(f"k6-{RUN}-admission-{svc}" for svc in ar.SERVICES),
+            *(f"k6-{RUN}-authz-{svc}" for svc in ar.AUTHZ_SERVICES),
         })
         for svc in ar.SERVICES:
             self.assertEqual(len(created[f"k6-{RUN}-admission-{svc}"]["key"]), 32)

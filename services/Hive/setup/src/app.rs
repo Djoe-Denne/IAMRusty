@@ -177,26 +177,18 @@ impl Application {
             OpenFgaPermissionChecker::new(config.openfga.clone())
                 .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration: {e}"))?,
         );
-        let writer = Arc::new(WriterAdministration(db_write.clone()));
-        let directory_enrollment =
-            enrollment_coordinator(&config, writer.clone(), overrides.iam_enrollment_fence)
-                .await?
-                .map(Arc::new);
-        let directory_policy = Arc::new(DirectoryPolicy {
-            budget: organization_budget.clone(),
-            writer: writer.clone(),
-            peers: directory_peers(&config, directory_enrollment.clone(), overrides.directory)
-                .await?,
-            uncached: raw_checker.clone(),
-            policy: principal_policy.clone(),
-        });
-        let work_administration = WorkAdministrationHandler {
-            budget: organization_budget.clone(),
-            iam: work_client(&config, overrides.iam_work_connections)?,
-            writer,
-            uncached: raw_checker.clone(),
-            policy: principal_policy.clone(),
-        };
+        let (directory_enrollment, directory_policy, work_administration) =
+            setup_directory_and_work(
+                &config,
+                &db_write,
+                &organization_budget,
+                &raw_checker,
+                &principal_policy,
+                overrides.iam_enrollment_fence,
+                overrides.directory,
+                overrides.iam_work_connections,
+            )
+            .await?;
 
         // Setup event publisher for Telegraph + sentinel-sync communication
         let signaled = hive_publisher(&config).await?;
@@ -415,6 +407,45 @@ impl Application {
             tracing::error!("Failed to stop Hive outbox dispatcher: {e}");
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn setup_directory_and_work(
+    config: &AppConfig,
+    db_write: &Arc<sea_orm::DatabaseConnection>,
+    organization_budget: &SharedBudget,
+    raw_checker: &Arc<dyn PermissionChecker>,
+    principal_policy: &Arc<rustycog::permission::PrincipalPolicy>,
+    iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>>,
+    directory: Option<Arc<dyn DirectoryClient>>,
+    iam_work_connections: Option<Arc<dyn IamWorkConnectionClient>>,
+) -> Result<
+    (
+        Option<Arc<DirectoryEnrollmentCoordinator>>,
+        Arc<DirectoryPolicy>,
+        WorkAdministrationHandler,
+    ),
+    Error,
+> {
+    let writer = Arc::new(WriterAdministration(db_write.clone()));
+    let directory_enrollment = enrollment_coordinator(config, writer.clone(), iam_enrollment_fence)
+        .await?
+        .map(Arc::new);
+    let directory_policy = Arc::new(DirectoryPolicy {
+        budget: organization_budget.clone(),
+        writer: writer.clone(),
+        peers: directory_peers(config, directory_enrollment.clone(), directory).await?,
+        uncached: raw_checker.clone(),
+        policy: principal_policy.clone(),
+    });
+    let work_administration = WorkAdministrationHandler {
+        budget: organization_budget.clone(),
+        iam: work_client(config, iam_work_connections)?,
+        writer,
+        uncached: raw_checker.clone(),
+        policy: principal_policy.clone(),
+    };
+    Ok((directory_enrollment, directory_policy, work_administration))
 }
 
 /// Setup database connection
@@ -787,10 +818,10 @@ fn setup_authorization(
         wake.clone(),
     ));
     let verifier = Arc::new(
-        DnsSanPeerVerifier::new(
+        DnsSanPeerVerifier::for_auth_config(
             authz.sentinel_san.clone(),
             authz.manifesto_san.clone(),
-            &[&config.auth.mesh.trusted_gateway_san],
+            &config.auth,
         )
         .map_err(|_| Error::msg("Invalid Hive authorization peer SAN configuration"))?,
     );

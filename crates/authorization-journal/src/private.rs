@@ -96,6 +96,23 @@ impl DnsSanPeerVerifier {
             manifesto_san,
         })
     }
+
+    /// Construct a peer verifier using the service's auth configuration to forbid
+    /// reusing the configured mesh proxy SAN as a private authorization peer identity.
+    ///
+    /// # Errors
+    /// Rejects malformed DNS names, duplicate role identities, or reuse of a forbidden SAN.
+    pub fn for_auth_config(
+        sentinel_san: String,
+        manifesto_san: Option<String>,
+        auth: &rustycog::config::AuthConfig,
+    ) -> Result<Self, Error> {
+        Self::new(
+            sentinel_san,
+            manifesto_san,
+            &[&auth.mesh.trusted_gateway_san],
+        )
+    }
 }
 
 fn single_valid_dns_san(der: &[u8]) -> Option<String> {

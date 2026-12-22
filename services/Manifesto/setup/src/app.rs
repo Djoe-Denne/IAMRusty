@@ -278,17 +278,13 @@ impl Application {
         let checker = project_checker(db_write.clone(), directory, permission_checker);
         let state = AppState::new(command_service, user_id_extractor, checker);
 
-        let readiness = Arc::new(
-            ReadinessProbe::new("manifesto")
-                .with_database(db_write)
-                .with_publisher(publisher_status, publisher_transport)
-                .with_consumer(
-                    consumer_status,
-                    apparatus_event_consumer
-                        .as_ref()
-                        .map(|consumer| consumer.inner()),
-                )
-                .with_liveness("apparatus_runtime", apparatus_runtime.live_flag()),
+        let readiness = build_readiness(
+            db_write,
+            publisher_status,
+            publisher_transport,
+            consumer_status,
+            apparatus_event_consumer.as_ref(),
+            &apparatus_runtime,
         );
 
         tracing::info!("Manifesto application initialized successfully");
@@ -512,6 +508,26 @@ impl Application {
     }
 }
 
+fn build_readiness(
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    publisher_status: ComponentStatus,
+    publisher_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
+    consumer_status: ComponentStatus,
+    apparatus_event_consumer: Option<&Arc<ApparatusEventConsumer>>,
+    apparatus_runtime: &ApparatusRuntimeHandle,
+) -> Arc<ReadinessProbe> {
+    Arc::new(
+        ReadinessProbe::new("manifesto")
+            .with_database(db_write)
+            .with_publisher(publisher_status, publisher_transport)
+            .with_consumer(
+                consumer_status,
+                apparatus_event_consumer.map(|consumer| consumer.inner()),
+            )
+            .with_liveness("apparatus_runtime", apparatus_runtime.live_flag()),
+    )
+}
+
 fn setup_auth_extractors(config: &AppConfig) -> Result<AuthExtractors, Error> {
     let user_id_extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
         config.auth.clone(),
@@ -724,7 +740,6 @@ mod setup_authorization_tests {
         config.openfga.store_id = "store-test".into();
         config.openfga.authorization_model_id = Some("model-test".into());
         config.openfga.cache_ttl_seconds = Some(15);
-        config.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
         config
     }
 
@@ -872,12 +887,8 @@ fn setup_authorization(
         wake.clone(),
     ));
     let verifier = Arc::new(
-        DnsSanPeerVerifier::new(
-            authz.sentinel_san.clone(),
-            None,
-            &[&config.auth.mesh.trusted_gateway_san],
-        )
-        .map_err(|_| Error::msg("Invalid Manifesto authorization peer SAN configuration"))?,
+        DnsSanPeerVerifier::for_auth_config(authz.sentinel_san.clone(), None, &config.auth)
+            .map_err(|_| Error::msg("Invalid Manifesto authorization peer SAN configuration"))?,
     );
     let routes = manifesto_routes(binding.clone(), verifier, projection)
         .map_err(|_| Error::msg("Invalid Manifesto private authorization routes"))?;
