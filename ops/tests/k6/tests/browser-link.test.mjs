@@ -281,3 +281,40 @@ test('helper rejects non-callback destinations and arbitrary LINK stages before 
   assert.throws(() => client.githubLink('unknown', 'offline-invalid'), /BROWSER_LINK_STAGE_INVALID/);
   assert.equal(result.calls.length, 0);
 });
+
+test('mutating browser-session requests serialize the body once so payload_hash matches wire bytes', async () => {
+  const result = await loadScenario();
+  const captured = [];
+  const originalRequest = globalThis.__linkHttp.request.bind(globalThis.__linkHttp);
+  globalThis.__linkHttp.request = (method, url, body, options) => {
+    if (url.endsWith('/session-challenge')) {
+      return { status: 200, headers: { 'Cache-Control': 'no-store' }, body: '{}',
+        json: () => ({ nonce: 'once-nonce', key_id: 'key', expires_in: 60 }) };
+    }
+    if (url.endsWith('/private-content')) {
+      captured.push({ body, dpop: options.headers.DPoP });
+      return { status: 200, headers: { 'Cache-Control': 'no-store' }, body: '{}', json: () => ({}) };
+    }
+    return originalRequest(method, url, body, options);
+  };
+  const client = await result.helper.browserSession(origin);
+  let calls = 0;
+  const unstableMap = {
+    toJSON() {
+      calls += 1;
+      return calls % 2 === 1 ? { record: 'rec-1', revision: 2 } : { revision: 2, record: 'rec-1' };
+    },
+  };
+  await client.resource('POST', '/manifesto/api/projects/p/private-content',
+    { action: 'search', reference: unstableMap }, 'unstable-resource');
+  await client.workReference('/manifesto/api/projects/p/private-content',
+    { action: 'search', reference: unstableMap }, 'unstable-work-ref', 'op-1');
+  assert.equal(calls, 2);
+  assert.equal(captured.length, 2);
+  for (const item of captured) {
+    const claims = JSON.parse(Buffer.from(item.dpop.split('.')[1], 'base64url'));
+    const expected = Buffer.from(await crypto.subtle.digest('SHA-256', Buffer.from(item.body, 'utf8')))
+      .toString('base64url');
+    assert.equal(claims.payload_hash, expected);
+  }
+});

@@ -142,11 +142,12 @@ export async function browserSession(origin, fixtureSessionCookie) {
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const jwk = await browserPublicJwk(keys.publicKey);
 
-  function send(method, path, body, name, proof, operationId) {
+  function send(method, path, body, name, proof, operationId, rawBody) {
     const longRequest = path === '/iam/api/browser/logout'
       || body?.action === 'confirm'
       || path.endsWith('/private-content');
-    return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
+    const serialized = rawBody !== undefined ? rawBody : (body === undefined ? null : JSON.stringify(body));
+    return http.request(method, `${origin}${path}`, serialized, {
       jar, redirects: 0, timeout: longRequest ? '15s' : '5s',
       responseType: 'text', tags: { name },
       headers: {
@@ -179,9 +180,9 @@ export async function browserSession(origin, fixtureSessionCookie) {
       htm: method, htu: `${origin}${path}`, iat: Math.floor(Date.now() / 1000),
       jti: crypto.randomUUID(), nonce: challenge.nonce,
     };
+    const serialized = body === undefined ? undefined : JSON.stringify(body);
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-      const serialized = body === undefined ? '' : JSON.stringify(body);
-      const digest = await crypto.subtle.digest('SHA-256', bytes(serialized));
+      const digest = await crypto.subtle.digest('SHA-256', bytes(serialized ?? ''));
       claims.payload_hash = encoding.b64encode(digest, 'rawurl');
     }
     const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part(claims)}`;
@@ -189,12 +190,14 @@ export async function browserSession(origin, fixtureSessionCookie) {
       { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes(unsigned));
     if (signature.byteLength !== 64) throw new Error('BROWSER_SIGNATURE_INVALID');
     return { method, path, proof: `${unsigned}.${encoding.b64encode(signature, 'rawurl')}`,
+      body, serialized,
       // Conservative lower bound, measured before sending the challenge.
       validUntil: issuedBefore + challenge.expires_in * 1000 };
   }
 
   function submit(prepared, body, name) {
-    return send(prepared.method, prepared.path, body, name, prepared.proof);
+    const rawBody = body === prepared.body ? prepared.serialized : undefined;
+    return send(prepared.method, prepared.path, body, name, prepared.proof, undefined, rawBody);
   }
 
   async function operation(operation, method, path, body, name, pending = false) {
@@ -241,7 +244,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
     },
     async workReference(path, body, name, operationId) {
       const request = await prepare('request', 'POST', path, name, false, body);
-      return spacedCheck(() => send('POST', path, body, name, request.proof, operationId));
+      return spacedCheck(() => send('POST', path, body, name, request.proof, operationId, request.serialized));
     },
     githubLink(stage, name) {
       if (!['start', 'complete', 'confirm'].includes(stage)) throw new Error('BROWSER_LINK_STAGE_INVALID');

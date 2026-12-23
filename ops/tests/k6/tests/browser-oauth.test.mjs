@@ -190,6 +190,36 @@ test('bodyless account GET reaches fetch across the k6 evaluate boundary', async
   assert.equal(requests[0].headers.has('DPoP'), false);
 });
 
+test('signed browserOAuth requests transmit the exact serialized bytes covered by payload_hash', async (t) => {
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/challenge')) {
+      return new Response(JSON.stringify({ nonce: 'n1', key_id: 'k1', expires_in: 60 }),
+        { status: 200, headers: { 'Cache-Control': 'no-store' } });
+    }
+    sent.push({ body: options.body, dpop: options.headers.DPoP });
+    return new Response(JSON.stringify({ ok: true }),
+      { status: 200, headers: { 'Cache-Control': 'no-store' } });
+  });
+  const page = { async evaluate(run, input) {
+    return run(JSON.parse(JSON.stringify(input, (_key, value) => value === undefined ? null : value)));
+  } };
+  const client = await browserOAuth(page, origin);
+  let calls = 0;
+  const unstable = {
+    toJSON() {
+      calls += 1;
+      return calls % 2 === 1 ? { record: 'r1', revision: 1 } : { revision: 1, record: 'r1' };
+    },
+  };
+  await client.signed('github_start', 'github/start', { reference: unstable });
+  assert.equal(sent.length, 1);
+  const claims = JSON.parse(Buffer.from(sent[0].dpop.split('.')[1], 'base64url'));
+  const expected = Buffer.from(await crypto.subtle.digest('SHA-256', Buffer.from(sent[0].body, 'utf8')))
+    .toString('base64url');
+  assert.equal(claims.payload_hash, expected);
+});
+
 test('invalid challenge cannot trigger the protected operation', async () => {
   for (const invalid of [
     { status: 401, noStore: true, body: {} },
