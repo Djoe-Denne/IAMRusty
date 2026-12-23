@@ -106,7 +106,30 @@ export function record(contract, name, condition, required = false) {
 }
 
 function bytes(text) {
-  return new Uint8Array(Array.from(text, (character) => character.charCodeAt(0)));
+  const out = [];
+  for (let i = 0; i < text.length; i += 1) {
+    let code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        i += 1;
+      }
+    }
+    if (code < 0x80) out.push(code);
+    else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    else if (code < 0x10000) {
+      out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    } else {
+      out.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    }
+  }
+  return new Uint8Array(out);
 }
 
 export async function browserSession(origin, fixtureSessionCookie) {
@@ -137,7 +160,11 @@ export async function browserSession(origin, fixtureSessionCookie) {
     const issuedBefore = Date.now();
     const issue = () => send('POST', `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
       payload, `${name}-challenge`);
-    const response = pending ? issue() : spacedCheck(issue);
+    let response = pending ? issue() : spacedCheck(issue);
+    for (let attempt = 0; !pending && response.status === 503 && attempt < 3; attempt += 1) {
+      sleep(0.15);
+      response = spacedCheck(issue);
+    }
     const challenge = json(response);
     if (response.status !== 200 || !noStore(response) || !tokenless(response)
         || typeof challenge?.nonce !== 'string' || !challenge.nonce.length
