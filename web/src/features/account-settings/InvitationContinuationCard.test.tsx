@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
+import { ThemeProvider } from "@mui/material/styles";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
+import { carnetCommunAppearance, uiAppearances } from "../../shared/ui/appearance";
 import {
   EMAIL_MISMATCH_CODE,
   InvitationContinuationCard,
@@ -45,18 +47,20 @@ describe("STORY-038.02 direct @handle and cross-account email-linking continuati
 
     await flush(() => {
       root.render(
-        <InvitationContinuationCard
-          currentHandle="alice"
-          organizationName="Acme Corp"
-          onLinkAndVerifyEmail={onLinkAndVerifyEmail}
-          onSwitchAccount={onSwitchAccount}
-        />,
+        <ThemeProvider theme={carnetCommunAppearance.theme}>
+          <InvitationContinuationCard
+            currentHandle="alice"
+            organizationName="Acme Corp"
+            onLinkAndVerifyEmail={onLinkAndVerifyEmail}
+            onSwitchAccount={onSwitchAccount}
+          />
+        </ThemeProvider>,
       );
     });
 
     expect(container.textContent).toContain("@alice");
     expect(container.textContent).toContain("Acme Corp");
-    const input = container.querySelector("#link-invited-email");
+    const input = container.querySelector("input[name='invited-email']");
     const form = container.querySelector("form");
     expect(input).toBeInstanceOf(HTMLInputElement);
     expect(form).toBeInstanceOf(HTMLFormElement);
@@ -65,14 +69,37 @@ describe("STORY-038.02 direct @handle and cross-account email-linking continuati
       await flush(() => { setInputValue(input, "alice@company.com"); });
       await flush(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
       expect(onLinkAndVerifyEmail).toHaveBeenCalledWith("alice@company.com");
-      expect(container.textContent).toContain("Verification email sent");
+      expect(container.textContent).toContain("E-mail de vérification envoyé");
     }
 
     const switchBtn = Array.from(container.querySelectorAll("button")).find(
-      b => b.textContent.includes("Switch account"),
+      b => b.textContent.includes("Changer de compte"),
     );
     await flush(() => { switchBtn?.click(); });
     expect(onSwitchAccount).toHaveBeenCalledTimes(1);
+
+    await flush(() => { root.unmount(); });
+    container.remove();
+  });
+
+  it.each(uiAppearances)("renders cleanly under the $name MUI appearance", async ({ theme }) => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    await flush(() => {
+      root.render(
+        <ThemeProvider theme={theme}>
+          <InvitationContinuationCard
+            currentHandle="alice"
+            organizationName="Acme Corp"
+            onLinkAndVerifyEmail={() => Promise.resolve()}
+            onSwitchAccount={() => undefined}
+          />
+        </ThemeProvider>,
+      );
+    });
+    expect(container.textContent).toContain("Cette invitation est liée à une autre adresse e-mail");
 
     await flush(() => { root.unmount(); });
     container.remove();
