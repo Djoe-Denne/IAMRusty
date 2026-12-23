@@ -1,4 +1,6 @@
-import { useState, type SyntheticEvent } from "react";
+import { Alert, Box, Divider, Paper, Stack, TextField, Typography } from "@mui/material";
+import { useId, useState, type SyntheticEvent } from "react";
+import { ActionButton } from "../../shared/ui/ActionButton";
 
 export const EMAIL_MISMATCH_CODE = "email_mismatch_requires_linking";
 
@@ -22,6 +24,8 @@ export function InvitationContinuationCard({
   onLinkAndVerifyEmail,
   onSwitchAccount,
 }: InvitationContinuationCardProps) {
+  const titleId = useId();
+  const emailInputId = useId();
   const [email, setEmail] = useState(invitedEmailHint);
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -31,7 +35,7 @@ export function InvitationContinuationCard({
     event.preventDefault();
     const trimmed = email.trim();
     if (!trimmed.includes("@")) {
-      setErrorMessage("Enter the invited email address to add and verify on this account.");
+      setErrorMessage("Saisis l’adresse e-mail invitée pour l’ajouter et la vérifier sur ce compte.");
       return;
     }
     setBusy(true);
@@ -39,72 +43,80 @@ export function InvitationContinuationCard({
     setStatusMessage(null);
     try {
       await onLinkAndVerifyEmail(trimmed);
-      setStatusMessage("Verification email sent. Confirm the link to finish accepting your invitation automatically.");
+      setStatusMessage(
+        "E-mail de vérification envoyé. Confirme le lien pour finaliser automatiquement l’acceptation de ton invitation.",
+      );
     } catch {
-      setErrorMessage("Could not start email verification right now. Please try again or switch accounts.");
+      setErrorMessage("Impossible de lancer la vérification maintenant. Réessaie ou change de compte.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section
-      aria-labelledby="invitation-mismatch-title"
+    <Paper
+      component="section"
+      variant="outlined"
+      aria-labelledby={titleId}
       data-testid="invitation-continuation-card"
-      style={{
-        border: "1px solid #334155",
-        borderRadius: "12px",
-        padding: "1.25rem",
-        maxWidth: "520px",
-        background: "#0f172a",
-        color: "#f8fafc",
-      }}
+      sx={{ p: { xs: 2, sm: 3 }, bgcolor: "background.paper", color: "text.primary" }}
     >
-      <h2 id="invitation-mismatch-title" style={{ margin: "0 0 0.5rem 0", fontSize: "1.1rem" }}>
-        This invitation is bound to a different email address
-      </h2>
-      <p style={{ margin: "0 0 1rem 0", color: "#cbd5e1", fontSize: "0.9rem" }}>
-        You are signed in as <strong>@{currentHandle}</strong>
-        {organizationName ? ` while opening an invitation to ${organizationName}` : ""}.
-        To keep invitations safe from link hijacking, verify the invited email on your current account or switch accounts.
-      </p>
+      <Stack spacing={2}>
+        <Typography id={titleId} variant="h5" component="h2">
+          Cette invitation est liée à une autre adresse e-mail
+        </Typography>
+        <Typography color="text.secondary">
+          Tu es connecté en tant que <strong>@{currentHandle}</strong>
+          {organizationName ? ` pour ouvrir une invitation vers ${organizationName}` : ""}.
+          Pour protéger les invitations contre le détournement de lien, vérifie l’adresse invitée sur ton compte
+          actuel ou change de compte.
+        </Typography>
 
-      <form onSubmit={(event) => { void handleAddAndVerify(event); }} style={{ marginBottom: "1rem" }}>
-        <label htmlFor="link-invited-email" style={{ display: "block", marginBottom: "0.25rem" }}>
-          Add and verify this invited email on @{currentHandle}
-        </label>
-        <div style={{ display: "flex", gap: "0.5rem" }}>
-          <input
-            id="link-invited-email"
+        <Stack
+          component="form"
+          spacing={2}
+          onSubmit={(event) => { void handleAddAndVerify(event); }}
+          aria-busy={busy}
+        >
+          <TextField
+            id={emailInputId}
+            name="invited-email"
             type="email"
+            fullWidth
+            required
+            disabled={busy}
+            label="Adresse e-mail invitée"
+            placeholder="nom@entreprise.com"
             value={email}
             onChange={(event) => { setEmail(event.target.value); }}
-            placeholder="name@company.com"
-            required
+            slotProps={{ inputLabel: { required: false } }}
           />
-          <button type="submit" disabled={busy}>
-            {busy ? "Starting verification..." : `Add & verify on @${currentHandle}`}
-          </button>
-        </div>
-      </form>
+          <Box>
+            <ActionButton type="submit" disabled={busy}>
+              {busy ? "Envoi en cours…" : `Ajouter et vérifier sur @${currentHandle}`}
+            </ActionButton>
+          </Box>
+        </Stack>
 
-      {statusMessage && (
-        <output style={{ display: "block", color: "#86efac", fontSize: "0.875rem", marginBottom: "0.75rem" }}>
-          {statusMessage}
-        </output>
-      )}
-      {errorMessage && (
-        <p role="alert" style={{ color: "#fca5a5", fontSize: "0.875rem", marginBottom: "0.75rem" }}>
-          {errorMessage}
-        </p>
-      )}
+        {statusMessage && (
+          <Alert severity="success" role="status">
+            {statusMessage}
+          </Alert>
+        )}
+        {errorMessage && (
+          <Alert severity="error" role="alert">
+            {errorMessage}
+          </Alert>
+        )}
 
-      <div style={{ borderTop: "1px solid #1e293b", paddingTop: "0.75rem" }}>
-        <button type="button" onClick={onSwitchAccount} disabled={busy}>
-          Switch account / create a dedicated work account
-        </button>
-      </div>
-    </section>
+        <Divider />
+        <Box>
+          <ActionButton emphasis="secondary" onClick={onSwitchAccount} disabled={busy}>
+            Changer de compte ou créer un compte professionnel
+          </ActionButton>
+        </Box>
+      </Stack>
+    </Paper>
   );
 }
 
