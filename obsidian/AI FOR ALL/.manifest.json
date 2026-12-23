@@ -1,13 +1,33 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1423,
-                  "total_pages":  383,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-21 including STORY-023 delivery evidence.",
-                  "last_commit_synced":  "7fa2b2d1"
+                  "total_sources_ingested":  1424,
+                  "total_pages":  384,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Updated on 2026-12-23 with PR #183 security review hardening reference.",
+                  "last_commit_synced":  "8312e0c9"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261223_security_review_hardening": {
+                                          "at": "2026-12-23",
+                                          "source_commit": "8312e0c9e93ca346a6e1e9e886662096d2a4c5c3",
+                                          "rustycog_tag": "v0.1.1-security.1",
+                                          "rustycog_commit": "4613d40113ab1b06db8ea83adf5fecc46c680020",
+                                          "ci_run": "https://github.com/Djoe-Denne/IAMRusty/actions/runs/51414432246",
+                                          "codeql_rust_run": "https://github.com/Djoe-Denne/IAMRusty/actions/runs/51414432110",
+                                          "k6_run": "https://github.com/Djoe-Denne/IAMRusty/actions/runs/51417941428",
+                                          "scope": "STORY-037 post-Fortress security review + counter-review hardening (PR #183 & rustycog PR #14): Kind v1.37.0, K8S-01..07, RUST-01..07, NEW-01/02/04/07/08, FIPS 204/205 PQ crypto, Web/MV3/Tauri TS-01..05, supply-chain CI workflow, and Goja single-serialization k6 DPoP lesson.",
+                                          "pages_created": [
+                                              "projects/aiforall/references/security-review-hardening-20261223.md"
+                                          ],
+                                          "pages_updated": [
+                                              "index.md",
+                                              "log.md",
+                                              "projects/aiforall/aiforall.md",
+                                              "projects/aiforall/product-backlog/tasks/story-037 - Harden-oodhive-into-a-defense-in-depth-production-fortress.md"
+                                          ],
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261221_enterprise_023": {
                                           "at": "2026-12-21",
                                           "source_commit": "7fa2b2d19692ce926e3a53062c8967c9b4c2e990",
@@ -354,6 +374,7 @@
                                       "conversations_ingested":  131,
                                       "conversations_total":  649,
                                       "pages_in_vault":  [
+                                                             "projects/aiforall/references/security-review-hardening-20261223.md",
                                                              "projects/aiforall/product-evidence/enterprise-access-and-protection.md",
                                                              "projects/aiforall/concepts/organization-project-protection.md",
                                                              "projects/iamrusty/concepts/password-verification-and-rotation.md",

@@ -4,7 +4,7 @@ title: Harden oodhive into a defense-in-depth production fortress
 status: Done
 assignee: []
 created_date: '2026-12-20T19:45:07Z'
-updated_date: '2026-12-22T22:52:50Z'
+updated_date: '2026-12-23T20:22:00Z'
 labels:
   - security
   - epic
@@ -15,6 +15,9 @@ documentation:
   - docs/adr/0417-browser-only-platform-user-access.md
   - docs/adr/0010-gate-preprod-workload-certificate-ca.md
   - docs/adr/0012-apparatus-http-knative-par-binding.md
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/references/security-review-hardening-20261223.md
 priority: high
 ordinal: 76000
 ---
@@ -76,4 +79,6 @@ Harden all oodhive functional services (`IAMRusty`, `Hive`, `Manifesto`, `Telegr
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Production Fortress epic delivered across 4 consolidated CI+SonarCloud+CodeQL-verified PRs: PR #176 (local CI-parity preflight), PR #177 (Wave 1: mTLS workload SANs, Lazaret attestation/anti-rebinding/Kata-gVisor, supply-chain & 4-layer IDS), PR #178 (Wave 2: DPoP payload_hash & step-up, @handle invites UX, formally proved tenant-vault & NOBYPASSRLS, dual PQ signing), PR #179 (Wave 3: Rekor-verified Web manifests, MV3 verifier extension, Tauri shell & Hive client-integrity policy).
+
+Post-cycle Kind, Rust, and TypeScript/MV3 security review + independent counter-review hardened in consolidated PR #183 (commit 8312e0c9) and upstream rustycog PR #14 (tag v0.1.1-security.1): K8S-01..07 (Kind v1.37.0, IDS/Envoy/SQL), RUST-01..07 & NEW-01/04/07/08, FIPS 204/205 PQ crypto (STORY-022), full mutating DPoP payload_hash (NEW-02), TS-01..05 (Web/MV3/Tauri), and supply-chain CI workflow. Verified on 8312e0c9: CI 51414432246 (57/57 + SonarCloud PASS), CodeQL Rust 51414432110 (PASS), CodeQL automation 51414432055 (PASS), Supply-chain 51414432045 (PASS), Workflow security 51414432035 (PASS), and all 6/6 hosted Kind k6 E2E shards in run 51417941428 (browser-account, browser-protection, transport-oauth, enterprise-ad, enterprise-custody on attempt 1; enterprise-ldap 217/217 on attempt 3).
 <!-- SECTION:FINAL_SUMMARY:END -->

@@ -4,6 +4,7 @@ title: >-
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/references/security-review-hardening-20261223.md
   - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md
   - projects/aiforall/concepts/organization-project-protection.md
@@ -24,10 +25,12 @@ provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
-updated: 2026-12-21
+updated: 2026-12-23
 ---
 
 # Wiki Log
+
+- [2026-12-23] WIKI_UPDATE project=aiforall pages_updated=4 pages_created=1 source_commit=8312e0c9 rustycog_tag=v0.1.1-security.1 source="projects/aiforall/references/security-review-hardening-20261223.md" scope="PR #183 & rustycog PR #14 post-Fortress security review hardening (Kind, Rust, FIPS 204/205 PQ, strict DPoP payload_hash, Web/MV3/Tauri, supply-chain CI) and Goja single-serialization k6 lesson; CI 51414432246, CodeQL 51414432110, 6/6 k6 shards 51417941428"
 
 - [2026-12-20] SCOPED_INGEST source="projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md" source_commit=a71ae9b2 pages_created=1 pages_updated=5 scope="PR #158 k6 5-shard rebalance, --local-daemon parallel packaging, standalone shared custody fixture, PR mergeable retry, ops/ci/budget_check.py mechanical CI budget gate, and hosted verification runs 50654046649 and 50654659815" taxonomy="reused existing tags"
 
