@@ -279,6 +279,9 @@ static_resources:
           '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
           sni: iam.aiforall-local-full.svc.cluster.local
           common_tls_context:
+            tls_params: &upstream_tls_params
+              tls_minimum_protocol_version: TLSv1_3
+              tls_maximum_protocol_version: TLSv1_3
             tls_certificates: &client_certificate
               - certificate_chain: {filename: /app/certs/envoy-mesh.crt}
                 private_key: {filename: /app/certs/envoy-mesh.key}
@@ -302,6 +305,7 @@ static_resources:
           '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
           sni: ext-authz
           common_tls_context:
+            tls_params: *upstream_tls_params
             tls_certificates: *client_certificate
             validation_context:
               trusted_ca: {filename: /app/certs/ca.crt}
@@ -324,6 +328,7 @@ static_resources:
           '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
           sni: browser-check
           common_tls_context:
+            tls_params: *upstream_tls_params
             tls_certificates: *client_certificate
             validation_context:
               trusted_ca: {filename: /app/certs/ca.crt}

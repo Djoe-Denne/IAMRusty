@@ -36,6 +36,10 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                 self.assertFalse(tls.get("auto_sni_san_validation", False))
                 self.assertFalse(cluster.get("upstream_http_protocol_options", {}).get("auto_san_validation", False))
                 common = tls["common_tls_context"]
+                self.assertEqual(common.get("tls_params"), {
+                    "tls_minimum_protocol_version": "TLSv1_3",
+                    "tls_maximum_protocol_version": "TLSv1_3",
+                })
                 self.assertEqual(common["tls_certificates"], [{
                     "certificate_chain": {"filename": "/etc/envoy/certs/envoy-mesh.crt"},
                     "private_key": {"filename": "/etc/envoy/certs/envoy-mesh.key"},

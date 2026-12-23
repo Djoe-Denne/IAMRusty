@@ -327,6 +327,10 @@ class CiRenderTests(unittest.TestCase):
         for name, cluster in clusters.items():
             tls = cluster["transport_socket"]["typed_config"]
             self.assertIn("tls_certificates", tls["common_tls_context"])
+            self.assertEqual(tls["common_tls_context"].get("tls_params"), {
+                "tls_minimum_protocol_version": "TLSv1_3",
+                "tls_maximum_protocol_version": "TLSv1_3",
+            })
             context = tls["common_tls_context"]["validation_context"]
             self.assertEqual(context["trusted_ca"]["filename"], "/app/certs/ca.crt")
             expected = {"ext_authz": "ext-authz", "browser_check": "browser-check"}.get(
