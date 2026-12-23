@@ -151,7 +151,7 @@ export async function browserOAuth(page, origin) {
       jti: crypto.randomUUID(), nonce: value.nonce,
     };
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-      const serialized = JSON.stringify(body);
+      const serialized = body === undefined ? '' : JSON.stringify(body);
       const bodyBytes = new Uint8Array(Array.from(serialized, (character) => character.charCodeAt(0)));
       const digest = await crypto.subtle.digest('SHA-256', bodyBytes);
       claims.payload_hash = encoding.b64encode(digest, 'rawurl');

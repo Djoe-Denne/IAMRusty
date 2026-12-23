@@ -170,12 +170,13 @@ async function bound(page, method, path, body, operation = 'request', headers = 
       .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
     const part = (value) => encode(new TextEncoder().encode(JSON.stringify(value)));
     const url = input.origin + input.path;
-    const serializedBody = input.method === 'GET' ? undefined : JSON.stringify(input.body);
+    const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(input.method);
+    const serializedBody = input.method === 'GET' || input.body === undefined ? undefined : JSON.stringify(input.body);
     const claims = {
       htm: input.method, htu: url, nonce, jti: crypto.randomUUID(), iat: Math.floor(Date.now() / 1000),
     };
-    if (serializedBody !== undefined) {
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serializedBody));
+    if (isMutating) {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serializedBody ?? ''));
       claims.payload_hash = encode(digest);
     }
     const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk: binding.publicJwk })}.${part(claims)}`;

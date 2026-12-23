@@ -131,7 +131,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
     });
   }
 
-  async function prepare(operation, method, path, name, pending = false, body = {}) {
+  async function prepare(operation, method, path, name, pending = false, body = undefined) {
     const payload = operation === 'request' ? { operation, method, target: path }
       : { operation, ...(['password', 'signup'].includes(operation) ? { public_jwk: jwk } : {}) };
     const issuedBefore = Date.now();
