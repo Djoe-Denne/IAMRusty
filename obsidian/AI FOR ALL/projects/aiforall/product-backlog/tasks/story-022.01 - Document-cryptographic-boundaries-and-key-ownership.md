@@ -1,10 +1,10 @@
 ---
 id: STORY-022.01
 title: Document cryptographic boundaries and key ownership
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-08T17:48:54Z'
-updated_date: '2026-12-20T14:31:57Z'
+updated_date: '2026-12-23T10:44:59Z'
 labels: []
 dependencies: []
 documentation:
