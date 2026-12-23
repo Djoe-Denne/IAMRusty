@@ -13,7 +13,8 @@ use browser_session_proof::{
     is_mutating_method,
     reference::{session_digest, SESSION_COOKIE},
     replay::ReplayLedger,
-    verify_established_browser_proof, verify_established_mutating_browser_proof, BrowserPublicKey,
+    verify_established_browser_proof, verify_established_mutating_browser_proof,
+    verify_mutating_payload_hash_claim, BrowserPublicKey,
 };
 use chrono::Utc;
 use rate_admission::Admission;
@@ -44,6 +45,21 @@ pub struct BrowserEdge {
 type ReplayProbe = std::sync::Arc<
     dyn Fn(&[u8; 32], &browser_session_proof::challenge::VerifiedChallenge) -> bool + Send + Sync,
 >;
+
+fn denied(stage: &'static str, body_len: usize) -> AdmissionError {
+    tracing::warn!(stage = %stage, body_len, "browser check denied");
+    DENIED.into()
+}
+
+fn proof_denial_stage(method: &Method, signed_proof: &str, body: &[u8]) -> &'static str {
+    if is_mutating_method(method.as_str())
+        && verify_mutating_payload_hash_claim(signed_proof, method.as_str(), body).is_err()
+    {
+        "payload_hash"
+    } else {
+        "proof_verify"
+    }
+}
 
 impl BrowserEdge {
     pub(super) fn from_env(
@@ -98,17 +114,28 @@ impl BrowserEdge {
         digest: [u8; 32],
         body: &Bytes,
     ) -> Result<(BrowserSession, bool), AdmissionError> {
-        let target = Target::from_check(method, uri)?;
+        let len = body.len();
+        let target = Target::from_check(method, uri).map_err(|_| denied("target", len))?;
         if headers.contains_key(header::AUTHORIZATION) {
-            return Err(DENIED.into());
+            return Err(denied("authorization_header", len));
         }
-        self.check_origin(headers, !target.is_read())?;
-        let signed_proof = one_header(headers, "dpop")?.ok_or(DENIED)?;
+        self.check_origin(headers, !target.is_read())
+            .map_err(|_| denied("origin", len))?;
+        let signed_proof = one_header(headers, "dpop")
+            .map_err(|_| denied("dpop_header", len))?
+            .ok_or_else(|| denied("missing_dpop", len))?;
         let _slot = self.slots.try_acquire().map_err(|_| UNAVAILABLE)?;
 
         let (session, proof) = self
             .live_session(replica, platform_issuer, digest, false)
-            .await?;
+            .await
+            .map_err(|status| {
+                if status == DENIED {
+                    denied("live_session", len)
+                } else {
+                    status.into()
+                }
+            })?;
         let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
         let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
         let uri = format!("{}{}", self.origin, target.path_and_query);
@@ -125,17 +152,17 @@ impl BrowserEdge {
         } else {
             verify_established_browser_proof(signed_proof, &key, &self.key, &binding, Utc::now())
         }
-        .map_err(|_| DENIED)?;
+        .map_err(|_| denied(proof_denial_stage(method, signed_proof, body), len))?;
         if !self.consume(&digest, &challenge).await? {
-            return Err(DENIED.into());
+            return Err(denied("replay_consumed", len));
         }
-        let still_live = || {
+        let still_live = || -> Result<(), AdmissionError> {
             let now = Utc::now();
             if !session.unexpired(now) || now < challenge.issued_at || now >= challenge.expires_at {
-                return Err(DENIED);
+                return Err(denied("still_live", len));
             }
             if proof.is_some_and(|proof| !replica.proof_still_valid(proof)) {
-                return Err(UNAVAILABLE);
+                return Err(UNAVAILABLE.into());
             }
             Ok(())
         };

@@ -1004,8 +1004,9 @@ class Campaign:
                 process.update(read_failed_summary(output / "private/summary.json", self.state["run_id"], case)
                                if child.cleanup is True else {"summary_status": "not_collected"})
                 if case == evidence.CUSTODY_CASE and child.cleanup is True:
-                    from custody_lab import failure_observation
+                    from custody_lab import browser_check_observation, failure_observation
                     process["custody_observation"] = failure_observation(self)
+                    process["browser_check_observation"] = browser_check_observation(self)
                     invalid = read_response_receipt(
                         output / "private/summary.json.custody.json", self.state["run_id"], case, set())
                     if invalid is not None:
