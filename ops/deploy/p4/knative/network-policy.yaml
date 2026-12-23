@@ -17,7 +17,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: aiforall-lazaret
+              kubernetes.io/metadata.name: aiforall-gateway
           podSelector:
             matchLabels:
               app.kubernetes.io/name: lazaret

@@ -3,6 +3,7 @@ import {
   BindingUnavailable, browserBinding, clearWorkLogin, forgetBrowserBinding, newBrowserBinding,
   selectedWorkLogin, selectWorkLogin,
 } from "./browserKey";
+import { computePayloadHash, isMutatingMethod } from "./dpopPayload";
 import { invalidNewPasswordCodes } from "./passwordRecoveryClient";
 import type { SignInState } from "./SignInView";
 
@@ -280,8 +281,10 @@ function throwResponseError(path: string, response: Response, totpResource: bool
 
 async function requestJson(
   path: string, method: RequestMethod, body: unknown, signal: AbortSignal, proof?: string, loginKey?: string,
+  serializedBody?: string,
 ): Promise<{ status: number; value: unknown }> {
   signal.throwIfAborted();
+  const payload = method !== "GET" ? (serializedBody ?? JSON.stringify(body)) : undefined;
   const response = await fetch(path, {
     method,
     mode: "same-origin",
@@ -296,7 +299,7 @@ async function requestJson(
       ...(proof ? { DPoP: proof } : {}),
       ...(loginKey ? { "X-Oodhive-Login-Key": loginKey } : {}),
     },
-    ...(method !== "GET" ? { body: JSON.stringify(body) } : {}),
+    ...(payload !== undefined ? { body: payload } : {}),
     signal,
   });
   const totpResource = isTotpResource(path);
@@ -407,15 +410,22 @@ async function boundOperation(
     if (challenge.keyId !== binding.keyId) throw new BindingUnavailable();
     deadline.throwIfAborted();
     const method = operation === "account" ? "GET" : "POST";
+    const serializedBody = method !== "GET" ? JSON.stringify(body) : undefined;
     let proof: string;
     try {
-      proof = await generateProof(binding.pair, new URL(paths[operation], window.location.origin).href, method, challenge.nonce);
+      proof = await signProof(
+        binding.pair,
+        new URL(paths[operation], window.location.origin).href,
+        method,
+        challenge.nonce,
+        serializedBody,
+      );
     } catch {
       throw new BindingUnavailable();
     }
     if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
     const result = await requestJson(paths[operation], method, body, deadline, proof,
-      operation === "enterprise_start" ? challenge.keyId : loginKey);
+      operation === "enterprise_start" ? challenge.keyId : loginKey, serializedBody);
     deadline.throwIfAborted();
     return { ...result, keyId: binding.keyId };
   });
@@ -673,7 +683,23 @@ export async function browserAccount(signal: AbortSignal): Promise<VerifiedBrows
 
 const workTestPath = "/iam/api/browser/enterprise/test/start";
 
-async function resourceProof(keyId: string, path: string, method: RequestMethod, deadline: AbortSignal) {
+async function signProof(
+  pair: Parameters<typeof generateProof>[0],
+  url: string,
+  method: RequestMethod,
+  nonce: string,
+  serializedBody?: string,
+): Promise<string> {
+  if (isMutatingMethod(method)) {
+    const payloadHash = await computePayloadHash(serializedBody ?? "");
+    return generateProof(pair, url, method, nonce, undefined, { payload_hash: payloadHash });
+  }
+  return generateProof(pair, url, method, nonce);
+}
+
+async function resourceProof(
+  keyId: string, path: string, method: RequestMethod, deadline: AbortSignal, serializedBody?: string,
+) {
   const challengeBody = path === workTestPath
     ? { operation: "enterprise_test_start" }
     : { operation: "request", method, target: path };
@@ -686,7 +712,7 @@ async function resourceProof(keyId: string, path: string, method: RequestMethod,
   deadline.throwIfAborted();
   let proof: string;
   try {
-    proof = await generateProof(binding.pair, new URL(path, window.location.origin).href, method, challenge.nonce);
+    proof = await signProof(binding.pair, new URL(path, window.location.origin).href, method, challenge.nonce, serializedBody);
   } catch {
     throw new BindingUnavailable();
   }
@@ -702,8 +728,9 @@ async function boundResourceRequest(
   signal: AbortSignal,
 ) {
   return withDeadline(signal, 5_000, async (deadline) => {
-    const proof = await resourceProof(keyId, path, method, deadline);
-    const result = await requestJson(path, method, body, deadline, proof);
+    const serializedBody = method !== "GET" ? JSON.stringify(body) : undefined;
+    const proof = await resourceProof(keyId, path, method, deadline, serializedBody);
+    const result = await requestJson(path, method, body, deadline, proof, undefined, serializedBody);
     deadline.throwIfAborted();
     return result;
   });
@@ -752,17 +779,18 @@ async function hiveRequest(
 ) {
   return withDeadline(signal, timeoutMs, async (deadline) => {
     const method = body === undefined ? "GET" : "POST";
-    const proof = await resourceProof(keyId, path, method, deadline);
+    const serializedBody = body === undefined ? undefined : JSON.stringify(body);
+    const proof = await resourceProof(keyId, path, method, deadline, serializedBody);
     const response = await fetch(path, {
       method, signal: deadline, mode: "same-origin", credentials: "same-origin",
       referrerPolicy: "strict-origin", cache: "no-store", redirect: "error",
       headers: {
         Accept: "application/json", DPoP: proof,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(serializedBody === undefined ? {} : { "Content-Type": "application/json" }),
         ...(change ? { "Idempotency-Key": change.id } : {}),
         ...(change?.version ? { "If-Match": `"${String(change.version)}"` } : {}),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(serializedBody === undefined ? {} : { body: serializedBody }),
     });
     let value: unknown;
     if (response.ok) {

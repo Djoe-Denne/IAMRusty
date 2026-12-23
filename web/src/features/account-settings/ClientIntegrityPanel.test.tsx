@@ -138,4 +138,30 @@ describe("STORY-041.01 & STORY-041.02 Client Integrity UI", () => {
     await flush(() => { root.unmount(); });
     container.remove();
   });
+
+  it("rejects non-HTTPS or javascript: link targets and falls back to pinned defaults", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    await flush(() => {
+      root.render(
+        <ThemeProvider theme={carnetCommunAppearance.theme}>
+          <ClientIntegrityBadge
+            attestation="unverified_standard_browser"
+            storeExtensionUrl="javascript:alert(1)"
+            desktopDownloadUrl="http://insecure.example/desktop"
+          />
+        </ThemeProvider>,
+      );
+    });
+    const hrefs = Array.from(container.querySelectorAll("a"), (a) => a.getAttribute("href"));
+    expect(hrefs).toEqual([
+      "https://chromewebstore.google.com",
+      "https://releases.oodhive.app/desktop",
+    ]);
+
+    await flush(() => { root.unmount(); });
+    container.remove();
+  });
 });

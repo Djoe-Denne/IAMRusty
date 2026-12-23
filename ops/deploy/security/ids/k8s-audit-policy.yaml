@@ -21,14 +21,14 @@ rules:
         resources:
           - secrets
     namespaces:
-      - aiforall-iam
-      - aiforall-hive
-      - aiforall-manifesto
-      - aiforall-telegraph
-      - aiforall-lazaret
-      - aiforall-web
-      - aiforall-edge
+      - aiforall-platform
+      - aiforall-gateway
+      - aiforall-apparatus
+      - aiforall-plugins
       - apparatus-plugins
+      - aiforall-data
+      - aiforall-secrets
+      - aiforall-gitops
   # Log all control-plane policy, workload, and RBAC mutations to catch non-Flux drift.
   - level: Request
     verbs: ["create", "update", "patch", "delete", "deletecollection"]

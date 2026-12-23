@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserAccount, browserBeginTotp, browserChangePassword, browserLogout, browserRenew, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
+import { computePayloadHash } from "./dpopPayload";
 
 const mocks = vi.hoisted(() => ({ binding: vi.fn(), create: vi.fn(), discard: vi.fn(), proof: vi.fn() }));
 vi.mock("./browserKey", () => ({
@@ -131,8 +132,12 @@ describe("browser proof operation wiring (synthetic binding)", () => {
       .resolves.toEqual({ kind: "verification" });
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
     expect(mocks.binding).not.toHaveBeenCalled();
+    const expectedHash = await computePayloadHash(
+      JSON.stringify({ email: "example@example.invalid", password: "synthetic" }),
+    );
     expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(
       pair, "https://oodhive.example/iam/api/browser/password", "POST", challenge.nonce,
+      undefined, { payload_hash: expectedHash },
     );
     expect(fetch.mock.calls.map((call) => call[0])).toEqual([
       "/iam/api/browser/challenge", "/iam/api/browser/password",
@@ -285,8 +290,10 @@ describe("browser proof operation wiring (synthetic binding)", () => {
     });
     expect(new Headers(renewal?.headers).has("Authorization")).toBe(false);
     expect(mocks.binding).toHaveBeenCalledExactlyOnceWith(keyId, challenge?.signal);
+    const emptyObjectHash = await computePayloadHash("{}");
     expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(
       pair, "https://oodhive.example/iam/api/browser/renew", "POST", sessionChallenge.nonce,
+      undefined, { payload_hash: emptyObjectHash },
     );
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.discard).not.toHaveBeenCalled();

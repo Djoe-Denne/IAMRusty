@@ -197,6 +197,9 @@ struct IssuedNonce {
     expires_at: Instant,
 }
 
+/// Maximum pending operator enrollment nonces held in memory simultaneously.
+pub const MAX_PENDING_NONCES: usize = 4096;
+
 /// Bounded single-use nonce registry written by `apparatus-operator` and consumed by Lazaret.
 #[derive(Default)]
 pub struct OperatorNonceStore {
@@ -212,7 +215,7 @@ impl OperatorNonceStore {
     /// Register a single-use enrollment nonce bound to `(binding, generation, pod_uid)`.
     ///
     /// # Errors
-    /// Rejects empty/oversized nonces or TTLs exceeding [`MAX_NONCE_TTL`].
+    /// Rejects empty/oversized nonces, TTLs exceeding [`MAX_NONCE_TTL`], or store saturation.
     pub fn issue(
         &self,
         nonce: &str,
@@ -230,6 +233,11 @@ impl OperatorNonceStore {
         let now = Instant::now();
         let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         map.retain(|_, v| v.expires_at > now);
+        if !map.contains_key(&digest) && map.len() >= MAX_PENDING_NONCES {
+            return Err(IdentityError::AttestationRejected(
+                "operator nonce store at capacity".into(),
+            ));
+        }
         map.insert(
             digest,
             IssuedNonce {
@@ -499,5 +507,31 @@ mod tests {
             };
             assert!(att.verify_and_consume(b, 1, &req).await.is_err());
         }
+    }
+
+    #[test]
+    fn operator_nonce_store_enforces_capacity_bound() {
+        let store = OperatorNonceStore::new();
+        let (binding, pod_uid) = (Uuid::new_v4(), Uuid::new_v4());
+        for idx in 0..super::MAX_PENDING_NONCES {
+            store
+                .issue(
+                    &format!("nonce-slot-{idx:08}"),
+                    binding,
+                    1,
+                    pod_uid,
+                    Duration::from_secs(60),
+                )
+                .expect("within capacity");
+        }
+        assert!(store
+            .issue(
+                "nonce-overflow-0001",
+                binding,
+                1,
+                pod_uid,
+                Duration::from_secs(60),
+            )
+            .is_err());
     }
 }

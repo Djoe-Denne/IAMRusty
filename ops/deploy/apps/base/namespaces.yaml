@@ -6,6 +6,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: platform
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 apiVersion: v1
 kind: Namespace
@@ -14,6 +17,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: gateway
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 apiVersion: v1
 kind: Namespace
@@ -22,6 +28,10 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: apparatus
+    # Baseline enforced while Kind single-node P4 fixture uses hostPath; restricted audited/warned.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 apiVersion: v1
 kind: Namespace
@@ -30,6 +40,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: plugins
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 apiVersion: v1
 kind: Namespace
@@ -38,6 +51,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: data
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 apiVersion: v1
 kind: Namespace
@@ -46,6 +62,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: secrets
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 apiVersion: v1
 kind: Namespace
@@ -54,3 +73,6 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: gitops
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

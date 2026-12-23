@@ -1745,7 +1745,8 @@ async fn setup_jwt(
 
     let token_service = Arc::new(token_service);
     if !config.internal_service_token.is_empty() {
-        iam_http_server::configure_internal_service_token(config.internal_service_token.clone());
+        iam_http_server::configure_internal_service_token(config.internal_service_token.clone())
+            .map_err(|e| anyhow::anyhow!("Internal service token configuration failed: {e}"))?;
     }
     let registration_token_service = Arc::new(
         iam_infra::token::RegistrationTokenServiceImpl::new(token_service.clone())

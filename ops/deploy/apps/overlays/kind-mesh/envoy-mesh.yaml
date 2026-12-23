@@ -28,6 +28,8 @@ data:
                   "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
                   require_client_certificate: true
                   common_tls_context:
+                    tls_params:
+                      tls_minimum_protocol_version: TLSv1_2
                     tls_certificates:
                       - certificate_chain:
                           filename: /etc/envoy/certs/envoy-mesh.crt
@@ -64,6 +66,13 @@ data:
                             - x-iam-session-fallback-token
                             - x-iam-checkpoint-token
                             - x-iam-reset-delivery-token
+                            - x-oodhive-client-asn
+                            - x-oodhive-client-ja4
+                          response_headers_to_add:
+                            - header:
+                                key: strict-transport-security
+                                value: "max-age=31536000; includeSubDomains"
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
                           routes:
                             - match:
                                 path: /iam/.well-known/jwks.json
@@ -169,6 +178,7 @@ data:
                                 headers: [{name: ':method', string_match: {exact: POST}}]
                               route: {cluster: iam}
                               typed_per_filter_config: *anonymous_optional_authz
+                              request_headers_to_remove: [authorization]
                             - name: iam_browser_lifecycle
                               match:
                                 safe_regex:
@@ -178,6 +188,7 @@ data:
                                   - {name: ':method', string_match: {exact: POST}}
                               route: {cluster: iam}
                               typed_per_filter_config: *anonymous_optional_authz
+                              request_headers_to_remove: [authorization]
                             - name: iam_browser_session_challenge
                               match:
                                 path: /iam/api/browser/session-challenge

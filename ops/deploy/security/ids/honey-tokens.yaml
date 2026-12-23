@@ -6,7 +6,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: prod-pg-master-recovery-key
-  namespace: aiforall-iam
+  namespace: aiforall-platform
   labels:
     oodhive.dev/honey-token: "true"
     oodhive.dev/security-layer: layer-d-honey-tokens
@@ -20,7 +20,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: openbao-root-emergency-shard
-  namespace: aiforall-hive
+  namespace: aiforall-secrets
   labels:
     oodhive.dev/honey-token: "true"
     oodhive.dev/security-layer: layer-d-honey-tokens

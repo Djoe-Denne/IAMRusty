@@ -24,6 +24,8 @@ static_resources:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
               require_client_certificate: true
               common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_2
                 tls_certificates:
                   - certificate_chain:
                       filename: /etc/envoy/certs/envoy-mesh.crt
@@ -58,6 +60,13 @@ static_resources:
                         - x-iam-session-fallback-token
                         - x-iam-checkpoint-token
                         - x-iam-reset-delivery-token
+                        - x-oodhive-client-asn
+                        - x-oodhive-client-ja4
+                      response_headers_to_add:
+                        - header:
+                            key: strict-transport-security
+                            value: "max-age=31536000; includeSubDomains"
+                          append_action: OVERWRITE_IF_EXISTS_OR_ADD
                       routes:
                         - match:
                             path: /iam/.well-known/jwks.json
@@ -138,6 +147,7 @@ static_resources:
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *anonymous_optional_authz
+                          request_headers_to_remove: [authorization]
                         - name: iam_browser_lifecycle
                           match:
                             safe_regex:
@@ -147,6 +157,7 @@ static_resources:
                               - {name: ':method', string_match: {exact: POST}}
                           route: {cluster: iam}
                           typed_per_filter_config: *anonymous_optional_authz
+                          request_headers_to_remove: [authorization]
                         - name: iam_browser_session_challenge
                           match:
                             path: /iam/api/browser/session-challenge
@@ -186,6 +197,14 @@ static_resources:
                           typed_per_filter_config: *anonymous_optional_authz
                         - name: private_project_directory
                           match: {prefix: /hive/internal/directory/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *anonymous_optional_authz
+                        - name: private_hive_authorization
+                          match: {prefix: /hive/internal/authorization/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *anonymous_optional_authz
+                        - name: private_manifesto_authorization
+                          match: {prefix: /manifesto/internal/authorization/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *anonymous_optional_authz
                         - match:

@@ -12,6 +12,7 @@ name: aiforall-local
 # Docker Desktop : host.docker.internal = 192.168.65.254 ∈ 192.168.0.0/16 → Calico
 # traite l'hôte comme un pod (Postgres pool timeout). Pin local = 10.244.0.0/16.
 networking:
+  apiServerAddress: "127.0.0.1"
   disableDefaultCNI: true
   podSubnet: "10.244.0.0/16"
 nodes:

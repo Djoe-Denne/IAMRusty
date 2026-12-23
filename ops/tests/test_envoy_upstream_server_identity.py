@@ -127,12 +127,18 @@ class UpstreamServerIdentityTests(unittest.TestCase):
             "x-iam-session-fallback-token",
             "x-iam-checkpoint-token",
             "x-iam-reset-delivery-token",
+            "x-oodhive-client-asn",
+            "x-oodhive-client-ja4",
         }
         required_denied_prefixes = {
             "/iam/internal/auth/",
             "/iam/internal/organizations/",
             "/iam/internal/reset-delivery/",
             "/iam/mesh/",
+        }
+        companion_denied_prefixes = {
+            "/hive/internal/authorization/",
+            "/manifesto/internal/authorization/",
         }
         for label, config in configs.items():
             with self.subTest(config=label):
@@ -143,6 +149,11 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                     )
                 for listener in config["static_resources"]["listeners"]:
                     hcm = listener["filter_chains"][0]["filters"][0]["typed_config"]
+                    tls = listener["filter_chains"][0]["transport_socket"]["typed_config"]
+                    self.assertIn(
+                        tls["common_tls_context"].get("tls_params", {}).get("tls_minimum_protocol_version"),
+                        {"TLSv1_2", "TLSv1_3"},
+                    )
                     self.assertIs(hcm.get("normalize_path"), True)
                     self.assertIs(hcm.get("merge_slashes"), True)
                     self.assertEqual(
@@ -152,6 +163,11 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                     vhost = hcm["route_config"]["virtual_hosts"][0]
                     stripped = set(vhost.get("request_headers_to_remove", ()))
                     self.assertTrue(required_stripped <= stripped, f"{label} missing {required_stripped - stripped}")
+                    added = {
+                        item["header"]["key"].lower(): item["header"]["value"]
+                        for item in vhost.get("response_headers_to_add", ())
+                    }
+                    self.assertIn("strict-transport-security", added)
                     routes = vhost["routes"]
                     iam_catchall_idx = next(
                         idx for idx, route in enumerate(routes)
@@ -162,9 +178,14 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                         for route in routes[:iam_catchall_idx]
                         if route.get("direct_response", {}).get("status") == 404
                     }
+                    expected_denied = (
+                        required_denied_prefixes | companion_denied_prefixes
+                        if label in ("compose", "kind-mesh")
+                        else required_denied_prefixes
+                    )
                     self.assertTrue(
-                        required_denied_prefixes <= denied_prefixes,
-                        f"{label} missing 404 prefixes {required_denied_prefixes - denied_prefixes}",
+                        expected_denied <= denied_prefixes,
+                        f"{label} missing 404 prefixes {expected_denied - denied_prefixes}",
                     )
 
 if __name__ == "__main__":

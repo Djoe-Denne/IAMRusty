@@ -457,37 +457,72 @@ pub async fn push_and_sign_envelope(
     })
 }
 
-fn oras_push_and_oci_digest(
-    target: &AdmitTarget,
-    workdir: &Path,
-    tagged: &str,
-) -> Result<String, AdmitError> {
-    let push_args = vec![
-        "push".to_owned(),
-        "--plain-http".to_owned(),
+fn allow_insecure_local_registry() -> bool {
+    let run_env = std::env::var("RUN_ENV").ok();
+    allow_insecure_for_env(run_env.as_deref())
+}
+
+fn allow_insecure_for_env(run_env: Option<&str>) -> bool {
+    !run_env.is_some_and(|env| {
+        let trimmed = env.trim();
+        trimmed.eq_ignore_ascii_case("production")
+            || trimmed.eq_ignore_ascii_case("prod")
+            || trimmed.eq_ignore_ascii_case("staging")
+    })
+}
+
+fn oras_push_args(username: &str, tagged: &str, allow_insecure: bool) -> Vec<String> {
+    let mut args = vec!["push".to_owned()];
+    if allow_insecure {
+        args.push("--plain-http".to_owned());
+    }
+    args.extend([
         "--username".to_owned(),
-        target.auth.username.clone(),
+        username.to_owned(),
         "--password-stdin".to_owned(),
         tagged.to_owned(),
         "--artifact-type".to_owned(),
         ENVELOPE_ARTIFACT_TYPE.to_owned(),
         format!("envelope.json:{ENVELOPE_ARTIFACT_TYPE}"),
-    ];
+    ]);
+    args
+}
+
+fn oras_fetch_args(
+    username: &str,
+    reference: &str,
+    descriptor: bool,
+    allow_insecure: bool,
+) -> Vec<String> {
+    let mut args = vec!["manifest".to_owned(), "fetch".to_owned()];
+    if allow_insecure {
+        args.push("--plain-http".to_owned());
+    }
+    args.extend([
+        "--username".to_owned(),
+        username.to_owned(),
+        "--password-stdin".to_owned(),
+    ]);
+    if descriptor {
+        args.push("--descriptor".to_owned());
+    }
+    args.push(reference.to_owned());
+    args
+}
+
+fn oras_push_and_oci_digest(
+    target: &AdmitTarget,
+    workdir: &Path,
+    tagged: &str,
+) -> Result<String, AdmitError> {
+    let allow_insecure = allow_insecure_local_registry();
+    let push_args = oras_push_args(&target.auth.username, tagged, allow_insecure);
     let push = invoke_oras(target, &push_args, Some(workdir))?;
     if !push.status.success() {
         return Err(cli_failed("oras push", push.status));
     }
 
-    let desc_args = vec![
-        "manifest".to_owned(),
-        "fetch".to_owned(),
-        "--plain-http".to_owned(),
-        "--username".to_owned(),
-        target.auth.username.clone(),
-        "--password-stdin".to_owned(),
-        "--descriptor".to_owned(),
-        tagged.to_owned(),
-    ];
+    let desc_args = oras_fetch_args(&target.auth.username, tagged, true, allow_insecure);
     let desc = invoke_oras(target, &desc_args, None)?;
     if !desc.status.success() {
         return Err(cli_failed("oras manifest fetch", desc.status));
@@ -512,6 +547,8 @@ pub async fn inspect_transit_key(
 ) -> Result<(), AdmitError> {
     let url = format!("{}/v1/transit/keys/{key}", vault_addr.trim_end_matches('/'));
     let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|err| AdmitError::new(format!("reqwest client: {err}")))?
@@ -568,20 +605,62 @@ fn validate_cri_pin(cri_image: &str) -> Result<(), AdmitError> {
     Ok(())
 }
 
+fn cosign_sign_args(
+    username: &str,
+    key_uri: &str,
+    digest_ref: &str,
+    allow_insecure: bool,
+) -> Vec<String> {
+    let mut args = vec!["sign".to_owned(), "--yes".to_owned()];
+    if allow_insecure {
+        args.extend([
+            "--tlog-upload=false".to_owned(),
+            "--allow-insecure-registry".to_owned(),
+            "--allow-http-registry".to_owned(),
+        ]);
+    }
+    args.extend([
+        "--registry-username".to_owned(),
+        username.to_owned(),
+        "--key".to_owned(),
+        key_uri.to_owned(),
+        digest_ref.to_owned(),
+    ]);
+    args
+}
+
+fn cosign_verify_args(
+    username: &str,
+    key_uri: &str,
+    digest_ref: &str,
+    allow_insecure: bool,
+) -> Vec<String> {
+    let mut args = vec!["verify".to_owned()];
+    if allow_insecure {
+        args.extend([
+            "--insecure-ignore-tlog".to_owned(),
+            "--allow-insecure-registry".to_owned(),
+            "--allow-http-registry".to_owned(),
+        ]);
+    }
+    args.extend([
+        "--registry-username".to_owned(),
+        username.to_owned(),
+        "--key".to_owned(),
+        key_uri.to_owned(),
+        digest_ref.to_owned(),
+    ]);
+    args
+}
+
 fn sign_and_verify(target: &AdmitTarget, digest_ref: &str) -> Result<bool, AdmitError> {
     let key_uri = format!("hashivault://{}", target.transit_key);
-    let sign_args = vec![
-        "sign".to_owned(),
-        "--yes".to_owned(),
-        "--tlog-upload=false".to_owned(),
-        "--allow-insecure-registry".to_owned(),
-        "--allow-http-registry".to_owned(),
-        "--registry-username".to_owned(),
-        target.auth.username.clone(),
-        "--key".to_owned(),
-        key_uri,
-        digest_ref.to_owned(),
-    ];
+    let sign_args = cosign_sign_args(
+        &target.auth.username,
+        &key_uri,
+        digest_ref,
+        allow_insecure_local_registry(),
+    );
     let signed = invoke_cosign(target, &sign_args)?;
     if !signed.status.success() {
         return Err(cli_failed("cosign sign", signed.status));
@@ -598,17 +677,12 @@ fn sign_and_verify(target: &AdmitTarget, digest_ref: &str) -> Result<bool, Admit
 /// `cosign verify` non-succès (y compris tag `.sig` fetchable mais crypto KO).
 pub fn verify_cosign_signature(target: &AdmitTarget, digest_ref: &str) -> Result<(), AdmitError> {
     let key_uri = format!("hashivault://{}", target.transit_key);
-    let verify_args = vec![
-        "verify".to_owned(),
-        "--insecure-ignore-tlog".to_owned(),
-        "--allow-insecure-registry".to_owned(),
-        "--allow-http-registry".to_owned(),
-        "--registry-username".to_owned(),
-        target.auth.username.clone(),
-        "--key".to_owned(),
-        key_uri,
-        digest_ref.to_owned(),
-    ];
+    let verify_args = cosign_verify_args(
+        &target.auth.username,
+        &key_uri,
+        digest_ref,
+        allow_insecure_local_registry(),
+    );
     let verified = invoke_cosign(target, &verify_args)?;
     if verified.status.success() {
         return Ok(());
@@ -636,15 +710,12 @@ pub fn signature_tag_exists(target: &AdmitTarget, digest_ref: &str) -> Result<bo
         target.registry_network.as_str()
     };
     let sig_ref = format!("{registry}/{}:sha256-{hex}.sig", target.repository);
-    let args = vec![
-        "manifest".to_owned(),
-        "fetch".to_owned(),
-        "--plain-http".to_owned(),
-        "--username".to_owned(),
-        target.auth.username.clone(),
-        "--password-stdin".to_owned(),
-        sig_ref,
-    ];
+    let args = oras_fetch_args(
+        &target.auth.username,
+        &sig_ref,
+        false,
+        allow_insecure_local_registry(),
+    );
     let output = invoke_oras(target, &args, None)?;
     Ok(output.status.success())
 }
@@ -776,4 +847,40 @@ fn redact(text: &str, token: &str) -> String {
         return text.to_owned();
     }
     text.replace(token, "***")
+}
+
+#[cfg(test)]
+mod security_args_tests {
+    use super::{
+        allow_insecure_for_env, cosign_sign_args, cosign_verify_args, oras_fetch_args,
+        oras_push_args,
+    };
+
+    #[test]
+    fn hardened_runtime_strips_all_insecure_cosign_and_oras_flags() {
+        assert!(!allow_insecure_for_env(Some("production")));
+        assert!(!allow_insecure_for_env(Some("staging")));
+        assert!(allow_insecure_for_env(Some("development")));
+        assert!(allow_insecure_for_env(None));
+
+        let sign = cosign_sign_args("signer", "hashivault://k", "reg/repo@sha256:abc", false);
+        let verify = cosign_verify_args("reader", "hashivault://k", "reg/repo@sha256:abc", false);
+        let push = oras_push_args("signer", "reg/repo:tag", false);
+        let fetch = oras_fetch_args("reader", "reg/repo:tag", true, false);
+        for flag in [
+            "--insecure-ignore-tlog",
+            "--allow-insecure-registry",
+            "--allow-http-registry",
+            "--tlog-upload=false",
+            "--plain-http",
+        ] {
+            assert!(!sign.iter().any(|arg| arg == flag), "sign leaked {flag}");
+            assert!(
+                !verify.iter().any(|arg| arg == flag),
+                "verify leaked {flag}"
+            );
+            assert!(!push.iter().any(|arg| arg == flag), "push leaked {flag}");
+            assert!(!fetch.iter().any(|arg| arg == flag), "fetch leaked {flag}");
+        }
+    }
 }

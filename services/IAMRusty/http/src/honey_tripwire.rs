@@ -50,11 +50,7 @@ async fn trip_honey_route(
         .get::<Arc<rustycog::http::PeerWorkloadIdentity>>()
         .map(|id| id.dns_sans().to_vec())
         .unwrap_or_default();
-    let principal_sub = request
-        .headers()
-        .get("x-principal-sub")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let principal_sub = verified_gateway_principal(&peer_sans, request.headers());
 
     tracing::error!(
         event = "honey_token_triggered",
@@ -76,6 +72,22 @@ async fn trip_honey_route(
         });
     }
     StatusCode::FORBIDDEN
+}
+
+fn verified_gateway_principal(
+    peer_sans: &[String],
+    headers: &axum::http::HeaderMap,
+) -> Option<String> {
+    if !peer_sans
+        .iter()
+        .any(|san| san.eq_ignore_ascii_case("envoy-mesh"))
+    {
+        return None;
+    }
+    headers
+        .get("x-principal-sub")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -134,7 +146,24 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].decoy_route, HONEY_ADMIN_EXPORT_PATH);
         assert_eq!(events[0].method, "GET");
+        // Unverified direct requests must never trust spoofed x-principal-sub.
+        assert_eq!(events[0].principal_sub, None);
         assert_eq!(events[1].decoy_route, HONEY_KEY_DUMP_PATH);
         assert_eq!(events[1].method, "POST");
+        assert_eq!(events[1].principal_sub, None);
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-principal-sub",
+            "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+        );
+        assert_eq!(
+            super::verified_gateway_principal(&["other-service".into()], &headers),
+            None
+        );
+        assert_eq!(
+            super::verified_gateway_principal(&["envoy-mesh".into()], &headers).as_deref(),
+            Some("00000000-0000-0000-0000-000000000001")
+        );
     }
 }

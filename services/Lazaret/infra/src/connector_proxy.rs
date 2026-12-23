@@ -43,17 +43,33 @@ const fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 const fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
-    let seg0 = ip.segments()[0];
+    let [seg0, seg1, seg2, seg3, seg4, seg5, _, _] = ip.segments();
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_forbidden_ipv4(mapped);
     }
+    let ipv4_compatible =
+        seg0 == 0 && seg1 == 0 && seg2 == 0 && seg3 == 0 && seg4 == 0 && seg5 == 0;
+    let nat64_well_known =
+        seg0 == 0x0064 && seg1 == 0xff9b && seg2 == 0 && seg3 == 0 && seg4 == 0 && seg5 == 0;
+    let nat64_local = seg0 == 0x0064 && seg1 == 0xff9b && seg2 == 0x0001;
+    let discard_only = seg0 == 0x0100 && seg1 == 0 && seg2 == 0 && seg3 == 0;
+    let teredo = seg0 == 0x2001 && seg1 == 0x0000;
+    let benchmarking = seg0 == 0x2001 && seg1 == 0x0002 && seg2 == 0x0000;
+    let six_to_four = seg0 == 0x2002;
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
+        || ipv4_compatible
+        || nat64_well_known
+        || nat64_local
+        || discard_only
+        || teredo
+        || benchmarking
+        || six_to_four
         || (seg0 & 0xfe00) == 0xfc00 // ULA fc00::/7
         || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
         || (seg0 & 0xffc0) == 0xfec0 // Deprecated site-local
-        || (seg0 == 0x2001 && ip.segments()[1] == 0x0db8) // Documentation
+        || (seg0 == 0x2001 && seg1 == 0x0db8) // Documentation
 }
 
 /// Filter a batch of resolved socket addresses, failing closed if empty or if any
@@ -189,10 +205,28 @@ impl NamedConnectorProxy {
                 }
             }
         }
+        let bearer_token = if let Some(secret) = injected_bearer {
+            let is_loopback_host = url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            });
+            if url.scheme() != "https" && !is_loopback_host {
+                return Err(ConnectorError::Rejected);
+            }
+            let token = std::str::from_utf8(secret).map_err(|_| ConnectorError::Rejected)?;
+            if token.is_empty() || token.bytes().any(|b| b.is_ascii_control()) {
+                return Err(ConnectorError::Rejected);
+            }
+            Some(token)
+        } else {
+            None
+        };
         let mut request = self.client.get(url);
-        if let Some(secret) = injected_bearer {
-            let token = String::from_utf8_lossy(secret);
-            request = request.bearer_auth(token.as_ref());
+        if let Some(token) = bearer_token {
+            request = request.bearer_auth(token);
         }
         let response = request
             .send()
@@ -259,6 +293,13 @@ mod tests {
             "fd12:3456::1",
             "::ffff:169.254.169.254",
             "::ffff:127.0.0.1",
+            "::169.254.169.254",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::10.0.0.1",
+            "2002:a9fe:a9fe::1",
+            "2001::1",
+            "2001:2::1",
+            "100::1",
         ] {
             let ip: IpAddr = blocked.parse().expect("valid ip");
             assert!(is_forbidden_egress_ip(ip), "{blocked} must be blocked");
@@ -317,5 +358,26 @@ mod tests {
             .fetch("imds", "/latest/meta-data", None)
             .await
             .is_err());
+
+        // Plaintext HTTP bearer injection to non-loopback host and control-char secrets are refused.
+        let http_reg = ConnectorRegistry::from_entries(&[
+            ("plain".into(), "http://api.example.com".into()),
+            ("tls".into(), "https://api.example.com".into()),
+        ]);
+        let http_proxy = NamedConnectorProxy::new(http_reg).expect("proxy");
+        assert_eq!(
+            http_proxy
+                .fetch("plain", "/items", Some(b"secret-bearer-token"))
+                .await
+                .unwrap_err(),
+            lazaret_domain::ConnectorError::Rejected
+        );
+        assert_eq!(
+            http_proxy
+                .fetch("tls", "/items", Some(b"bad\r\nheader"))
+                .await
+                .unwrap_err(),
+            lazaret_domain::ConnectorError::Rejected
+        );
     }
 }

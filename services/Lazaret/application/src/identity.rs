@@ -90,6 +90,21 @@ impl IdentityService {
         self
     }
 
+    /// Install a mandatory cluster workload attestor once at composition time.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::InvalidIdentity`] if an attestor was already installed.
+    pub fn install_attestor(
+        &mut self,
+        attestor: Arc<dyn WorkloadAttestor>,
+    ) -> Result<(), IdentityError> {
+        if self.attestor.is_some() {
+            return Err(IdentityError::InvalidIdentity);
+        }
+        self.attestor = Some(attestor);
+        Ok(())
+    }
+
     /// Revoke all enrolled certificates for a binding immediately (e.g. on Unbind/Suspended).
     ///
     /// # Errors
@@ -452,6 +467,24 @@ mod attestation_tests {
         assert!(matches!(
             denied.enroll_attested(mk_cmd(), Some(&att)).await,
             Err(IdentityError::AttestationRejected(_))
+        ));
+    }
+
+    #[test]
+    fn install_attestor_succeeds_once_and_rejects_replacement() {
+        let binding = Uuid::new_v4();
+        let mut svc = IdentityService::new(
+            Arc::new(StubCa),
+            Arc::new(StubSigner),
+            Arc::new(StubStore::default()),
+            Arc::new(StubSnapshots(binding)),
+            5,
+            1,
+        );
+        assert!(svc.install_attestor(Arc::new(StubAttestor(true))).is_ok());
+        assert!(matches!(
+            svc.install_attestor(Arc::new(StubAttestor(true))),
+            Err(IdentityError::InvalidIdentity)
         ));
     }
 }
