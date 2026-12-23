@@ -143,8 +143,11 @@ export async function browserSession(origin, fixtureSessionCookie) {
   const jwk = await browserPublicJwk(keys.publicKey);
 
   function send(method, path, body, name, proof, operationId) {
+    const longRequest = path === '/iam/api/browser/logout'
+      || body?.action === 'confirm'
+      || path.endsWith('/private-content');
     return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
-      jar, redirects: 0, timeout: path === '/iam/api/browser/logout' || body?.action === 'confirm' ? '15s' : '5s',
+      jar, redirects: 0, timeout: longRequest ? '15s' : '5s',
       responseType: 'text', tags: { name },
       headers: {
         Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',

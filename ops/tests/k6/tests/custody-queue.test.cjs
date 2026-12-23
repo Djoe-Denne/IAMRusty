@@ -47,7 +47,10 @@ test('only the foreign project permission guard may return an empty 403', async 
   for (const change of [{ status: 401 }, { private: false }, { body: 'invalid' }, { body: '{"token":"synthetic"}' }]) {
     await assert.rejects(check('foreign-editor-denied', { ...denied, ...change }));
   }
-  assert.equal(observations.length, 5);
+  assert.equal(observations.length, 6);
+  assert.deepEqual(observations[1], {
+    status: 403, empty: true, no_store: true, tokenless: false, content_free: true,
+  });
   assert.deepEqual(observations.at(-1), {
     status: 403, empty: false, no_store: true, tokenless: false, content_free: true,
   });
