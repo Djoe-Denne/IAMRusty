@@ -146,10 +146,17 @@ export async function browserOAuth(page, origin) {
     }
     const part = (item) => encoding.b64encode(JSON.stringify(item), 'rawurl');
     const path = '/iam/api/browser/' + route;
-    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part({
+    const claims = {
       htm: method, htu: origin + path, iat: Math.floor(Date.now() / 1000),
       jti: crypto.randomUUID(), nonce: value.nonce,
-    })}`;
+    };
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const serialized = JSON.stringify(body);
+      const bodyBytes = new Uint8Array(Array.from(serialized, (character) => character.charCodeAt(0)));
+      const digest = await crypto.subtle.digest('SHA-256', bodyBytes);
+      claims.payload_hash = encoding.b64encode(digest, 'rawurl');
+    }
+    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part(claims)}`;
     const bytes = new Uint8Array(Array.from(unsigned, (character) => character.charCodeAt(0)));
     const signature = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes);

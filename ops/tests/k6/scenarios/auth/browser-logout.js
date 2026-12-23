@@ -73,7 +73,7 @@ export default async function () {
   const oldRenew = await ended.prepare('renew', 'POST', '/iam/api/browser/renew', 'old-renew');
   const oldResources = [];
   for (const resource of resources(`${fixtureName}-ended`)) {
-    const proof = await ended.prepare('request', resource.method, resource.path, `${resource.service}-old`);
+    const proof = await ended.prepare('request', resource.method, resource.path, `${resource.service}-old`, false, resource.body);
     oldResources.push({ service: resource.service, body: resource.body, proof });
   }
   const cookie = ended.sessionCookie();

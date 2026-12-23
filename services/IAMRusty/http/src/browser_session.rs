@@ -44,6 +44,7 @@ pub fn for_tls_listener(router: Router) -> Router {
     router.layer(Extension(guard::TlsListener))
 }
 
+#[derive(Debug)]
 pub(super) struct BrowserRejection(pub StatusCode, pub &'static str);
 
 impl IntoResponse for BrowserRejection {
@@ -274,6 +275,23 @@ pub(crate) async fn replicated_account(
     Ok(account_response(user))
 }
 
+async fn enforce_mutating_dpop_payload_hash(request: Request) -> Result<Request, BrowserRejection> {
+    if !browser_session_proof::is_mutating_method(request.method().as_str()) {
+        return Ok(request);
+    }
+    let Some(dpop) = guard::one_header(request.headers(), "dpop")?.map(str::to_owned) else {
+        return Ok(request);
+    };
+    let (parts, body) = request.into_parts();
+    let bytes = tokio::time::timeout(Duration::from_secs(2), to_bytes(body, 16 * 1024))
+        .await
+        .map_err(|_| invalid_request())?
+        .map_err(|_| invalid_request())?;
+    browser_session_proof::verify_mutating_payload_hash_claim(&dpop, parts.method.as_str(), &bytes)
+        .map_err(|_| BrowserSessionError::SessionUnavailable)?;
+    Ok(Request::from_parts(parts, axum::body::Body::from(bytes)))
+}
+
 async fn boundary(
     State(context): State<Option<Arc<BrowserHttpContext>>>,
     request: Request,
@@ -287,6 +305,7 @@ async fn boundary(
             let peer = context.source(&request)?;
             context.charge(peer).await?;
         }
+        let request = enforce_mutating_dpop_payload_hash(request).await?;
         let response_budget = match (
             context.replicated_account(),
             request.uri().path().rsplit('/').next(),
@@ -803,5 +822,57 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<EmptyBody>(body).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn mutating_dpop_boundary_enforces_payload_hash_and_preserves_body() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let body = br#"{"code":"123456"}"#;
+        let header = URL_SAFE_NO_PAD.encode(r#"{"typ":"dpop+jwt","alg":"ES256"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            json!({
+                "htm": "POST",
+                "htu": "https://iam.example.invalid/iam/api/browser/mfa",
+                "iat": 1,
+                "jti": "jti-fixture-12345678",
+                "nonce": "nonce-fixture",
+                "payload_hash": browser_session_proof::sha256_body_claim(body),
+            })
+            .to_string(),
+        );
+        let sig = URL_SAFE_NO_PAD.encode([1_u8; 64]);
+        let proof = format!("{header}.{payload}.{sig}");
+
+        let ok_req = axum::extract::Request::post("/api/browser/mfa")
+            .header("dpop", &proof)
+            .body(axum::body::Body::from(body.as_slice()))
+            .expect("req");
+        let passed = super::enforce_mutating_dpop_payload_hash(ok_req)
+            .await
+            .expect("matching payload_hash");
+        let buffered = to_bytes(passed.into_body(), 1024).await.expect("bytes");
+        assert_eq!(buffered.as_ref(), body);
+
+        let tampered_req = axum::extract::Request::post("/api/browser/mfa")
+            .header("dpop", &proof)
+            .body(axum::body::Body::from(&br#"{"code":"999999"}"#[..]))
+            .expect("req");
+        assert!(super::enforce_mutating_dpop_payload_hash(tampered_req)
+            .await
+            .is_err());
+
+        let get_req = axum::extract::Request::get("/api/browser/account")
+            .body(axum::body::Body::empty())
+            .expect("req");
+        assert!(super::enforce_mutating_dpop_payload_hash(get_req)
+            .await
+            .is_ok());
+
+        let unsigned_post = axum::extract::Request::post("/api/browser/challenge")
+            .body(axum::body::Body::from(&b"{}"[..]))
+            .expect("req");
+        assert!(super::enforce_mutating_dpop_payload_hash(unsigned_post)
+            .await
+            .is_ok());
     }
 }

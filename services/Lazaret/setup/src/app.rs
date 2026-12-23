@@ -653,15 +653,17 @@ fn build_workload_attestor(
     let client = client_builder
         .build()
         .map_err(|e| anyhow::anyhow!("Failed to build Lazaret TokenReview HTTP client: {e}"))?;
+    let api_version = std::env::var("LAZARET_ATTESTATION_API_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "authentication.cluster/v1".to_owned());
+    let pod_uid_key = std::env::var("LAZARET_ATTESTATION_POD_UID_KEY")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "cluster.attestation/pod-uid".to_owned());
     let reviewer = Arc::new(
-        HttpTokenReviewClient::new(
-            url,
-            "authentication.k8s.io/v1",
-            "authentication.kubernetes.io/pod-uid",
-            token,
-            client,
-        )
-        .map_err(|e| anyhow::anyhow!("Invalid Lazaret TokenReview client config: {e}"))?,
+        HttpTokenReviewClient::new(url, api_version, pod_uid_key, token, client)
+            .map_err(|e| anyhow::anyhow!("Invalid Lazaret TokenReview client config: {e}"))?,
     );
     let nonces = Arc::new(OperatorNonceStore::new());
     let attestor: Arc<dyn WorkloadAttestor> = Arc::new(ClusterWorkloadAttestor::new(
@@ -743,22 +745,22 @@ mod resolve_binding_grant_tests {
             Some("production"),
             Some("http://insecure.local/tokenreviews"),
             "apparatus-plugins",
-            Some("k8s-review-token-fixture"),
+            Some("cluster-review-token-fixture"),
             None,
         )
         .is_err());
         let wired = build_workload_attestor(
             Some("production"),
-            Some("https://kubernetes.default.svc/apis/authentication.k8s.io/v1/tokenreviews"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
-            Some("k8s-review-token-fixture"),
+            Some("cluster-review-token-fixture"),
             None,
         )
         .expect("https attestor builds");
         assert!(wired.is_some());
         assert!(build_workload_attestor(
             Some("production"),
-            Some("https://kubernetes.default.svc/apis/authentication.k8s.io/v1/tokenreviews"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
             None,
             None,
@@ -766,9 +768,9 @@ mod resolve_binding_grant_tests {
         .is_err());
         assert!(build_workload_attestor(
             Some("production"),
-            Some("https://kubernetes.default.svc/apis/authentication.k8s.io/v1/tokenreviews"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
-            Some("k8s-review-token-fixture"),
+            Some("cluster-review-token-fixture"),
             Some("/nonexistent/lazaret-ca-bundle.pem"),
         )
         .is_err());
@@ -794,9 +796,9 @@ mod resolve_binding_grant_tests {
         std::fs::write(&bad_ca, "not-a-pem").expect("write bad ca");
         assert!(build_workload_attestor(
             Some("production"),
-            Some("https://kubernetes.default.svc/apis/authentication.k8s.io/v1/tokenreviews"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
-            Some("k8s-review-token-fixture"),
+            Some("cluster-review-token-fixture"),
             bad_ca.to_str(),
         )
         .is_err());
@@ -808,9 +810,9 @@ mod resolve_binding_grant_tests {
         std::fs::write(&valid_ca, ca_pem).expect("write valid ca");
         assert!(build_workload_attestor(
             Some("production"),
-            Some("https://kubernetes.default.svc/apis/authentication.k8s.io/v1/tokenreviews"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
-            Some("k8s-review-token-fixture"),
+            Some("cluster-review-token-fixture"),
             valid_ca.to_str(),
         )
         .expect("valid ca attestor")

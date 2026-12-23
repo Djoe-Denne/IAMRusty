@@ -58,7 +58,9 @@ pub use handlers::{
 };
 pub use oauth_state::{configure_oauth_state_secret, OAuthState};
 pub use platform_user::{PlatformIssuer, PlatformUser};
-pub use rate_limit::configure_internal_service_token;
+pub use rate_limit::{
+    configure_internal_service_token, configure_internal_service_token_with_mode,
+};
 pub use security_context::IamHttpSecurityContext;
 
 pub const SERVICE_PREFIX: &str = "/iam";

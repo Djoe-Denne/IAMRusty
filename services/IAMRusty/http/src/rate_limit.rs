@@ -10,7 +10,7 @@ use axum::{
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
@@ -29,7 +29,15 @@ struct ExpectedInternalToken {
     sha256: [u8; 32],
 }
 
-static INTERNAL_TOKEN: OnceLock<ExpectedInternalToken> = OnceLock::new();
+struct InternalTokenState {
+    token: Option<ExpectedInternalToken>,
+    locked: bool,
+}
+
+static INTERNAL_TOKEN: RwLock<InternalTokenState> = RwLock::new(InternalTokenState {
+    token: None,
+    locked: false,
+});
 
 /// Normalize a peer address for local rate-limit bucketing: IPv4 stays exact
 /// (including IPv4-mapped IPv6), while IPv6 collapses to its `/64` prefix so a
@@ -50,6 +58,22 @@ pub(crate) const fn normalize_source_ip(ip: IpAddr) -> IpAddr {
 /// # Errors
 /// Returns an error if a different secret was already installed in this process.
 pub fn configure_internal_service_token(token: impl Into<String>) -> Result<(), &'static str> {
+    configure_internal_service_token_with_mode(token, false)
+}
+
+/// Configure the internal service token with explicit overwrite policy.
+///
+/// Production and local modes set `allow_overwrite = false` (immutable once set,
+/// idempotent for the exact same secret). Only `SecurityMode::IsolatedTest` sets
+/// `allow_overwrite = true` so multi-app test binaries can install distinct tokens
+/// without weakening non-test fail-closed immutability.
+///
+/// # Errors
+/// Returns an error if the token lock is poisoned or if a locked token conflicts.
+pub fn configure_internal_service_token_with_mode(
+    token: impl Into<String>,
+    allow_overwrite: bool,
+) -> Result<(), &'static str> {
     use sha2::Digest as _;
     use subtle::ConstantTimeEq as _;
 
@@ -59,20 +83,31 @@ pub fn configure_internal_service_token(token: impl Into<String>) -> Result<(), 
         len: token.len(),
         sha256,
     };
-    match INTERNAL_TOKEN.set(candidate) {
-        Ok(()) => Ok(()),
-        Err(rejected) => {
-            let Some(existing) = INTERNAL_TOKEN.get() else {
-                return Err("Internal service token state unavailable");
-            };
-            let same = existing.sha256.ct_eq(&rejected.sha256) & existing.len.ct_eq(&rejected.len);
-            if bool::from(same) {
-                Ok(())
-            } else {
-                Err("Internal service token already configured differently")
+    let mut state = INTERNAL_TOKEN
+        .write()
+        .map_err(|_| "Internal service token state unavailable")?;
+    let outcome = if let Some(existing) = &state.token {
+        let same = existing.sha256.ct_eq(&candidate.sha256) & existing.len.ct_eq(&candidate.len);
+        if bool::from(same) {
+            if !allow_overwrite {
+                state.locked = true;
             }
+            Ok(())
+        } else if state.locked || !allow_overwrite {
+            Err("Internal service token already configured differently")
+        } else {
+            state.token = Some(candidate);
+            Ok(())
         }
-    }
+    } else {
+        state.token = Some(candidate);
+        if !allow_overwrite {
+            state.locked = true;
+        }
+        Ok(())
+    };
+    drop(state);
+    outcome
 }
 
 /// Required header value for `/internal/{provider}/token` and `/revoke`.
@@ -84,7 +119,8 @@ pub fn require_internal_service_token(headers: &HeaderMap) -> Result<(), StatusC
     use sha2::Digest as _;
     use subtle::ConstantTimeEq as _;
 
-    let Some(expected) = INTERNAL_TOKEN.get() else {
+    let state = INTERNAL_TOKEN.read().map_err(|_| StatusCode::FORBIDDEN)?;
+    let Some(expected) = state.token.as_ref() else {
         return Err(StatusCode::FORBIDDEN);
     };
     if expected.len == 0 {
@@ -96,6 +132,7 @@ pub fn require_internal_service_token(headers: &HeaderMap) -> Result<(), StatusC
     let presented_digest: [u8; 32] = Sha256::digest(presented).into();
     let digest_match = presented_digest.ct_eq(&expected.sha256);
     let len_match = presented.len().ct_eq(&expected.len);
+    drop(state);
     if bool::from(digest_match & len_match) {
         Ok(())
     } else {
@@ -1081,6 +1118,16 @@ mod tests {
     fn internal_token_equal() {
         configure_internal_service_token("iam-handler-unit-token").expect("same token");
         assert!(configure_internal_service_token("different-internal-token").is_err());
+        // Once locked by a non-test mode, even allow_overwrite cannot replace a conflicting secret.
+        assert!(super::configure_internal_service_token_with_mode(
+            "different-internal-token",
+            true
+        )
+        .is_err());
+        assert!(
+            super::configure_internal_service_token_with_mode("iam-handler-unit-token", true)
+                .is_ok()
+        );
         assert!(constant_time_token_eq(b"same-secret", b"same-secret"));
         assert_eq!(
             require_internal_service_token(&headers_with_token("iam-handler-unit-token")),

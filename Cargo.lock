@@ -10681,9 +10681,11 @@ dependencies = [
 name = "transit-transport"
 version = "0.1.0"
 dependencies = [
+ "ml-dsa",
  "rcgen",
  "reqwest 0.12.28",
  "rustls",
+ "slh-dsa",
  "tokio",
  "tokio-rustls",
 ]

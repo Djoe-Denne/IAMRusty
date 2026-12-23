@@ -1,4 +1,5 @@
 import { generateProof } from "dpop";
+import { computePayloadHash } from "../src/features/sign-in/dpopPayload";
 import { RouterContextProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { publicProjectLoader } from "../src/features/public-project/PublicProjectPage.tsx";
@@ -334,7 +335,14 @@ describe("Web-Backend formal contract conformance (Layers 3 & 4)", () => {
 
       // 2. Password proof
       const pwUrl = `${twin.baseUrl}/iam/api/browser/password`;
-      const pwProof = await generateProof(pair, pwUrl, "POST", chal.nonce);
+      const pwBody = JSON.stringify({
+        email: "camille@example.invalid",
+        password: "Synthetic-Twin-Password-42!",
+        return_to: "/status",
+      });
+      const pwProof = await generateProof(pair, pwUrl, "POST", chal.nonce, undefined, {
+        payload_hash: await computePayloadHash(pwBody),
+      });
       const pwRes = await fetch(pwUrl, {
         method: "POST",
         headers: {
@@ -342,11 +350,7 @@ describe("Web-Backend formal contract conformance (Layers 3 & 4)", () => {
           cookie: pendingCookie,
           dpop: pwProof,
         },
-        body: JSON.stringify({
-          email: "camille@example.invalid",
-          password: "Synthetic-Twin-Password-42!",
-          return_to: "/status",
-        }),
+        body: pwBody,
       });
       expect(pwRes.status).toBe(200);
       const sessionCookie = pwRes.headers.get("set-cookie")?.split(";")[0] ?? "";

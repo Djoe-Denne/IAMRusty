@@ -103,6 +103,7 @@ impl Tab {
         router: &Router,
         jar: &mut Jar,
         route: &str,
+        expected_body: &Value,
     ) -> anyhow::Result<String> {
         let mut body = json!({"operation":route.replace('/', "_")});
         if route != "complete" {
@@ -129,9 +130,10 @@ impl Tab {
                     .into(),
             );
         }
-        self.signer.signup_proof(
+        self.signer.signup_proof_with_body(
             challenge["nonce"].as_str().context("missing Login nonce")?,
             route,
+            expected_body.to_string().as_bytes(),
         )
     }
 
@@ -147,7 +149,7 @@ impl Tab {
         } else {
             "enterprise/start"
         };
-        let proof = self.challenge(router, jar, route).await?;
+        let proof = self.challenge(router, jar, route, &body).await?;
         let response = self
             .post(router, &jar.cookies(), route, body, Some(&proof))
             .await?;
@@ -255,12 +257,21 @@ async fn mixed(
             .provider(router, &mut jar, "github", json!({}))
             .await?;
     }
-    let ordinary_proof = ordinary.challenge(router, &mut jar, ordinary_route).await?;
+    let ordinary_body = if password {
+        json!({"email":"never-authenticate@example.invalid", "password":"unused"})
+    } else {
+        json!({})
+    };
+    let ordinary_proof = ordinary
+        .challenge(router, &mut jar, ordinary_route, &ordinary_body)
+        .await?;
     if !enterprise_first {
         work.provider(router, &mut jar, "orion", entry.clone())
             .await?;
     }
-    let work_proof = work.challenge(router, &mut jar, "complete").await?;
+    let work_proof = work
+        .challenge(router, &mut jar, "complete", &json!({}))
+        .await?;
     let (winner, first, username, loser, last) = if enterprise_wins {
         (&work, &work_proof, "verified", &ordinary, &ordinary_proof)
     } else {
@@ -280,13 +291,8 @@ async fn mixed(
         .await?;
     // A closed generation is rejected before password authentication. No
     // credentials for a real password account are required for this negative.
-    let body = if password {
-        json!({"email":"never-authenticate@example.invalid", "password":"unused"})
-    } else {
-        json!({})
-    };
     let denied = loser
-        .post(router, &stale, ordinary_route, body, Some(last))
+        .post(router, &stale, ordinary_route, ordinary_body, Some(last))
         .await?;
     check_outcome(witness, before, &mut jar, success, username, denied).await
 }
@@ -335,8 +341,12 @@ async fn concurrent_enterprise(
     right
         .provider(router, &mut jar, "orion", entry.clone())
         .await?;
-    let first = left.challenge(router, &mut jar, "complete").await?;
-    let second = right.challenge(router, &mut jar, "complete").await?;
+    let first = left
+        .challenge(router, &mut jar, "complete", &json!({}))
+        .await?;
+    let second = right
+        .challenge(router, &mut jar, "complete", &json!({}))
+        .await?;
     let cookies = jar.cookies();
 
     let lock = witness.writer.begin().await?;

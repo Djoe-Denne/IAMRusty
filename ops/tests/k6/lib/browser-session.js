@@ -131,7 +131,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
     });
   }
 
-  async function prepare(operation, method, path, name, pending = false) {
+  async function prepare(operation, method, path, name, pending = false, body = {}) {
     const payload = operation === 'request' ? { operation, method, target: path }
       : { operation, ...(['password', 'signup'].includes(operation) ? { public_jwk: jwk } : {}) };
     const issuedBefore = Date.now();
@@ -145,10 +145,16 @@ export async function browserSession(origin, fixtureSessionCookie) {
         || !Number.isInteger(challenge.expires_in) || challenge.expires_in <= 0
         || challenge.expires_in > 60) throw new Error('BROWSER_CHALLENGE_FAILED');
     const part = (value) => encoding.b64encode(JSON.stringify(value), 'rawurl');
-    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part({
+    const claims = {
       htm: method, htu: `${origin}${path}`, iat: Math.floor(Date.now() / 1000),
       jti: crypto.randomUUID(), nonce: challenge.nonce,
-    })}`;
+    };
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const serialized = body === undefined ? '' : JSON.stringify(body);
+      const digest = await crypto.subtle.digest('SHA-256', bytes(serialized));
+      claims.payload_hash = encoding.b64encode(digest, 'rawurl');
+    }
+    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part(claims)}`;
     const signature = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes(unsigned));
     if (signature.byteLength !== 64) throw new Error('BROWSER_SIGNATURE_INVALID');
@@ -162,7 +168,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
   }
 
   async function operation(operation, method, path, body, name, pending = false) {
-    const prepared = await prepare(operation, method, path, name, pending);
+    const prepared = await prepare(operation, method, path, name, pending, body);
     const request = () => submit(prepared, body, name);
     // Explicitly staged proofs use submit directly at the scenario's own deadline.
     return operation === 'account' || operation === 'request' ? spacedCheck(request) : request();
@@ -204,7 +210,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
       return operation('request', method, path, body, name);
     },
     async workReference(path, body, name, operationId) {
-      const request = await prepare('request', 'POST', path, name);
+      const request = await prepare('request', 'POST', path, name, false, body);
       return spacedCheck(() => send('POST', path, body, name, request.proof, operationId));
     },
     githubLink(stage, name) {

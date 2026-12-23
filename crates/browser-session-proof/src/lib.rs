@@ -198,6 +198,47 @@ pub fn requires_replay_ledger_write(method: &str) -> bool {
     is_mutating_method(method)
 }
 
+/// Verify that a mutating request's `DPoP` compact JWS carries a `payload_hash`
+/// matching `base64url(sha256(body))`.
+///
+/// Must always be paired with full signature + nonce verification over the same
+/// `proof` string; this helper enforces body-digest binding at the HTTP boundary
+/// before JSON deserialization.
+///
+/// # Errors
+/// Rejects missing, malformed, or mismatched `payload_hash` claims on mutating methods.
+pub fn verify_mutating_payload_hash_claim(
+    proof: &str,
+    method: &str,
+    body: &[u8],
+) -> Result<(), BrowserProofError> {
+    if !is_mutating_method(method) {
+        return Ok(());
+    }
+    if proof.len() > 8192 {
+        return Err(BrowserProofError);
+    }
+    let mut segments = proof.split('.');
+    let _header = segments.next().ok_or(BrowserProofError)?;
+    let payload_b64 = segments.next().ok_or(BrowserProofError)?;
+    let _sig = segments.next().ok_or(BrowserProofError)?;
+    if segments.next().is_some() {
+        return Err(BrowserProofError);
+    }
+    let payload_bytes = canonical_decode(payload_b64)?;
+    let claims: ProofClaims =
+        serde_json::from_slice(&payload_bytes).map_err(|_| BrowserProofError)?;
+    let presented = claims.payload_hash.as_deref().ok_or(BrowserProofError)?;
+    if canonical_decode(presented)?.len() != 32 {
+        return Err(BrowserProofError);
+    }
+    let expected = sha256_body_claim(body);
+    if !constant_time_eq(&expected, presented) {
+        return Err(BrowserProofError);
+    }
+    Ok(())
+}
+
 fn canonical_decode(encoded: &str) -> Result<Vec<u8>, BrowserProofError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(encoded)

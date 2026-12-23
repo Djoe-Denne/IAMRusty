@@ -10,9 +10,10 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use browser_session_proof::{
     challenge::ChallengeKey,
+    is_mutating_method,
     reference::{session_digest, SESSION_COOKIE},
     replay::ReplayLedger,
-    verify_established_browser_proof, BrowserPublicKey,
+    verify_established_browser_proof, verify_established_mutating_browser_proof, BrowserPublicKey,
 };
 use chrono::Utc;
 use rate_admission::Admission;
@@ -86,6 +87,7 @@ impl BrowserEdge {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn admit(
         &self,
         replica: &ReplicaAdmission,
@@ -94,6 +96,7 @@ impl BrowserEdge {
         uri: &Uri,
         headers: &HeaderMap,
         digest: [u8; 32],
+        body: &Bytes,
     ) -> Result<(BrowserSession, bool), AdmissionError> {
         let target = Target::from_check(method, uri)?;
         if headers.contains_key(header::AUTHORIZATION) {
@@ -110,9 +113,19 @@ impl BrowserEdge {
         let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
         let uri = format!("{}{}", self.origin, target.path_and_query);
         let binding = target.binding(&digest, session.auth_epoch, &thumbprint, &uri);
-        let challenge =
+        let challenge = if is_mutating_method(method.as_str()) {
+            verify_established_mutating_browser_proof(
+                signed_proof,
+                &key,
+                &self.key,
+                &binding,
+                body,
+                Utc::now(),
+            )
+        } else {
             verify_established_browser_proof(signed_proof, &key, &self.key, &binding, Utc::now())
-                .map_err(|_| DENIED)?;
+        }
+        .map_err(|_| DENIED)?;
         if !self.consume(&digest, &challenge).await? {
             return Err(DENIED.into());
         }
@@ -694,5 +707,80 @@ mod tests {
             1
         );
         fallback.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mutating_browser_check_enforces_payload_hash_and_rejects_tampered_body() {
+        let fallback = MockServer::start().await;
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("fixture browser key");
+        let point = pair.public_key_raw();
+        let jwk = json!({
+            "kty": "EC", "crv": "P-256",
+            "x": URL_SAFE_NO_PAD.encode(&point[1..33]),
+            "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
+        });
+        let user_id = Uuid::new_v4();
+        let reference = URL_SAFE_NO_PAD.encode([9; 32]);
+        let consumed = Arc::new(Mutex::new(HashSet::new()));
+        let (check, _) =
+            account_check_fixture(&fallback, user_id, &jwk, &reference, consumed.clone());
+        let cookie = format!("{SESSION_COOKIE}={reference}");
+        let target = "/iam/api/auth/password/reset-authenticated";
+        let issued = check
+            .post(CHALLENGE_PATH)
+            .add_header(header::COOKIE, &cookie)
+            .add_header("sec-fetch-site", "same-origin")
+            .add_header("origin", "https://browser.example.invalid")
+            .json(&json!({"operation": "request", "method": "POST", "target": target}))
+            .await;
+        issued.assert_status_ok();
+        let nonce = issued.json::<Value>()["nonce"]
+            .as_str()
+            .expect("nonce")
+            .to_owned();
+        let body = br#"{"current_password":"a","new_password":"b"}"#;
+        let mut header = Header::new(Algorithm::ES256);
+        header.typ = Some("dpop+jwt".into());
+        header.jwk = Some(serde_json::from_value(jwk).expect("jwk"));
+        let key = EncodingKey::from_ec_pem(pair.serialize_pem().as_bytes()).expect("signer");
+        let proof = encode(
+            &header,
+            &json!({
+                "htm": "POST",
+                "htu": format!("https://browser.example.invalid{target}"),
+                "iat": Utc::now().timestamp(),
+                "jti": Uuid::new_v4().simple().to_string(),
+                "nonce": nonce,
+                "payload_hash": browser_session_proof::sha256_body_claim(body),
+            }),
+            &key,
+        )
+        .expect("mutating proof");
+        let tampered = check
+            .post(target)
+            .add_header(header::COOKIE, &cookie)
+            .add_header("sec-fetch-site", "same-origin")
+            .add_header("origin", "https://browser.example.invalid")
+            .add_header("dpop", &proof)
+            .bytes(br#"{"current_password":"a","new_password":"c"}"#.as_slice().into())
+            .await;
+        tampered.assert_status(axum::http::StatusCode::FORBIDDEN);
+        let ok = check
+            .post(target)
+            .add_header(header::COOKIE, &cookie)
+            .add_header("sec-fetch-site", "same-origin")
+            .add_header("origin", "https://browser.example.invalid")
+            .add_header("dpop", &proof)
+            .bytes(body.as_slice().into())
+            .await;
+        ok.assert_status_ok();
+        assert_eq!(
+            consumed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1
+        );
     }
 }

@@ -252,6 +252,10 @@ static_resources:
                       stat_prefix: browser
                       transport_api_version: V3
                       failure_mode_allow: false
+                      with_request_body:
+                        max_request_bytes: 16384
+                        allow_partial_message: false
+                        pack_as_bytes: true
                       status_on_error: {code: ServiceUnavailable}
                       http_service:
                         server_uri: {uri: 'https://browser-check:8090/', cluster: browser_check, timeout: 1s}
