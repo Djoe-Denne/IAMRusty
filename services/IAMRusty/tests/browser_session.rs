@@ -569,6 +569,31 @@ async fn b11_cross_site_protected_read_and_anonymous_upstream_access_are_refused
     .await
 }
 
+async fn verify_separate_session_retained(replacement: &mut BrowserSession) -> anyhow::Result<()> {
+    let retained = replacement
+        .signed(Method::GET, "account")
+        .await?
+        .send()
+        .await?;
+    check_status(
+        &retained,
+        StatusCode::OK,
+        "B13 separate account stays admitted",
+    )?;
+    let retained_renewal = replacement
+        .signed(Method::POST, "renew")
+        .await?
+        .json(&json!({}))
+        .send()
+        .await?;
+    check_status(
+        &retained_renewal,
+        StatusCode::NO_CONTENT,
+        "B13 separate renewal stays admitted",
+    )?;
+    Ok(())
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::Result<()> {
@@ -621,7 +646,10 @@ async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::
             browser.remember_cookies(&renewal)?;
 
             // Both requests were prepared while the browser was signed in.
-            let outstanding_read = browser.signed(Method::GET, "account").await?;
+            let outstanding_read = browser
+                .signed(Method::GET, "account")
+                .await?
+                .into_request_builder();
             let outstanding_renewal = browser
                 .signed(Method::POST, "renew")
                 .await?
@@ -657,28 +685,7 @@ async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::
                 let denied = operation.send().await?;
                 error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
             }
-            let retained = replacement
-                .signed(Method::GET, "account")
-                .await?
-                .send()
-                .await?;
-            check_status(
-                &retained,
-                StatusCode::OK,
-                "B13 separate account stays admitted",
-            )?;
-            let retained_renewal = replacement
-                .signed(Method::POST, "renew")
-                .await?
-                .json(&json!({}))
-                .send()
-                .await?;
-            check_status(
-                &retained_renewal,
-                StatusCode::NO_CONTENT,
-                "B13 separate renewal stays admitted",
-            )?;
-            Ok(())
+            verify_separate_session_retained(&mut replacement).await
         }),
     )
     .await

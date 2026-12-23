@@ -141,7 +141,7 @@ spec:
               command:
                 - sh
                 - -ec
-                - export PGPASSWORD="$(cat /run/postgres/password)"; exec psql --no-password --no-psqlrc --tuples-only --command='SELECT 1' >/dev/null
+                - 'umask 077; pgpass=$(mktemp); trap "rm -f \"$pgpass\"" EXIT; printf "*:*:*:*:%s\n" "$(cat /run/postgres/password)" > "$pgpass"; PGPASSFILE="$pgpass" psql --no-password --no-psqlrc --tuples-only --command="SELECT 1" >/dev/null'
             periodSeconds: 5
             timeoutSeconds: 8
           resources:

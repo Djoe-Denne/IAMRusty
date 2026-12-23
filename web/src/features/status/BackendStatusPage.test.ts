@@ -22,6 +22,11 @@ describe("backend status loader", () => {
 
     await expect(backendStatusLoader(args)).resolves.toBe(true);
     expect(fetch).toHaveBeenCalledExactlyOnceWith("/iam/.well-known/jwks.json", {
+      mode: "same-origin",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
       headers: { Accept: "application/json" },
       signal: request.signal,
     });
@@ -37,6 +42,14 @@ describe("backend status loader", () => {
 
   it("does not report success when the API returns an error", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ keys: [] }, { status: 503 })));
+    await expect(backendStatusLoader(args)).resolves.toBe(false);
+  });
+
+  it("does not report success when the API returns a non-JSON content type", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("<html>error</html>", { status: 200, headers: { "content-type": "text/html" } })),
+    );
     await expect(backendStatusLoader(args)).resolves.toBe(false);
   });
 });

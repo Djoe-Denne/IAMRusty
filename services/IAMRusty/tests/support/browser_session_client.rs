@@ -12,6 +12,63 @@ const FLOW: &str = "__Host-oodhive_login";
 const GENERATION: &str = "__Host-oodhive_work_generation";
 const OAUTH_BROWSER: &str = "__Host-iam-oauth-browser";
 
+pub struct SignedRequestBuilder {
+    builder: RequestBuilder,
+    method: Method,
+    htu: String,
+    nonce: String,
+    header: Header,
+    signing_key: EncodingKey,
+}
+
+impl SignedRequestBuilder {
+    fn sign_for_body(&self, body: &[u8]) -> String {
+        let mut claims = json!({
+            "htm": self.method.as_str(),
+            "htu": self.htu,
+            "iat": SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            "jti": uuid::Uuid::new_v4().simple().to_string(),
+            "nonce": self.nonce,
+        });
+        if browser_session_proof::is_mutating_method(self.method.as_str()) {
+            claims["payload_hash"] = json!(browser_session_proof::sha256_body_claim(body));
+        }
+        jsonwebtoken::encode(&self.header, &claims, &self.signing_key)
+            .expect("fixture proof signing failed")
+    }
+
+    pub fn header<K, V>(mut self, key: K, value: V) -> Self
+    where
+        header::HeaderName: TryFrom<K>,
+        <header::HeaderName as TryFrom<K>>::Error: Into<axum::http::Error>,
+        header::HeaderValue: TryFrom<V>,
+        <header::HeaderValue as TryFrom<V>>::Error: Into<axum::http::Error>,
+    {
+        self.builder = self.builder.header(key, value);
+        self
+    }
+
+    pub fn json<T: serde::Serialize + ?Sized>(self, body: &T) -> RequestBuilder {
+        let bytes = serde_json::to_vec(body).expect("fixture JSON body serialization failed");
+        let proof = self.sign_for_body(&bytes);
+        self.builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("DPoP", proof)
+            .body(bytes)
+    }
+
+    pub fn into_request_builder(self) -> RequestBuilder {
+        let proof = self.sign_for_body(&[]);
+        self.builder.header("DPoP", proof)
+    }
+
+    pub async fn send(self) -> reqwest::Result<Response> {
+        self.into_request_builder().send().await
+    }
+}
+
 pub struct BrowserSession {
     client: Client,
     base: String,
@@ -135,7 +192,7 @@ impl BrowserSession {
         &mut self,
         method: Method,
         operation: &str,
-    ) -> anyhow::Result<RequestBuilder> {
+    ) -> anyhow::Result<SignedRequestBuilder> {
         self.signed_request(method, operation, false).await
     }
 
@@ -143,7 +200,7 @@ impl BrowserSession {
         &mut self,
         method: Method,
         operation: &str,
-    ) -> anyhow::Result<RequestBuilder> {
+    ) -> anyhow::Result<SignedRequestBuilder> {
         self.signed_request(method, operation, true).await
     }
 
@@ -152,7 +209,7 @@ impl BrowserSession {
         method: Method,
         operation: &str,
         guided_existing: bool,
-    ) -> anyhow::Result<RequestBuilder> {
+    ) -> anyhow::Result<SignedRequestBuilder> {
         let operation_name = match operation {
             "github/start" => "github_start",
             "github/signup/start" => "github_signup_start",
@@ -221,19 +278,16 @@ impl BrowserSession {
             serde_json::from_value(self.public_jwk.clone())
                 .map_err(|_| anyhow::anyhow!("invalid fixture public JWK"))?,
         );
-        let proof = jsonwebtoken::encode(
-            &header,
-            &json!({
-                "htm": method.as_str(),
-                 "htu": format!("{}/iam/api/browser/{operation}", self.origin),
-                "iat": SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
-                "jti": uuid::Uuid::new_v4().simple().to_string(),
-                "nonce": nonce,
-            }),
-            &self.signing_key,
-        )
-        .map_err(|_| anyhow::anyhow!("fixture proof signing failed"))?;
-        Ok(self.request(method, operation).header("DPoP", proof))
+        let htu = format!("{}/iam/api/browser/{operation}", self.origin);
+        let builder = self.request(method.clone(), operation);
+        Ok(SignedRequestBuilder {
+            builder,
+            method,
+            htu,
+            nonce: nonce.to_owned(),
+            header,
+            signing_key: self.signing_key.clone(),
+        })
     }
 
     pub fn remember_cookies(&mut self, response: &Response) -> anyhow::Result<()> {

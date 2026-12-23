@@ -193,6 +193,24 @@ class CustodyTests(unittest.TestCase):
         self.parent.sql.side_effect = Refused("private-sentinel")
         self.assertEqual(lab.failure_observation(self.parent), "unavailable")
 
+    def test_browser_check_observation_projects_only_closed_stage_and_body_len(self):
+        self.parent.pod.return_value = {"metadata": {"name": "k6-browser-check-pod"}}
+        self.parent.r.k.side_effect = None
+        self.parent.r.k.return_value = (
+            b"2026-12-23T18:00:00Z WARN ext_authz::browser: browser check denied "
+            b"stage=payload_hash body_len=0\n"
+        )
+        self.assertEqual(lab.browser_check_observation(self.parent), "payload_hash:0")
+        for noisy in (
+            b"browser check denied stage=unknown body_len=12\n",
+            b"browser check denied stage=payload_hash body_len=private-sentinel\n",
+            b"normal info log line\n",
+        ):
+            self.parent.r.k.return_value = noisy
+            self.assertEqual(lab.browser_check_observation(self.parent), "none")
+        self.parent.r.k.side_effect = Refused("private-sentinel")
+        self.assertEqual(lab.browser_check_observation(self.parent), "unavailable")
+
     def test_replaced_secret_never_admits_a_rollout_or_a_browser(self):
         for stage in ("existing", "replacement", "after-rollout"):
             with self.subTest(stage=stage):

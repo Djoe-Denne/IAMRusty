@@ -31,7 +31,7 @@ function resumedLink(): string | null {
     if (!raw) return null;
     const [when, token] = raw.split(":");
     const age = Date.now() - Number(when);
-    if (token && valid.test(token) && age >= 0 && age < 86_400_000) return token;
+    if (token && valid.test(token) && age >= 0 && age < 900_000) return token;
   } catch { /* Storage is optional; the original email still works. */ }
   return null;
 }

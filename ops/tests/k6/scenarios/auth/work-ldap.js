@@ -170,15 +170,22 @@ async function bound(page, method, path, body, operation = 'request', headers = 
       .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
     const part = (value) => encode(new TextEncoder().encode(JSON.stringify(value)));
     const url = input.origin + input.path;
-    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk: binding.publicJwk })}.${part({
+    const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(input.method);
+    const serializedBody = input.method === 'GET' || input.body === undefined ? undefined : JSON.stringify(input.body);
+    const claims = {
       htm: input.method, htu: url, nonce, jti: crypto.randomUUID(), iat: Math.floor(Date.now() / 1000),
-    })}`;
+    };
+    if (isMutating) {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serializedBody ?? ''));
+      claims.payload_hash = encode(digest);
+    }
+    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk: binding.publicJwk })}.${part(claims)}`;
     const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
       binding.privateKey, new TextEncoder().encode(unsigned));
     const response = await fetch(url, {
       ...options, method: input.method,
       headers: { 'Content-Type': 'application/json', ...input.headers, DPoP: `${unsigned}.${encode(signature)}` },
-      ...(input.method === 'GET' ? {} : { body: JSON.stringify(input.body) }),
+      ...(serializedBody === undefined ? {} : { body: serializedBody }),
     });
     const value = await response.json().catch(() => null);
     if (value?.access_token || value?.refresh_token || value?.id_token

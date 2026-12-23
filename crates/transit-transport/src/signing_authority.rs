@@ -30,32 +30,49 @@ pub enum KeyLifecycle {
 /// Operator-owned trusted key registration (never sourced from untrusted object headers).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustedSigningKey {
+    /// Operator-assigned identifier for the signing key.
     pub key_id: String,
+    /// Trusted issuer authority that owns the signing key.
     pub issuer: String,
+    /// Approved post-quantum signature algorithm bound to this key.
     pub algorithm: SignatureAlgorithm,
+    /// Domain-separation purpose string permitted for this key.
     pub allowed_purpose: String,
+    /// Current rotation/revocation lifecycle state of the key.
     pub lifecycle: KeyLifecycle,
+    /// Raw public-key material encoded per the bound algorithm's FIPS specification.
     pub public_key: Vec<u8>,
 }
 
 /// One detached signature attached to a protected object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachedSignature<'a> {
+    /// Identifier of the signing key claimed by the attached signature.
     pub key_id: &'a str,
+    /// Algorithm claimed for the detached signature.
     pub algorithm: SignatureAlgorithm,
+    /// Raw detached signature bytes.
     pub signature: &'a [u8],
 }
 
 /// Closed verification and containment failure categories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SigningAuthorityError {
+    /// One or both required independent algorithms were omitted.
     MissingRequiredAlgorithm,
+    /// The same algorithm or key identifier appeared more than once.
     DuplicateAlgorithmOrKey,
+    /// The referenced key is not registered in the operator-pinned trust store.
     UnknownOrUntrustedKey,
+    /// The referenced key has been retired or emergency-revoked.
     KeyRetired,
+    /// The key is not authorized for the requested verification purpose.
     PurposeMismatch,
+    /// The attached signature algorithm does not match the pinned key's algorithm.
     AlgorithmMismatch,
+    /// Cryptographic verification of the signature bytes failed.
     InvalidSignature,
+    /// The cryptographic provider or verification backend is unavailable.
     ProviderUnavailable,
 }
 
@@ -73,6 +90,53 @@ pub trait SignatureVerifier: Send + Sync {
         content: &[u8],
         signature: &[u8],
     ) -> Result<(), SigningAuthorityError>;
+}
+
+/// Real NIST FIPS 204 (`ML-DSA-87`) + FIPS 205 (`SLH-DSA-SHAKE-256f`) verifier.
+///
+/// Uses domain-separated context verification (`ctx = purpose.as_bytes()`) so a signature
+/// minted for one purpose can never validate under a different purpose.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PostQuantumVerifier;
+
+impl SignatureVerifier for PostQuantumVerifier {
+    fn verify(
+        &self,
+        algorithm: SignatureAlgorithm,
+        public_key: &[u8],
+        purpose: &str,
+        content: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SigningAuthorityError> {
+        let ctx = purpose.as_bytes();
+        if ctx.len() > 255 {
+            return Err(SigningAuthorityError::PurposeMismatch);
+        }
+        match algorithm {
+            SignatureAlgorithm::MlDsa87 => {
+                let enc_vk = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa87>::try_from(public_key)
+                    .map_err(|_| SigningAuthorityError::InvalidSignature)?;
+                let vk = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::decode(&enc_vk);
+                let enc_sig = ml_dsa::EncodedSignature::<ml_dsa::MlDsa87>::try_from(signature)
+                    .map_err(|_| SigningAuthorityError::InvalidSignature)?;
+                let sig = ml_dsa::Signature::<ml_dsa::MlDsa87>::decode(&enc_sig)
+                    .ok_or(SigningAuthorityError::InvalidSignature)?;
+                if vk.verify_with_context(content, ctx, &sig) {
+                    Ok(())
+                } else {
+                    Err(SigningAuthorityError::InvalidSignature)
+                }
+            }
+            SignatureAlgorithm::SlhDsaCat5 => {
+                let vk = slh_dsa::VerifyingKey::<slh_dsa::Shake256f>::try_from(public_key)
+                    .map_err(|_| SigningAuthorityError::InvalidSignature)?;
+                let sig = slh_dsa::Signature::<slh_dsa::Shake256f>::try_from(signature)
+                    .map_err(|_| SigningAuthorityError::InvalidSignature)?;
+                vk.try_verify_with_context(content, ctx, &sig)
+                    .map_err(|_| SigningAuthorityError::InvalidSignature)
+            }
+        }
+    }
 }
 
 /// Operator-pinned trust store enforcing dual independent signatures and immediate retirement.
@@ -377,6 +441,126 @@ mod tests {
                 &valid
             ),
             Err(SigningAuthorityError::ProviderUnavailable)
+        );
+    }
+
+    #[test]
+    fn verifies_real_fips204_mldsa87_and_fips205_slhdsa_cat5_dual_signatures() {
+        use super::PostQuantumVerifier;
+        use ml_dsa::{KeyExport as _, Keypair as _};
+
+        let purpose = "oodhive-web-manifest-v1";
+        let content = b"sha256:8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92";
+
+        let ml_seed: ml_dsa::Seed = [0x42_u8; 32].into();
+        let mldsa_signer = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(&ml_seed);
+        let mldsa_verifying_bytes = mldsa_signer.verifying_key().to_bytes().to_vec();
+        let mldsa_signature = mldsa_signer
+            .expanded_key()
+            .sign_deterministic(content, purpose.as_bytes())
+            .expect("ml-dsa-87 deterministic sign")
+            .encode()
+            .to_vec();
+
+        let slhdsa_signer = slh_dsa::SigningKey::<slh_dsa::Shake256f>::slh_keygen_internal(
+            &[0x11_u8; 32],
+            &[0x22_u8; 32],
+            &[0x33_u8; 32],
+        );
+        let slhdsa_verifying_bytes = slhdsa_signer.verifying_key().to_bytes().to_vec();
+        let slhdsa_signature = slhdsa_signer
+            .try_sign_with_context(content, purpose.as_bytes(), None)
+            .expect("slh-dsa-shake-256f sign")
+            .to_vec();
+
+        let authority = DualSigningAuthority::new(vec![
+            TrustedSigningKey {
+                key_id: "pq-mldsa87-2026".into(),
+                issuer: "oodhive-release".into(),
+                algorithm: SignatureAlgorithm::MlDsa87,
+                allowed_purpose: purpose.into(),
+                lifecycle: KeyLifecycle::Active,
+                public_key: mldsa_verifying_bytes,
+            },
+            TrustedSigningKey {
+                key_id: "pq-slhdsa256f-2026".into(),
+                issuer: "oodhive-release".into(),
+                algorithm: SignatureAlgorithm::SlhDsaCat5,
+                allowed_purpose: purpose.into(),
+                lifecycle: KeyLifecycle::Active,
+                public_key: slhdsa_verifying_bytes,
+            },
+        ])
+        .expect("pq authority");
+
+        let valid = [
+            AttachedSignature {
+                key_id: "pq-mldsa87-2026",
+                algorithm: SignatureAlgorithm::MlDsa87,
+                signature: &mldsa_signature,
+            },
+            AttachedSignature {
+                key_id: "pq-slhdsa256f-2026",
+                algorithm: SignatureAlgorithm::SlhDsaCat5,
+                signature: &slhdsa_signature,
+            },
+        ];
+        assert!(authority
+            .verify_dual(
+                &PostQuantumVerifier,
+                "oodhive-release",
+                purpose,
+                content,
+                &valid
+            )
+            .is_ok());
+
+        // 1-byte content tampering fails closed.
+        assert_eq!(
+            authority.verify_dual(
+                &PostQuantumVerifier,
+                "oodhive-release",
+                purpose,
+                b"tampered",
+                &valid
+            ),
+            Err(SigningAuthorityError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_pq_keys_signatures_and_oversized_purpose() {
+        use super::PostQuantumVerifier;
+        let long_purpose = "p".repeat(256);
+        assert_eq!(
+            PostQuantumVerifier.verify(
+                SignatureAlgorithm::MlDsa87,
+                b"short-key",
+                &long_purpose,
+                b"body",
+                b"short-sig"
+            ),
+            Err(SigningAuthorityError::PurposeMismatch)
+        );
+        assert_eq!(
+            PostQuantumVerifier.verify(
+                SignatureAlgorithm::MlDsa87,
+                b"short-key",
+                "web-manifest",
+                b"body",
+                b"short-sig"
+            ),
+            Err(SigningAuthorityError::InvalidSignature)
+        );
+        assert_eq!(
+            PostQuantumVerifier.verify(
+                SignatureAlgorithm::SlhDsaCat5,
+                b"short-key",
+                "web-manifest",
+                b"body",
+                b"short-sig"
+            ),
+            Err(SigningAuthorityError::InvalidSignature)
         );
     }
 

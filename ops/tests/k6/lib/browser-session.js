@@ -106,7 +106,30 @@ export function record(contract, name, condition, required = false) {
 }
 
 function bytes(text) {
-  return new Uint8Array(Array.from(text, (character) => character.charCodeAt(0)));
+  const out = [];
+  for (let i = 0; i < text.length; i += 1) {
+    let code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        i += 1;
+      }
+    }
+    if (code < 0x80) out.push(code);
+    else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    else if (code < 0x10000) {
+      out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    } else {
+      out.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    }
+  }
+  return new Uint8Array(out);
 }
 
 export async function browserSession(origin, fixtureSessionCookie) {
@@ -119,9 +142,13 @@ export async function browserSession(origin, fixtureSessionCookie) {
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const jwk = await browserPublicJwk(keys.publicKey);
 
-  function send(method, path, body, name, proof, operationId) {
-    return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
-      jar, redirects: 0, timeout: path === '/iam/api/browser/logout' || body?.action === 'confirm' ? '15s' : '5s',
+  function send(method, path, body, name, proof, operationId, rawBody) {
+    const longRequest = path === '/iam/api/browser/logout'
+      || body?.action === 'confirm'
+      || path.endsWith('/private-content');
+    const serialized = rawBody !== undefined ? rawBody : (body === undefined ? null : JSON.stringify(body));
+    return http.request(method, `${origin}${path}`, serialized, {
+      jar, redirects: 0, timeout: longRequest ? '15s' : '5s',
       responseType: 'text', tags: { name },
       headers: {
         Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
@@ -131,13 +158,17 @@ export async function browserSession(origin, fixtureSessionCookie) {
     });
   }
 
-  async function prepare(operation, method, path, name, pending = false) {
+  async function prepare(operation, method, path, name, pending = false, body = undefined) {
     const payload = operation === 'request' ? { operation, method, target: path }
       : { operation, ...(['password', 'signup'].includes(operation) ? { public_jwk: jwk } : {}) };
     const issuedBefore = Date.now();
     const issue = () => send('POST', `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
       payload, `${name}-challenge`);
-    const response = pending ? issue() : spacedCheck(issue);
+    let response = pending ? issue() : spacedCheck(issue);
+    for (let attempt = 0; !pending && response.status === 503 && attempt < 3; attempt += 1) {
+      sleep(0.15);
+      response = spacedCheck(issue);
+    }
     const challenge = json(response);
     if (response.status !== 200 || !noStore(response) || !tokenless(response)
         || typeof challenge?.nonce !== 'string' || !challenge.nonce.length
@@ -145,24 +176,32 @@ export async function browserSession(origin, fixtureSessionCookie) {
         || !Number.isInteger(challenge.expires_in) || challenge.expires_in <= 0
         || challenge.expires_in > 60) throw new Error('BROWSER_CHALLENGE_FAILED');
     const part = (value) => encoding.b64encode(JSON.stringify(value), 'rawurl');
-    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part({
+    const claims = {
       htm: method, htu: `${origin}${path}`, iat: Math.floor(Date.now() / 1000),
       jti: crypto.randomUUID(), nonce: challenge.nonce,
-    })}`;
+    };
+    const serialized = body === undefined ? undefined : JSON.stringify(body);
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const digest = await crypto.subtle.digest('SHA-256', bytes(serialized ?? ''));
+      claims.payload_hash = encoding.b64encode(digest, 'rawurl');
+    }
+    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part(claims)}`;
     const signature = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes(unsigned));
     if (signature.byteLength !== 64) throw new Error('BROWSER_SIGNATURE_INVALID');
     return { method, path, proof: `${unsigned}.${encoding.b64encode(signature, 'rawurl')}`,
+      body, serialized,
       // Conservative lower bound, measured before sending the challenge.
       validUntil: issuedBefore + challenge.expires_in * 1000 };
   }
 
   function submit(prepared, body, name) {
-    return send(prepared.method, prepared.path, body, name, prepared.proof);
+    const rawBody = body === prepared.body ? prepared.serialized : undefined;
+    return send(prepared.method, prepared.path, body, name, prepared.proof, undefined, rawBody);
   }
 
   async function operation(operation, method, path, body, name, pending = false) {
-    const prepared = await prepare(operation, method, path, name, pending);
+    const prepared = await prepare(operation, method, path, name, pending, body);
     const request = () => submit(prepared, body, name);
     // Explicitly staged proofs use submit directly at the scenario's own deadline.
     return operation === 'account' || operation === 'request' ? spacedCheck(request) : request();
@@ -204,8 +243,8 @@ export async function browserSession(origin, fixtureSessionCookie) {
       return operation('request', method, path, body, name);
     },
     async workReference(path, body, name, operationId) {
-      const request = await prepare('request', 'POST', path, name);
-      return spacedCheck(() => send('POST', path, body, name, request.proof, operationId));
+      const request = await prepare('request', 'POST', path, name, false, body);
+      return spacedCheck(() => send('POST', path, body, name, request.proof, operationId, request.serialized));
     },
     githubLink(stage, name) {
       if (!['start', 'complete', 'confirm'].includes(stage)) throw new Error('BROWSER_LINK_STAGE_INVALID');

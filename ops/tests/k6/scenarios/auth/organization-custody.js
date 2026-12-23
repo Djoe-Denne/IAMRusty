@@ -287,13 +287,14 @@ function editor(client, projectId) {
     const safe = tokenless(response);
     const privateResponse = noStore(response);
     const contentFree = status !== 200 && !/private-sentinel|flowers|YWJj|wrapped|ciphertext/.test(response.body);
-    if (name === 'foreign-editor-denied') {
+    const passed = response.status === status && privateResponse && (emptyDenial || safe)
+      && (status === 200 ? verify(data) : contentFree);
+    if (name === 'foreign-editor-denied' || !passed) {
       recordObservation(editorGauges, {
         status: response.status, empty, no_store: privateResponse, tokenless: safe, content_free: contentFree,
       });
     }
-    expect(name, response.status === status && privateResponse && (emptyDenial || safe)
-      && (status === 200 ? verify(data) : contentFree));
+    expect(name, passed);
     return data;
   };
 }

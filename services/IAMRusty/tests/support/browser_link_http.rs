@@ -118,10 +118,14 @@ impl LinkBrowser<'_> {
 
     async fn post(&self, action: BrowserOperation, body: Value) -> anyhow::Result<Response> {
         let path = format!("/iam/api/browser/{}", action.route());
-        let proof =
-            self.witness
-                .signer
-                .proof(&self.witness.key, &self.session.reference, 0, action);
+        let payload = body.to_string();
+        let proof = self.witness.signer.proof_with_body(
+            &self.witness.key,
+            &self.session.reference,
+            0,
+            action,
+            payload.as_bytes(),
+        );
         let mut cookie = format!("{SESSION}={}", self.session.reference);
         if let Some(oauth_cookie) = &self.oauth_cookie {
             cookie.push_str("; ");
@@ -133,7 +137,7 @@ impl LinkBrowser<'_> {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::COOKIE, cookie)
             .header("dpop", proof)
-            .body(Body::from(body.to_string()))?;
+            .body(Body::from(payload))?;
         self.send(request).await
     }
 

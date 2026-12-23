@@ -151,7 +151,7 @@ impl BrowserHttpContext {
             .map_err(admission_error)?;
         charge_attempts(
             &self.attempts,
-            peer.to_canonical(),
+            crate::rate_limit::normalize_source_ip(peer),
             self.limiter.window(),
             self.limiter.browser_challenge_limit(),
         )

@@ -1,10 +1,9 @@
 # Layer C: Cilium Tetragon Kernel eBPF Deterministic Rust Post-Boot Syscall & Socket Profiles
 # (STORY-040.06 E3 / ADR 0511 Pillar 7.3).
 apiVersion: cilium.io/v1alpha1
-kind: TracingPolicyNamespaced
+kind: TracingPolicy
 metadata:
   name: oodhive-rust-services-no-exec-or-memfd
-  namespace: aiforall-iam
   labels:
     oodhive.dev/security-layer: layer-c-tetragon-ebpf
 spec:
@@ -13,7 +12,13 @@ spec:
       - key: app.kubernetes.io/part-of
         operator: In
         values:
-          - oodhive-core
+          - aiforall
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - platform
+          - gateway
+          - mesh-authn
   kprobes:
     - call: "sys_execve"
       syscall: true
@@ -69,6 +74,18 @@ metadata:
   labels:
     oodhive.dev/security-layer: layer-c-tetragon-ebpf
 spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/part-of
+        operator: In
+        values:
+          - aiforall
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - platform
+          - gateway
+          - mesh-authn
   kprobes:
     - call: "tcp_connect"
       syscall: false
@@ -85,11 +102,17 @@ spec:
             - index: 0
               operator: "NotDPort"
               values:
+                - "53"     # Cluster DNS TCP
+                - "5000"   # Internal Zot OCI registry
                 - "5432"   # PostgreSQL TLS
                 - "6379"   # Redis TLS
                 - "8080"   # OpenFGA / internal HTTP
+                - "8081"   # OpenFGA gRPC
+                - "8090"   # ext-authz mTLS
                 - "8200"   # OpenBao TLS
                 - "8443"   # Internal mTLS services
+                - "8444"   # OpenBao Raft cluster
+                - "10000"  # Envoy mesh gateway
                 - "4317"   # OTLP telemetry
                 - "443"    # Explicit external OIDC/KMS connectors
           matchActions:

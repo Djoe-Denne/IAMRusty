@@ -81,8 +81,50 @@ class FortressPolicyContractTests(unittest.TestCase):
         self.assertEqual(spec["egress"][0]["ports"], [{"protocol": "TCP", "port": 8080}])
         self.assertEqual(
             spec["egress"][0]["to"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
-            "aiforall-lazaret",
+            "aiforall-gateway",
         )
+
+    def test_security_policies_align_with_canonical_namespaces(self):
+        canonical = {
+            doc["metadata"]["name"]
+            for doc in _load_yaml_docs("ops/deploy/apps/base/namespaces.yaml")
+            if doc.get("kind") == "Namespace"
+        }
+        canonical.add("apparatus-plugins")
+        kyverno_docs = _load_yaml_docs("ops/deploy/production-images/kyverno-cosign-admission.yaml")
+        self.assertEqual(len(kyverno_docs), 2)
+        cosign_pol, pod_pol = kyverno_docs
+        for pol in kyverno_docs:
+            for rule in pol["spec"]["rules"]:
+                for entry in rule["match"]["any"]:
+                    ns_list = set(entry["resources"]["namespaces"])
+                    self.assertTrue(ns_list <= canonical, f"unknown namespaces in Kyverno: {ns_list - canonical}")
+        rule_names = {rule["name"] for rule in pod_pol["spec"]["rules"]}
+        self.assertIn("deny-unapproved-image-registries", rule_names)
+
+        audit_pol = _load_yaml_docs("ops/deploy/security/ids/k8s-audit-policy.yaml")[0]
+        secret_rule = next(
+            r for r in audit_pol["rules"]
+            if any("secrets" in res.get("resources", []) for res in r.get("resources", []))
+        )
+        self.assertTrue(set(secret_rule["namespaces"]) <= canonical)
+
+        honey = _load_yaml_docs("ops/deploy/security/ids/honey-tokens.yaml")
+        for doc in honey:
+            if doc["kind"] == "Secret":
+                self.assertIn(doc["metadata"]["namespace"], canonical)
+
+        tpm_docs = _load_yaml_docs("ops/deploy/security/ids/tpm-controlplane-gate.yaml")
+        self.assertIn(tpm_docs[0]["metadata"]["namespace"], canonical)
+
+        tetragon = _load_yaml_docs("ops/deploy/security/ids/tetragon-rust-services.yaml")
+        self.assertEqual(tetragon[0]["kind"], "TracingPolicy")
+        exprs = {
+            expr["key"]: expr["values"]
+            for expr in tetragon[0]["spec"]["podSelector"]["matchExpressions"]
+        }
+        self.assertEqual(exprs.get("app.kubernetes.io/part-of"), ["aiforall"])
+        self.assertIn("podSelector", tetragon[1]["spec"])
 
     def test_four_layer_ids_manifests_cover_worm_tpm_tetragon_and_honey_tokens(self):
         # Layer A: WORM audit policy & < 5s P0 alerts
@@ -125,6 +167,7 @@ class FortressPolicyContractTests(unittest.TestCase):
         sql = (ROOT / "ops/deploy/security/ids/postgres-canary.sql").read_text(encoding="utf-8")
         self.assertIn("00000000-0000-4000-8000-00000000ca4a", sql)
         self.assertIn("OODHIVE_HONEY_TOKEN_TRIGGERED", sql)
+        self.assertIn("oodhive_canary_auditor", sql)
 
 
 if __name__ == "__main__":

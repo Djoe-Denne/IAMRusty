@@ -345,4 +345,15 @@ fn mutating_dpop_proofs_enforce_sha256_payload_hash_and_zero_writes_on_get() {
     assert!(
         verify_browser_proof(&fixture.sign(&get_claims), &fixture.key, &fixture.context()).is_err()
     );
+
+    // Boundary payload_hash helper enforces body binding on mutating requests.
+    assert!(super::verify_mutating_payload_hash_claim(&proof, "PATCH", body).is_ok());
+    assert!(super::verify_mutating_payload_hash_claim(&proof, "PATCH", tampered).is_err());
+    assert!(super::verify_mutating_payload_hash_claim(&proof, "GET", body).is_ok());
+    let mut missing_hash = claims;
+    missing_hash.as_object_mut().unwrap().remove("payload_hash");
+    assert!(
+        super::verify_mutating_payload_hash_claim(&fixture.sign(&missing_hash), "POST", body)
+            .is_err()
+    );
 }

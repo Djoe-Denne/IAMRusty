@@ -22,13 +22,13 @@ spec:
               kinds:
                 - Pod
               namespaces:
-                - aiforall-iam
-                - aiforall-hive
-                - aiforall-manifesto
-                - aiforall-telegraph
-                - aiforall-lazaret
-                - aiforall-web
-                - aiforall-edge
+                - aiforall-platform
+                - aiforall-gateway
+                - aiforall-apparatus
+                - aiforall-plugins
+                - apparatus-plugins
+                - aiforall-data
+                - aiforall-secrets
       verifyImages:
         - imageReferences:
             - "ghcr.io/djoe-denne/oodhive-*"
@@ -74,12 +74,13 @@ spec:
               kinds:
                 - Pod
               namespaces:
-                - aiforall-iam
-                - aiforall-hive
-                - aiforall-manifesto
-                - aiforall-telegraph
-                - aiforall-lazaret
-                - aiforall-web
+                - aiforall-platform
+                - aiforall-gateway
+                - aiforall-apparatus
+                - aiforall-plugins
+                - apparatus-plugins
+                - aiforall-data
+                - aiforall-secrets
       validate:
         message: "Production oodhive pods must run non-root with readOnlyRootFilesystem=true, allowPrivilegeEscalation=false, capabilities.drop=[ALL], and RuntimeDefault seccomp."
         pattern:
@@ -97,3 +98,21 @@ spec:
                   capabilities:
                     drop:
                       - ALL
+    - name: deny-unapproved-image-registries
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - aiforall-platform
+                - aiforall-gateway
+                - aiforall-apparatus
+                - aiforall-plugins
+                - apparatus-plugins
+      validate:
+        message: "All pod images must come from approved registries (ghcr.io/djoe-denne/*, envoyproxy/envoy:*, or registry.k8s.io/pause:*) so Cosign verification cannot be bypassed."
+        pattern:
+          spec:
+            containers:
+              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:* | registry.k8s.io/pause:*"

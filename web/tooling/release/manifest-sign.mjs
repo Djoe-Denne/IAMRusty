@@ -30,6 +30,16 @@ export function merkleNodeHash(left, right) {
     .digest();
 }
 
+/** Canonical checkpoint payload signed by the Rekor transparency log key. */
+export function canonicalRekorCheckpointPayload(treeSize, rootHashHex) {
+  return Buffer.from(`oodhive-rekor-checkpoint/v1\n${String(treeSize)}\n${rootHashHex}\n`, "utf8");
+}
+
+/** Sign a Rekor checkpoint root for inclusion proofs. */
+export function signRekorCheckpoint(treeSize, rootHashHex, rekorPrivateKeyPem) {
+  return sign(null, canonicalRekorCheckpointPayload(treeSize, rootHashHex), rekorPrivateKeyPem).toString("base64");
+}
+
 /**
  * Canonical bytes signed offline by the hardware release key (YubiKey 5 FIPS).
  * Covers schema version, monotonic release sequence, version tag, and exact
@@ -66,7 +76,7 @@ export function createSignedManifest({
   keyId,
   rekorProof,
 }) {
-  if (!Number.isInteger(releaseSequence) || releaseSequence < 1) {
+  if (!Number.isSafeInteger(releaseSequence) || releaseSequence < 1) {
     throw new Error("releaseSequence must be a positive integer");
   }
   const manifest = {
@@ -86,22 +96,43 @@ export function createSignedManifest({
 }
 
 /**
- * Verify an RFC 6962 Merkle inclusion proof against a signed Rekor checkpoint root hash.
+ * Verify an RFC 6962 Merkle inclusion proof against a cryptographically signed
+ * Rekor checkpoint root hash using BigInt arithmetic (safe beyond 2^31 entries).
  */
-export function verifyRekorInclusionProof(leafBytes, proof) {
+export function verifyRekorInclusionProof(leafBytes, proof, { pinnedRekorPublicKeyPem } = {}) {
   if (
     !proof ||
-    !Number.isInteger(proof.logIndex) ||
-    !Number.isInteger(proof.treeSize) ||
+    !pinnedRekorPublicKeyPem ||
+    !Number.isSafeInteger(proof.logIndex) ||
+    !Number.isSafeInteger(proof.treeSize) ||
     proof.logIndex < 0 ||
     proof.treeSize <= proof.logIndex ||
     !Array.isArray(proof.hashes) ||
-    typeof proof.rootHashHex !== "string"
+    typeof proof.rootHashHex !== "string" ||
+    !/^[0-9a-f]{64}$/.test(proof.rootHashHex) ||
+    typeof proof.checkpointSignatureBase64 !== "string" ||
+    proof.checkpointSignatureBase64.length === 0
   ) {
     return { ok: false, reason: "malformed_rekor_proof" };
   }
-  let fn = proof.logIndex;
-  let sn = proof.treeSize - 1;
+
+  try {
+    const checkpointSig = Buffer.from(proof.checkpointSignatureBase64, "base64");
+    const checkpointValid = verify(
+      null,
+      canonicalRekorCheckpointPayload(proof.treeSize, proof.rootHashHex),
+      pinnedRekorPublicKeyPem,
+      checkpointSig,
+    );
+    if (!checkpointValid) {
+      return { ok: false, reason: "invalid_rekor_checkpoint_signature" };
+    }
+  } catch {
+    return { ok: false, reason: "invalid_rekor_checkpoint_signature" };
+  }
+
+  let fn = BigInt(proof.logIndex);
+  let sn = BigInt(proof.treeSize) - 1n;
   let current = merkleLeafHash(leafBytes);
 
   for (const siblingHex of proof.hashes) {
@@ -109,20 +140,20 @@ export function verifyRekorInclusionProof(leafBytes, proof) {
       return { ok: false, reason: "invalid_rekor_hash_hex" };
     }
     const sibling = Buffer.from(siblingHex, "hex");
-    if ((fn & 1) === 1 || fn === sn) {
+    if ((fn & 1n) === 1n || fn === sn) {
       current = merkleNodeHash(sibling, current);
-      while ((fn & 1) === 0 && fn !== 0) {
-        fn >>= 1;
-        sn >>= 1;
+      while ((fn & 1n) === 0n && fn !== 0n) {
+        fn >>= 1n;
+        sn >>= 1n;
       }
     } else {
       current = merkleNodeHash(current, sibling);
     }
-    fn >>= 1;
-    sn >>= 1;
+    fn >>= 1n;
+    sn >>= 1n;
   }
 
-  if (sn !== 0) {
+  if (sn !== 0n) {
     return { ok: false, reason: "incomplete_rekor_audit_path" };
   }
   if (current.toString("hex") !== proof.rootHashHex) {
@@ -133,14 +164,23 @@ export function verifyRekorInclusionProof(leafBytes, proof) {
 
 /**
  * Full verification of a signed `web-integrity-manifest.json` against a pinned
- * offline root public key, monotonic anti-rollback floor, Rekor inclusion proof,
- * and observed `path -> Buffer` asset map.
+ * offline root public key, monotonic anti-rollback floor, signed Rekor inclusion proof,
+ * and exact `path -> Buffer` observed asset map (rejects missing, tampered, or extra assets).
  */
-export function verifySignedManifest(envelope, { pinnedPublicKeyPem, minSequence = 1, observedAssets }) {
-  if (!envelope || envelope.schema_version !== MANIFEST_SCHEMA_VERSION) {
+export function verifySignedManifest(
+  envelope,
+  { pinnedPublicKeyPem, pinnedRekorPublicKeyPem, minSequence = 1, observedAssets },
+) {
+  if (
+    !envelope ||
+    envelope.schema_version !== MANIFEST_SCHEMA_VERSION ||
+    typeof envelope.resources !== "object" ||
+    envelope.resources === null ||
+    Array.isArray(envelope.resources)
+  ) {
     return { ok: false, reason: "unsupported_schema_version" };
   }
-  if (!Number.isInteger(envelope.release_sequence) || envelope.release_sequence < minSequence) {
+  if (!Number.isSafeInteger(envelope.release_sequence) || envelope.release_sequence < minSequence) {
     return { ok: false, reason: "sequence_rollback_detected" };
   }
   const payload = canonicalManifestPayload(envelope);
@@ -154,12 +194,20 @@ export function verifySignedManifest(envelope, { pinnedPublicKeyPem, minSequence
   if (!sigValid) {
     return { ok: false, reason: "invalid_offline_signature" };
   }
-  const rekorCheck = verifyRekorInclusionProof(payload, envelope.rekor);
+  const rekorCheck = verifyRekorInclusionProof(payload, envelope.rekor, { pinnedRekorPublicKeyPem });
   if (!rekorCheck.ok) {
     return rekorCheck;
   }
   if (observedAssets) {
+    for (const observedPath of Object.keys(observedAssets)) {
+      if (!Object.hasOwn(envelope.resources, observedPath)) {
+        return { ok: false, reason: `undeclared_observed_asset:${observedPath}` };
+      }
+    }
     for (const [assetPath, expectedHash] of Object.entries(envelope.resources)) {
+      if (!Object.hasOwn(observedAssets, assetPath)) {
+        return { ok: false, reason: `missing_asset:${assetPath}` };
+      }
       const observed = observedAssets[assetPath];
       if (!observed) {
         return { ok: false, reason: `missing_asset:${assetPath}` };

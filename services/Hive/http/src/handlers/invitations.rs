@@ -145,35 +145,6 @@ pub async fn list_invitations(
     Ok(Json(result))
 }
 
-/// Get a specific invitation
-/// GET /`organizations/{organization_id}/invitations/{invitation_id`}
-///
-/// # Errors
-///
-/// Returns [`HttpError`] if command execution fails.
-pub async fn get_invitation(
-    State(state): State<AppState>,
-    Path((organization_id, invitation_id)): Path<(ResourceId, String)>,
-    actor: AuthPrincipal,
-) -> Result<Json<InvitationDetailsResponse>, HttpError> {
-    tracing::info!(
-        "Getting invitation {} from organization: {}",
-        invitation_id,
-        organization_id
-    );
-
-    let command = GetInvitationByTokenCommand::new(invitation_id);
-    let context = invitation_context(&actor, "get_invitation");
-
-    let result = state
-        .command_service
-        .execute(command, context)
-        .await
-        .map_err(|e| invitation_command_error(&e))?;
-
-    Ok(Json(result))
-}
-
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Acceptance {

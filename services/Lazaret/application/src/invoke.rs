@@ -268,6 +268,31 @@ impl InvokeService {
         )
     }
 
+    /// Wire collaborators once, failing closed if the outbound HTTP client cannot be built.
+    ///
+    /// # Errors
+    /// Returns [`InvokeError::Failed`] if the hardened HTTP client cannot be constructed.
+    pub fn try_new_with_locator(
+        identity: Arc<IdentityService>,
+        grants: Arc<GrantService>,
+        kv: Arc<dyn AsyncKvStore>,
+        secrets: Arc<dyn SecretResolver>,
+        connectors: Arc<dyn ConnectorProxy>,
+        locator: Arc<dyn PluginEndpointLocator>,
+    ) -> Result<Self, InvokeError> {
+        let http = build_invoke_http_client()?;
+        Ok(Self {
+            identity,
+            grants,
+            kv,
+            secrets,
+            connectors,
+            locator,
+            http,
+            legacy_admission: None,
+        })
+    }
+
     /// Wire collaborators once, including the optional plugin hop locator.
     #[must_use]
     pub fn new_with_locator(
@@ -278,11 +303,7 @@ impl InvokeService {
         connectors: Arc<dyn ConnectorProxy>,
         locator: Arc<dyn PluginEndpointLocator>,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = build_invoke_http_client().unwrap_or_else(|_| reqwest::Client::new());
         Self {
             identity,
             grants,
@@ -534,6 +555,15 @@ pub const fn invoke_path() -> &'static str {
     INVOKE_PATH
 }
 
+fn build_invoke_http_client() -> Result<reqwest::Client, InvokeError> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| InvokeError::Failed)
+}
+
 fn plugin_invoke_url(endpoint: &str) -> String {
     format!("{}{INVOKE_PATH}", endpoint.trim_end_matches('/'))
 }
@@ -581,5 +611,10 @@ mod plugin_dns_tests {
             Some("http://plugin-98ba747fc572de29d76dfd08f9253778.aiforall-local-plugins.svc:8080")
         );
         assert!(plugin_dns_endpoint_in_namespace("binding-id", &locator.namespace).is_none());
+    }
+
+    #[test]
+    fn hardened_invoke_http_client_builds() {
+        assert!(super::build_invoke_http_client().is_ok());
     }
 }

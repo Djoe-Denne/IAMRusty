@@ -40,6 +40,16 @@ export interface ClientIntegrityPolicyToggleProps {
 const DEFAULT_STORE_URL = "https://chromewebstore.google.com";
 const DEFAULT_DESKTOP_URL = "https://releases.oodhive.app/desktop";
 
+function safeExternalHttpsUrl(value: string, fallback: string): string {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.hash) {
+      return url.href;
+    }
+  } catch { /* Reject malformed or non-HTTPS external link targets. */ }
+  return fallback;
+}
+
 const ATTESTATION_LABELS: Record<ClientAttestationTier, string> = {
   tauri_desktop_verified: "Intégrité du code : vérifiée (application Desktop)",
   extension_verified_browser: "Intégrité du code : vérifiée (extension officielle)",
@@ -71,6 +81,8 @@ export function ClientIntegrityBadge({
 }: ClientIntegrityBadgeProps) {
   const label = ATTESTATION_LABELS[attestation];
   const verified = attestation !== "unverified_standard_browser";
+  const safeStoreUrl = safeExternalHttpsUrl(storeExtensionUrl, DEFAULT_STORE_URL);
+  const safeDesktopUrl = safeExternalHttpsUrl(desktopDownloadUrl, DEFAULT_DESKTOP_URL);
 
   return (
     <Paper
@@ -96,11 +108,11 @@ export function ClientIntegrityBadge({
           {!verified && (
             <Typography variant="body2" color="text.secondary">
               Vérification locale facultative :{" "}
-              <Link href={storeExtensionUrl} rel="noopener noreferrer" target="_blank">
+              <Link href={safeStoreUrl} rel="noopener noreferrer" target="_blank">
                 installer l’extension de vérification
               </Link>
               {" · "}
-              <Link href={desktopDownloadUrl} rel="noopener noreferrer" target="_blank">
+              <Link href={safeDesktopUrl} rel="noopener noreferrer" target="_blank">
                 télécharger oodhive Desktop
               </Link>
             </Typography>
@@ -125,6 +137,8 @@ export function ClientIntegrityDegradedBanner({
   if (policy !== "strict_verified_client_required" || attestation !== "unverified_standard_browser") {
     return null;
   }
+  const safeStoreUrl = safeExternalHttpsUrl(storeExtensionUrl, DEFAULT_STORE_URL);
+  const safeDesktopUrl = safeExternalHttpsUrl(desktopDownloadUrl, DEFAULT_DESKTOP_URL);
 
   return (
     <Alert
@@ -135,11 +149,11 @@ export function ClientIntegrityDegradedBanner({
       <AlertTitle>Mode lecture seule actif pour {organizationName}</AlertTitle>
       Cette organisation exige un client vérifié pour les actions d’administration et l’accès aux clés privées.
       Tu peux continuer en lecture seule ou utiliser{" "}
-      <Link href={storeExtensionUrl} rel="noopener noreferrer" target="_blank">
+      <Link href={safeStoreUrl} rel="noopener noreferrer" target="_blank">
         l’extension officielle de vérification
       </Link>
       {" ou "}
-      <Link href={desktopDownloadUrl} rel="noopener noreferrer" target="_blank">
+      <Link href={safeDesktopUrl} rel="noopener noreferrer" target="_blank">
         oodhive Desktop
       </Link>
       .

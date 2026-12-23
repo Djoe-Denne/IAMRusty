@@ -21,7 +21,11 @@ class ClientIntegrityContractTests(unittest.TestCase):
         self.assertIn("script-src 'self'", csp)
         self.assertNotIn("unsafe-inline", csp)
         self.assertNotIn("unsafe-eval", csp)
-        self.assertTrue((REPO_ROOT / "extensions" / "verifier-mv3" / "blocked.html").is_file())
+        blocked_html = (REPO_ROOT / "extensions" / "verifier-mv3" / "blocked.html").read_text(encoding="utf-8")
+        self.assertNotIn("style=", blocked_html)
+        self.assertNotIn("<style", blocked_html)
+        self.assertIn("blocked.css", blocked_html)
+        self.assertTrue((REPO_ROOT / "extensions" / "verifier-mv3" / "blocked.css").is_file())
 
     def test_tauri_desktop_shell_blocks_all_remote_executable_javascript(self) -> None:
         conf_path = REPO_ROOT / "desktop" / "tauri" / "src-tauri" / "tauri.conf.json"
@@ -32,6 +36,8 @@ class ClientIntegrityContractTests(unittest.TestCase):
         self.assertIn("script-src 'self'", csp)
         self.assertNotIn("unsafe-inline", csp)
         self.assertNotIn("unsafe-eval", csp)
+        self.assertNotIn("https://*.oodhive.app", csp)
+        self.assertIn("https://app.oodhive.app", csp)
         self.assertFalse(conf["app"]["withGlobalTauri"])
         updater = conf["plugins"]["updater"]
         self.assertTrue(updater["active"])

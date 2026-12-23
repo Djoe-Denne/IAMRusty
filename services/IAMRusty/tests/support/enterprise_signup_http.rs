@@ -80,7 +80,7 @@ impl<'a> Browser<'a> {
         Ok(self.router.clone().oneshot(request).await?)
     }
 
-    async fn proof(&mut self, action: &str) -> anyhow::Result<String> {
+    async fn proof(&mut self, action: &str, expected_body: &Value) -> anyhow::Result<String> {
         let route = format!("{}/signup/{action}", self.method);
         let mut body = json!({"operation":route.replace('/', "_")});
         if action == "start" {
@@ -99,15 +99,16 @@ impl<'a> Browser<'a> {
             )?;
         }
         let challenge = response_json(challenge, StatusCode::OK).await?;
-        self.signer.signup_proof(
+        self.signer.signup_proof_with_body(
             challenge["nonce"].as_str().context("missing nonce")?,
             &route,
+            expected_body.to_string().as_bytes(),
         )
     }
 
     async fn signed(&mut self, action: &str, input: Value) -> anyhow::Result<Response> {
         let route = format!("{}/signup/{action}", self.method);
-        let proof = self.proof(action).await?;
+        let proof = self.proof(action, &input).await?;
         let response = self.post(&route, input, Some(&proof)).await?;
         if action != "confirm" || response.status() != StatusCode::OK {
             ensure!(cookie(&response, SESSION).is_none());
@@ -418,8 +419,9 @@ async fn occupied_manual_address(
     ensure!(metadata["email_required"] == true);
     ensure!(preparation_state(witness, &browser.cookies).await? == (true, false));
     // Both proofs are fresh and unspent when the conflicting confirmation commits.
-    let preview = browser.proof("complete").await?;
-    let retry = browser.proof("confirm").await?;
+    let retry_body = json!({"username":"manualconflict","email":"unused@example.invalid"});
+    let preview = browser.proof("complete", &json!({})).await?;
+    let retry = browser.proof("confirm", &retry_body).await?;
     let occupied = browser
         .signed(
             "confirm",
@@ -431,11 +433,7 @@ async fn occupied_manual_address(
     ensure!(preparation_state(witness, &browser.cookies).await? == (false, true));
     for (action, proof, body) in [
         ("complete", preview, json!({})),
-        (
-            "confirm",
-            retry,
-            json!({"username":"manualconflict","email":"unused@example.invalid"}),
-        ),
+        ("confirm", retry, retry_body),
     ] {
         let response = browser
             .post(&format!("enterprise/signup/{action}"), body, Some(&proof))

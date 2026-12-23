@@ -4,7 +4,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: oodhive-tpm-controlplane-gate-policy
-  namespace: aiforall-edge
+  namespace: aiforall-gateway
   labels:
     oodhive.dev/security-layer: layer-b-tpm-source-binding
 data:

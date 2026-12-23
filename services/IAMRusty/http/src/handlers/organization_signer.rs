@@ -1041,7 +1041,7 @@ mod tests {
     }
 
     fn internal_headers() -> HeaderMap {
-        crate::configure_internal_service_token("iam-handler-unit-token");
+        crate::configure_internal_service_token("iam-handler-unit-token").expect("same token");
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-iam-internal-token",

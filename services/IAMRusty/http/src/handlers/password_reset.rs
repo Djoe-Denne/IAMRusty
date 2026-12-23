@@ -82,7 +82,7 @@ impl std::fmt::Debug for ResetPasswordUnauthenticatedRequest {
 }
 
 /// Reset password authenticated request
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ResetPasswordAuthenticatedRequest {
     #[validate(length(max = 4096))]
@@ -96,6 +96,13 @@ pub struct ResetPasswordAuthenticatedRequest {
         message = "Password must be at least 8 characters and contain both letters and numbers"
     ))]
     pub new_password: String,
+}
+
+impl std::fmt::Debug for ResetPasswordAuthenticatedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResetPasswordAuthenticatedRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reset password response
@@ -257,10 +264,13 @@ mod request_bounds {
             ["new", "password"].join("_"),
             serde_json::Value::String(String::new()),
         );
-        assert!(serde_json::from_value::<ResetPasswordAuthenticatedRequest>(
-            serde_json::Value::Object(reset_input.clone())
+        let parsed = serde_json::from_value::<ResetPasswordAuthenticatedRequest>(
+            serde_json::Value::Object(reset_input.clone()),
         )
-        .is_ok());
+        .expect("valid reset request");
+        let debug = format!("{parsed:?}");
+        assert!(!debug.contains("current_password"));
+        assert!(!debug.contains("new_password"));
         reset_input.insert("extra".to_string(), serde_json::Value::Null);
         assert!(serde_json::from_value::<ResetPasswordAuthenticatedRequest>(
             serde_json::Value::Object(reset_input)

@@ -15,6 +15,8 @@ static_resources:
               # Browser has no client key; mTLS remains mandatory upstream.
               require_client_certificate: false
               common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_2
                 tls_certificates:
                   - certificate_chain: {filename: /app/certs/envoy-mesh.crt}
                     private_key: {filename: /app/certs/envoy-mesh.key}
@@ -41,7 +43,17 @@ static_resources:
                   virtual_hosts:
                     - name: iam
                       domains: ['localhost', '127.0.0.1', 'envoy-mesh']
-                      request_headers_to_remove: [x-iam-session-fallback-token, x-iam-checkpoint-token, x-iam-reset-delivery-token]
+                      request_headers_to_remove:
+                        - x-iam-session-fallback-token
+                        - x-iam-checkpoint-token
+                        - x-iam-reset-delivery-token
+                        - x-oodhive-client-asn
+                        - x-oodhive-client-ja4
+                      response_headers_to_add:
+                        - header:
+                            key: strict-transport-security
+                            value: "max-age=31536000; includeSubDomains"
+                          append_action: OVERWRITE_IF_EXISTS_OR_ADD
                       typed_per_filter_config:
                         oodhive.browser_authz:
                           '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
@@ -240,6 +252,10 @@ static_resources:
                       stat_prefix: browser
                       transport_api_version: V3
                       failure_mode_allow: false
+                      with_request_body:
+                        max_request_bytes: 16384
+                        allow_partial_message: false
+                        pack_as_bytes: true
                       status_on_error: {code: ServiceUnavailable}
                       http_service:
                         server_uri: {uri: 'https://browser-check:8090/', cluster: browser_check, timeout: 1s}

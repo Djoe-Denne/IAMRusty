@@ -35,3 +35,16 @@ DROP TRIGGER IF EXISTS trg_canary_security_tripwire ON public.canary_security_tr
 CREATE TRIGGER trg_canary_security_tripwire
 BEFORE INSERT OR UPDATE OR DELETE ON public.canary_security_tripwire
 FOR EACH ROW EXECUTE FUNCTION public.notify_canary_tripwire();
+
+-- PostgreSQL row triggers fire only on DML (INSERT/UPDATE/DELETE), not SELECT.
+-- Configure pgaudit.role = 'oodhive_canary_auditor' on the server so any SELECT
+-- against public.canary_security_tripwire emits an immediate audit record to the
+-- WORM sink and increments postgres_canary_organization_reads_total.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oodhive_canary_auditor') THEN
+        CREATE ROLE oodhive_canary_auditor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    END IF;
+END
+$$;
+GRANT SELECT ON public.canary_security_tripwire TO oodhive_canary_auditor;

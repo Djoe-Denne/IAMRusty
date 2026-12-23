@@ -115,14 +115,19 @@ export async function browserOAuth(page, origin) {
   const keys = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const jwk = await browserPublicJwk(keys.publicKey);
-  async function send(path, body, proof, method = 'POST') {
+  async function send(path, body, proof, method = 'POST', rawBody = undefined) {
     // k6 serializes a present undefined property as null across page.evaluate.
-    const request = { url: origin + path, proof, method, ...(body === undefined ? {} : { body }) };
-    return page.evaluate(async ({ url, body, proof, method }) => {
+    const request = {
+      url: origin + path, proof, method,
+      ...(body === undefined ? {} : { body }),
+      ...(rawBody === undefined ? {} : { rawBody }),
+    };
+    return page.evaluate(async ({ url, body, rawBody, proof, method }) => {
+      const encoded = rawBody !== undefined ? rawBody : (body === undefined ? undefined : JSON.stringify(body));
       const response = await fetch(url, {
         method, credentials: 'same-origin', redirect: 'error',
         headers: { 'Content-Type': 'application/json', ...(proof ? { DPoP: proof } : {}) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(encoded === undefined ? {} : { body: encoded }),
       });
       let value = null, isJSON = false;
       try { value = await response.json(); isJSON = true; } catch { /* 204 is intentionally empty. */ }
@@ -146,16 +151,46 @@ export async function browserOAuth(page, origin) {
     }
     const part = (item) => encoding.b64encode(JSON.stringify(item), 'rawurl');
     const path = '/iam/api/browser/' + route;
-    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part({
+    const claims = {
       htm: method, htu: origin + path, iat: Math.floor(Date.now() / 1000),
       jti: crypto.randomUUID(), nonce: value.nonce,
-    })}`;
+    };
+    const serialized = (method === 'GET' || body === undefined) ? undefined : JSON.stringify(body);
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const text = serialized ?? '';
+      const out = [];
+      for (let i = 0; i < text.length; i += 1) {
+        let code = text.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+          const low = text.charCodeAt(i + 1);
+          if (low >= 0xdc00 && low <= 0xdfff) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+            i += 1;
+          }
+        }
+        if (code < 0x80) out.push(code);
+        else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+        else if (code < 0x10000) {
+          out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+        } else {
+          out.push(
+            0xf0 | (code >> 18),
+            0x80 | ((code >> 12) & 0x3f),
+            0x80 | ((code >> 6) & 0x3f),
+            0x80 | (code & 0x3f),
+          );
+        }
+      }
+      const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(out));
+      claims.payload_hash = encoding.b64encode(digest, 'rawurl');
+    }
+    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part(claims)}`;
     const bytes = new Uint8Array(Array.from(unsigned, (character) => character.charCodeAt(0)));
     const signature = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes);
     if (signature.byteLength !== 64) throw new Error('BROWSER_OAUTH_SIGNATURE_FAILED');
     const submit = () => send(path, method === 'GET' ? undefined : body,
-      `${unsigned}.${encoding.b64encode(signature, 'rawurl')}`, method);
+      `${unsigned}.${encoding.b64encode(signature, 'rawurl')}`, method, serialized);
     return operation === 'account' ? spacedEstablished(submit) : submit();
   }
   return { signed, send };

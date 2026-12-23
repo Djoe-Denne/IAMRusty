@@ -10,7 +10,7 @@ use axum::{
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
@@ -29,18 +29,85 @@ struct ExpectedInternalToken {
     sha256: [u8; 32],
 }
 
-static INTERNAL_TOKEN: OnceLock<ExpectedInternalToken> = OnceLock::new();
+struct InternalTokenState {
+    token: Option<ExpectedInternalToken>,
+    locked: bool,
+}
+
+static INTERNAL_TOKEN: RwLock<InternalTokenState> = RwLock::new(InternalTokenState {
+    token: None,
+    locked: false,
+});
+
+/// Normalize a peer address for local rate-limit bucketing: IPv4 stays exact
+/// (including IPv4-mapped IPv6), while IPv6 collapses to its `/64` prefix so a
+/// single residential allocation cannot exhaust per-IP bucket capacity.
+#[must_use]
+pub(crate) const fn normalize_source_ip(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, _, _, _, _] = v6.segments();
+            IpAddr::V6(std::net::Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+        }
+    }
+}
 
 /// Configure the shared secret required by internal `IdP` token routes.
-pub fn configure_internal_service_token(token: impl Into<String>) {
+///
+/// # Errors
+/// Returns an error if a different secret was already installed in this process.
+pub fn configure_internal_service_token(token: impl Into<String>) -> Result<(), &'static str> {
+    configure_internal_service_token_with_mode(token, false)
+}
+
+/// Configure the internal service token with explicit overwrite policy.
+///
+/// Production and local modes set `allow_overwrite = false` (immutable once set,
+/// idempotent for the exact same secret). Only `SecurityMode::IsolatedTest` sets
+/// `allow_overwrite = true` so multi-app test binaries can install distinct tokens
+/// without weakening non-test fail-closed immutability.
+///
+/// # Errors
+/// Returns an error if the token lock is poisoned or if a locked token conflicts.
+pub fn configure_internal_service_token_with_mode(
+    token: impl Into<String>,
+    allow_overwrite: bool,
+) -> Result<(), &'static str> {
     use sha2::Digest as _;
+    use subtle::ConstantTimeEq as _;
 
     let token = token.into();
-    let sha256 = Sha256::digest(token.as_bytes()).into();
-    let _ = INTERNAL_TOKEN.set(ExpectedInternalToken {
+    let sha256: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    let candidate = ExpectedInternalToken {
         len: token.len(),
         sha256,
-    });
+    };
+    let mut state = INTERNAL_TOKEN
+        .write()
+        .map_err(|_| "Internal service token state unavailable")?;
+    let outcome = if let Some(existing) = &state.token {
+        let same = existing.sha256.ct_eq(&candidate.sha256) & existing.len.ct_eq(&candidate.len);
+        if bool::from(same) {
+            if !allow_overwrite {
+                state.locked = true;
+            }
+            Ok(())
+        } else if state.locked || !allow_overwrite {
+            Err("Internal service token already configured differently")
+        } else {
+            state.token = Some(candidate);
+            Ok(())
+        }
+    } else {
+        state.token = Some(candidate);
+        if !allow_overwrite {
+            state.locked = true;
+        }
+        Ok(())
+    };
+    drop(state);
+    outcome
 }
 
 /// Required header value for `/internal/{provider}/token` and `/revoke`.
@@ -52,7 +119,8 @@ pub fn require_internal_service_token(headers: &HeaderMap) -> Result<(), StatusC
     use sha2::Digest as _;
     use subtle::ConstantTimeEq as _;
 
-    let Some(expected) = INTERNAL_TOKEN.get() else {
+    let state = INTERNAL_TOKEN.read().map_err(|_| StatusCode::FORBIDDEN)?;
+    let Some(expected) = state.token.as_ref() else {
         return Err(StatusCode::FORBIDDEN);
     };
     if expected.len == 0 {
@@ -64,6 +132,7 @@ pub fn require_internal_service_token(headers: &HeaderMap) -> Result<(), StatusC
     let presented_digest: [u8; 32] = Sha256::digest(presented).into();
     let digest_match = presented_digest.ct_eq(&expected.sha256);
     let len_match = presented.len().ct_eq(&expected.len);
+    drop(state);
     if bool::from(digest_match & len_match) {
         Ok(())
     } else {
@@ -117,7 +186,7 @@ fn is_limited_path(path: &str) -> bool {
         })
 }
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum BucketKey {
     Source(IpAddr),
     Account([u8; 32]),
@@ -127,7 +196,8 @@ enum BucketKey {
 pub struct AuthRateLimiter {
     config: AuthRateLimitConfig,
     shared: Option<Admission>,
-    buckets: Mutex<HashMap<BucketKey, (Instant, u32)>>,
+    source_buckets: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    account_buckets: Mutex<HashMap<[u8; 32], (Instant, u32)>>,
     concurrency: Arc<Semaphore>,
     account_key: [u8; 32],
     mesh_gateway_san: String,
@@ -178,7 +248,8 @@ impl AuthRateLimiter {
             concurrency: Arc::new(Semaphore::new(config.max_concurrent)),
             config,
             shared,
-            buckets: Mutex::new(HashMap::new()),
+            source_buckets: Mutex::new(HashMap::new()),
+            account_buckets: Mutex::new(HashMap::new()),
             account_key,
             mesh_gateway_san: String::new(),
         })
@@ -201,10 +272,38 @@ impl AuthRateLimiter {
 
     fn take_slot(&self, key: BucketKey, limit: u32, now: Instant) -> bool {
         let window = Duration::from_secs(self.config.window_seconds);
-        let mut store = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        // Evict only expired buckets: random sources cannot evict a live account budget.
+        match key {
+            BucketKey::Source(ip) => Self::take_bucket_slot(
+                &self.source_buckets,
+                normalize_source_ip(ip),
+                limit,
+                window,
+                self.config.max_buckets,
+                now,
+            ),
+            BucketKey::Account(digest) => Self::take_bucket_slot(
+                &self.account_buckets,
+                digest,
+                limit,
+                window,
+                self.config.max_buckets,
+                now,
+            ),
+        }
+    }
+
+    fn take_bucket_slot<K: Eq + std::hash::Hash>(
+        buckets: &Mutex<HashMap<K, (Instant, u32)>>,
+        key: K,
+        limit: u32,
+        window: Duration,
+        max_buckets: usize,
+        now: Instant,
+    ) -> bool {
+        let mut store = buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        // Evict only expired buckets: random sources cannot evict a live budget.
         store.retain(|_, (start, _)| now.saturating_duration_since(*start) < window);
-        if !store.contains_key(&key) && store.len() >= self.config.max_buckets {
+        if !store.contains_key(&key) && store.len() >= max_buckets {
             return false;
         }
         let entry = store.entry(key).or_insert((now, 0));
@@ -602,7 +701,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(limiter.buckets.lock().unwrap().len(), 2);
+        assert_eq!(limiter.source_buckets.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -721,7 +820,8 @@ mod tests {
             limiter.source(&mesh_request(&over_bound)),
             Err(StatusCode::BAD_REQUEST)
         );
-        assert!(limiter.buckets.lock().unwrap().is_empty());
+        assert!(limiter.source_buckets.lock().unwrap().is_empty());
+        assert!(limiter.account_buckets.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -845,9 +945,29 @@ mod tests {
         assert!(limiter.take_slot(BucketKey::Source(b), 1, now));
         assert!(!limiter.take_slot(BucketKey::Source(c), 1, now));
         assert!(!limiter.take_slot(BucketKey::Source(a), 1, now));
-        assert_eq!(limiter.buckets.lock().unwrap().len(), 2);
+        assert_eq!(limiter.source_buckets.lock().unwrap().len(), 2);
         assert!(limiter.take_slot(BucketKey::Source(c), 1, now + Duration::from_secs(60)));
-        assert_eq!(limiter.buckets.lock().unwrap().len(), 1);
+        assert_eq!(limiter.source_buckets.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ipv6_slash64_coalesces_and_anonymous_source_flood_never_starves_accounts() {
+        let limiter = limiter(2);
+        let now = Instant::now();
+        let v6_a: IpAddr = "2001:db8:abcd:1::1".parse().unwrap();
+        let v6_b: IpAddr = "2001:db8:abcd:1::ffff".parse().unwrap();
+        assert_eq!(normalize_source_ip(v6_a), normalize_source_ip(v6_b));
+        assert!(limiter.take_slot(BucketKey::Source(v6_a), 2, now));
+        assert!(limiter.take_slot(BucketKey::Source(v6_b), 2, now));
+        assert!(!limiter.take_slot(BucketKey::Source(v6_b), 2, now));
+        assert_eq!(limiter.source_buckets.lock().unwrap().len(), 1);
+
+        // Saturate anonymous source buckets completely.
+        assert!(limiter.take_slot(BucketKey::Source("192.0.2.9".parse().unwrap()), 1, now));
+        assert!(!limiter.take_slot(BucketKey::Source("192.0.2.10".parse().unwrap()), 1, now));
+        // Authenticated account buckets stay completely isolated and admitted.
+        let acct = [7u8; 32];
+        assert!(limiter.take_slot(BucketKey::Account(acct), 2, now));
     }
 
     #[test]
@@ -996,7 +1116,18 @@ mod tests {
 
     #[test]
     fn internal_token_equal() {
-        configure_internal_service_token("iam-handler-unit-token");
+        configure_internal_service_token("iam-handler-unit-token").expect("same token");
+        assert!(configure_internal_service_token("different-internal-token").is_err());
+        // Once locked by a non-test mode, even allow_overwrite cannot replace a conflicting secret.
+        assert!(super::configure_internal_service_token_with_mode(
+            "different-internal-token",
+            true
+        )
+        .is_err());
+        assert!(
+            super::configure_internal_service_token_with_mode("iam-handler-unit-token", true)
+                .is_ok()
+        );
         assert!(constant_time_token_eq(b"same-secret", b"same-secret"));
         assert_eq!(
             require_internal_service_token(&headers_with_token("iam-handler-unit-token")),
@@ -1006,7 +1137,7 @@ mod tests {
 
     #[test]
     fn internal_token_different() {
-        configure_internal_service_token("iam-handler-unit-token");
+        configure_internal_service_token("iam-handler-unit-token").expect("same token");
         assert!(!constant_time_token_eq(b"same-secret", b"diff-secret"));
         assert!(!constant_time_token_eq(
             b"iam-handler-unit-token",
@@ -1028,7 +1159,7 @@ mod tests {
 
     #[test]
     fn internal_token_different_length() {
-        configure_internal_service_token("iam-handler-unit-token");
+        configure_internal_service_token("iam-handler-unit-token").expect("same token");
         assert!(!constant_time_token_eq(b"short", b"much-longer-token"));
         assert!(!constant_time_token_eq(b"much-longer-token", b"short"));
         assert_eq!(

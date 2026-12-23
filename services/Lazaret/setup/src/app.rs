@@ -18,10 +18,11 @@ use lazaret_configuration::AppConfig;
 use lazaret_domain::runtime::{RuntimeAdmissionGuard, RuntimeStore};
 use lazaret_domain::{
     AsyncKvStore, BindingGrantSnapshotPort, ConnectorRegistry, EnrollmentStore, IdentityError,
-    SecretResolver,
+    SecretResolver, WorkloadAttestor,
 };
 use lazaret_http::{create_prefixed_router, create_router, with_runtime_session};
 use lazaret_infra::{
+    attestation::{ClusterWorkloadAttestor, HttpTokenReviewClient, OperatorNonceStore},
     build_identity_service, DeniedSecretResolver, HttpBindingGrantClient, KvPurgeEventConsumer,
     NamedConnectorProxy, PlatformInternalCa, PostgresKvStore, RedisKvStore,
     VaultHttpSecretResolver,
@@ -62,6 +63,8 @@ pub struct Application {
     /// Closed at every process start. Only the authenticated local maintenance
     /// runner may reconcile it; no HTTP flag, empty index or persistent seal opens it.
     pub runtime_cutover_guard: Option<Arc<RuntimeCutoverGuard>>,
+    /// Single-use operator nonce registry when cluster workload attestation is active.
+    pub operator_nonces: Option<Arc<OperatorNonceStore>>,
     kv_event_consumer: Option<Arc<KvPurgeEventConsumer>>,
 }
 
@@ -98,6 +101,15 @@ impl Application {
         let (mut identity, ca) =
             build_identity_service(&config.identity, snapshots.clone(), &kv_conn)
                 .map_err(|e| anyhow::anyhow!("Invalid identity configuration: {e}"))?;
+        let operator_nonces =
+            if let Some((attestor, nonces)) = resolve_workload_attestor_from_env()? {
+                Arc::get_mut(&mut identity)
+                    .ok_or_else(|| anyhow::anyhow!("identity_shared_before_attestor_install"))?
+                    .install_attestor(attestor)?;
+                Some(nonces)
+            } else {
+                None
+            };
         Arc::get_mut(&mut identity)
             .ok_or_else(|| anyhow::anyhow!("identity_shared_before_guard_install"))?
             .install_legacy_admission_guard(runtime.admission.clone())?;
@@ -116,7 +128,7 @@ impl Application {
         let kv_event_consumer =
             maybe_kv_event_consumer(&config.queue, kv.clone(), identity.enrollment_store()).await?;
         let invoke = Arc::new(
-            InvokeService::new_with_locator(
+            InvokeService::try_new_with_locator(
                 identity.clone(),
                 grant_service.clone(),
                 kv,
@@ -124,6 +136,7 @@ impl Application {
                 connectors,
                 plugin_endpoint_locator(&config)?,
             )
+            .map_err(|e| anyhow::anyhow!("Failed to initialize Lazaret invoke service: {e}"))?
             .with_legacy_admission_guard(runtime.admission),
         );
         let readiness = build_readiness(
@@ -143,6 +156,7 @@ impl Application {
             invoke,
             session_service,
             runtime_cutover_guard: runtime.cutover,
+            operator_nonces,
             kv_event_consumer,
         })
     }
@@ -554,6 +568,112 @@ async fn run_http_with_background(
     shutdown_result
 }
 
+fn is_hardened_runtime(run_env: Option<&str>) -> bool {
+    run_env.is_some_and(|env| {
+        let trimmed = env.trim();
+        trimmed.eq_ignore_ascii_case("production")
+            || trimmed.eq_ignore_ascii_case("prod")
+            || trimmed.eq_ignore_ascii_case("staging")
+    })
+}
+
+type AttestorBundle = Option<(Arc<dyn WorkloadAttestor>, Arc<OperatorNonceStore>)>;
+
+fn resolve_workload_attestor_from_env() -> Result<AttestorBundle, Error> {
+    let run_env = std::env::var("RUN_ENV").ok();
+    let review_url = std::env::var("LAZARET_ATTESTATION_TOKEN_REVIEW_URL").ok();
+    let namespace = std::env::var("LAZARET_ATTESTATION_NAMESPACE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "apparatus-plugins".to_owned());
+    let bearer_token = resolve_attestation_bearer(
+        std::env::var("LAZARET_ATTESTATION_BEARER_TOKEN_FILE")
+            .ok()
+            .as_deref(),
+        std::env::var("LAZARET_ATTESTATION_BEARER_TOKEN")
+            .ok()
+            .as_deref(),
+    )?;
+    let ca_file = std::env::var("LAZARET_ATTESTATION_CA_FILE")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    build_workload_attestor(
+        run_env.as_deref(),
+        review_url.as_deref(),
+        &namespace,
+        bearer_token.as_deref(),
+        ca_file.as_deref(),
+    )
+}
+
+fn resolve_attestation_bearer(
+    token_file: Option<&str>,
+    inline_token: Option<&str>,
+) -> Result<Option<String>, Error> {
+    if let Some(path) = token_file.map(str::trim).filter(|p| !p.is_empty()) {
+        let contents = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("Failed to read Lazaret attestation token file: {e}"))?;
+        return Ok(Some(contents.trim().to_owned()));
+    }
+    Ok(inline_token.map(|v| v.trim().to_owned()))
+}
+
+fn build_workload_attestor(
+    run_env: Option<&str>,
+    review_url: Option<&str>,
+    namespace: &str,
+    bearer_token: Option<&str>,
+    ca_file: Option<&str>,
+) -> Result<AttestorBundle, Error> {
+    let Some(url) = review_url.map(str::trim).filter(|v| !v.is_empty()) else {
+        if is_hardened_runtime(run_env) {
+            anyhow::bail!(
+                "Lazaret requires LAZARET_ATTESTATION_TOKEN_REVIEW_URL in production/staging"
+            );
+        }
+        return Ok(None);
+    };
+    let token = bearer_token
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!("Lazaret attestation requires a TokenReview bearer token")
+        })?;
+    let mut client_builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5));
+    if let Some(path) = ca_file {
+        let pem = std::fs::read(path)
+            .map_err(|e| anyhow::anyhow!("Failed to read Lazaret attestation CA: {e}"))?;
+        let cert = reqwest::Certificate::from_pem(&pem)
+            .map_err(|e| anyhow::anyhow!("Invalid Lazaret attestation CA PEM: {e}"))?;
+        client_builder = client_builder.add_root_certificate(cert);
+    }
+    let client = client_builder
+        .build()
+        .map_err(|e| anyhow::anyhow!("Failed to build Lazaret TokenReview HTTP client: {e}"))?;
+    let api_version = std::env::var("LAZARET_ATTESTATION_API_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "authentication.cluster/v1".to_owned());
+    let pod_uid_key = std::env::var("LAZARET_ATTESTATION_POD_UID_KEY")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "cluster.attestation/pod-uid".to_owned());
+    let reviewer = Arc::new(
+        HttpTokenReviewClient::new(url, api_version, pod_uid_key, token, client)
+            .map_err(|e| anyhow::anyhow!("Invalid Lazaret TokenReview client config: {e}"))?,
+    );
+    let nonces = Arc::new(OperatorNonceStore::new());
+    let attestor: Arc<dyn WorkloadAttestor> = Arc::new(ClusterWorkloadAttestor::new(
+        namespace.to_owned(),
+        reviewer,
+        nonces.clone(),
+    ));
+    Ok(Some((attestor, nonces)))
+}
+
 #[cfg(test)]
 mod resolve_binding_grant_tests {
     use super::*;
@@ -604,5 +724,102 @@ mod resolve_binding_grant_tests {
             Arc::ptr_eq(&resolved, &injected),
             "injected client must be the one threaded into the bundle"
         );
+    }
+
+    #[test]
+    fn workload_attestor_fails_closed_in_production_and_wires_https_reviewer() {
+        assert!(
+            build_workload_attestor(Some("production"), None, "apparatus-plugins", None, None)
+                .is_err()
+        );
+        assert!(
+            build_workload_attestor(Some("staging"), None, "apparatus-plugins", None, None)
+                .is_err()
+        );
+        assert!(
+            build_workload_attestor(Some("test"), None, "apparatus-plugins", None, None)
+                .expect("test allows omitted attestor")
+                .is_none()
+        );
+        assert!(build_workload_attestor(
+            Some("production"),
+            Some("http://insecure.local/tokenreviews"),
+            "apparatus-plugins",
+            Some("cluster-review-token-fixture"),
+            None,
+        )
+        .is_err());
+        let wired = build_workload_attestor(
+            Some("production"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
+            "apparatus-plugins",
+            Some("cluster-review-token-fixture"),
+            None,
+        )
+        .expect("https attestor builds");
+        assert!(wired.is_some());
+        assert!(build_workload_attestor(
+            Some("production"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
+            "apparatus-plugins",
+            None,
+            None,
+        )
+        .is_err());
+        assert!(build_workload_attestor(
+            Some("production"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
+            "apparatus-plugins",
+            Some("cluster-review-token-fixture"),
+            Some("/nonexistent/lazaret-ca-bundle.pem"),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn workload_attestor_loads_token_file_and_validates_ca_bundle() {
+        let dir = std::env::temp_dir().join(format!("lazaret-att-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let token_path = dir.join("bearer.txt");
+        std::fs::write(&token_path, "  file-review-fixture  \n").expect("write bearer");
+        assert_eq!(
+            resolve_attestation_bearer(token_path.to_str(), None).expect("bearer file"),
+            Some("file-review-fixture".to_owned())
+        );
+        assert!(resolve_attestation_bearer(Some("/nonexistent/bearer.txt"), None).is_err());
+        assert_eq!(
+            resolve_attestation_bearer(None, Some(" inline ")).expect("inline"),
+            Some("inline".to_owned())
+        );
+
+        let bad_ca = dir.join("bad-ca.pem");
+        std::fs::write(&bad_ca, "not-a-pem").expect("write bad ca");
+        assert!(build_workload_attestor(
+            Some("production"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
+            "apparatus-plugins",
+            Some("cluster-review-token-fixture"),
+            bad_ca.to_str(),
+        )
+        .is_err());
+
+        let valid_ca = dir.join("ca.pem");
+        let ca_pem = lazaret_infra::PlatformInternalCa::new()
+            .expect("test ca")
+            .cert_pem();
+        std::fs::write(&valid_ca, ca_pem).expect("write valid ca");
+        assert!(build_workload_attestor(
+            Some("production"),
+            Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
+            "apparatus-plugins",
+            Some("cluster-review-token-fixture"),
+            valid_ca.to_str(),
+        )
+        .expect("valid ca attestor")
+        .is_some());
+        assert!(resolve_workload_attestor_from_env()
+            .expect("default env")
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

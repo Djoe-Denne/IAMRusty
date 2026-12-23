@@ -194,7 +194,9 @@ impl ContextDriftDetector {
     /// Remove a terminated session's context baseline.
     pub fn forget(&self, session_key: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.entries.remove(session_key);
+        if state.entries.remove(session_key).is_some() {
+            state.order.retain(|existing| existing != session_key);
+        }
         drop(state);
     }
 }
@@ -264,6 +266,7 @@ mod tests {
             DriftVerdict::Consistent
         );
         detector.forget("sess-1");
+        assert!(detector.state.lock().expect("lock").order.is_empty());
         assert_eq!(
             detector.evaluate("sess-1", &asn_shift, t0 + Duration::from_secs(121)),
             DriftVerdict::Consistent

@@ -63,38 +63,48 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON organization_members, organization_invit
 -- ---------------------------------------------------------------------------
 -- 3. Manifesto tenant tables — scalar FORCE ROW LEVEL SECURITY + leading org index
 -- ---------------------------------------------------------------------------
+-- Note: `projects` uses (owner_type, owner_id) rather than a bare `organization_id` column.
+-- Organization-owned projects are isolated by `app.current_org_id`; personal projects require
+-- an explicit `app.current_user_id` binding. `manifesto_custody_deliveries` carries `organization_id`.
 ALTER TABLE IF EXISTS projects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS projects FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS projects_tenant_isolation ON projects;
 CREATE POLICY projects_tenant_isolation ON projects
-    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
-    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
-CREATE INDEX IF NOT EXISTS idx_projects_org_id_id
-    ON projects (organization_id, id);
+    USING (
+        (owner_type = 'organization' AND owner_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+        OR (owner_type = 'personal' AND owner_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid)
+    )
+    WITH CHECK (
+        (owner_type = 'organization' AND owner_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+        OR (owner_type = 'personal' AND owner_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid)
+    );
+CREATE INDEX IF NOT EXISTS idx_projects_owner_type_owner_id_id
+    ON projects (owner_type, owner_id, id);
 
-ALTER TABLE IF EXISTS project_components ENABLE ROW LEVEL SECURITY;
-ALTER TABLE IF EXISTS project_components FORCE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS project_components_tenant_isolation ON project_components;
-CREATE POLICY project_components_tenant_isolation ON project_components
+ALTER TABLE IF EXISTS manifesto_custody_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS manifesto_custody_deliveries FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS manifesto_custody_deliveries_tenant_isolation ON manifesto_custody_deliveries;
+CREATE POLICY manifesto_custody_deliveries_tenant_isolation ON manifesto_custody_deliveries
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
-CREATE INDEX IF NOT EXISTS idx_project_components_org_id_id
-    ON project_components (organization_id, id);
+CREATE INDEX IF NOT EXISTS idx_manifesto_custody_deliveries_org_id_record_id
+    ON manifesto_custody_deliveries (organization_id, record_id);
 
 REVOKE CREATE ON SCHEMA public FROM manifesto_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON projects, project_components TO manifesto_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON projects, manifesto_custody_deliveries TO manifesto_app;
 
 -- ---------------------------------------------------------------------------
--- 4. Telegraph tenant tables — scalar FORCE ROW LEVEL SECURITY + leading org index
+-- 4. Telegraph principal tables — scalar FORCE ROW LEVEL SECURITY + leading user index
 -- ---------------------------------------------------------------------------
+-- Note: `notifications` is principal-scoped (`user_id`), not organization-scoped.
 ALTER TABLE IF EXISTS notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS notifications FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS notifications_tenant_isolation ON notifications;
 CREATE POLICY notifications_tenant_isolation ON notifications
-    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
-    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
-CREATE INDEX IF NOT EXISTS idx_notifications_org_id_id
-    ON notifications (organization_id, id);
+    USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid)
+    WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_id_id
+    ON notifications (user_id, id);
 
 REVOKE CREATE ON SCHEMA public FROM telegraph_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON notifications TO telegraph_app;

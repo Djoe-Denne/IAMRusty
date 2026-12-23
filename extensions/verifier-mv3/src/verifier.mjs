@@ -3,8 +3,9 @@
  * (STORY-041.01 E2 / ADR 0511 Pillar 8.2 — WEBCAT / CodeVerify model).
  *
  * Verifies every fetched HTML/JS asset SHA-256 digest against a pinned offline
- * hardware root public key and Sigstore Rekor Merkle inclusion proof in < 5 ms
- * via browser WebCrypto before JavaScript executes.
+ * hardware root public key and a cryptographically signed Sigstore Rekor
+ * checkpoint + RFC 6962 Merkle inclusion proof via browser WebCrypto before
+ * JavaScript executes.
  */
 
 const encoder = new TextEncoder();
@@ -23,12 +24,27 @@ function fromHex(hex) {
 }
 
 function fromBase64(b64) {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
+  if (typeof b64 !== "string" || b64.length === 0) return null;
+  try {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
   }
-  return bytes;
+}
+
+function compareUtf8Bytes(a, b) {
+  const left = encoder.encode(a);
+  const right = encoder.encode(b);
+  const len = Math.min(left.length, right.length);
+  for (let i = 0; i < len; i += 1) {
+    if (left[i] !== right[i]) return left[i] - right[i];
+  }
+  return left.length - right.length;
 }
 
 async function sha256Bytes(bytes) {
@@ -49,8 +65,19 @@ async function merkleHash(prefixByte, ...chunks) {
   return sha256Bytes(buf);
 }
 
+/**
+ * Canonical checkpoint bytes signed by the Rekor transparency log key.
+ * Binds treeSize and rootHashHex so an attacker cannot forge a self-supplied root.
+ */
+export function canonicalRekorCheckpointBytes(treeSize, rootHashHex) {
+  return encoder.encode(`oodhive-rekor-checkpoint/v1\n${String(treeSize)}\n${rootHashHex}\n`);
+}
+
 export function canonicalManifestBytes(manifest) {
-  const sortedPaths = Object.keys(manifest.resources).sort();
+  if (!manifest || typeof manifest.resources !== "object" || manifest.resources === null) {
+    throw new TypeError("manifest.resources must be an object");
+  }
+  const sortedPaths = Object.keys(manifest.resources).sort(compareUtf8Bytes);
   const resources = {};
   for (const path of sortedPaths) {
     resources[path] = manifest.resources[path];
@@ -65,31 +92,61 @@ export function canonicalManifestBytes(manifest) {
   );
 }
 
-export async function verifyRekorProofWebCrypto(leafBytes, proof) {
-  if (!proof || !Number.isInteger(proof.logIndex) || !Number.isInteger(proof.treeSize)
-    || proof.logIndex < 0 || proof.treeSize <= proof.logIndex || !Array.isArray(proof.hashes)) {
+export async function verifyRekorProofWebCrypto(leafBytes, proof, pinnedRekorPublicKey) {
+  if (
+    !proof ||
+    !pinnedRekorPublicKey ||
+    !Number.isSafeInteger(proof.logIndex) ||
+    !Number.isSafeInteger(proof.treeSize) ||
+    proof.logIndex < 0 ||
+    proof.treeSize <= proof.logIndex ||
+    !Array.isArray(proof.hashes) ||
+    typeof proof.rootHashHex !== "string" ||
+    !/^[0-9a-f]{64}$/.test(proof.rootHashHex)
+  ) {
     return { ok: false, reason: "malformed_rekor_proof" };
   }
-  let fn = proof.logIndex;
-  let sn = proof.treeSize - 1;
+
+  const checkpointSig = fromBase64(proof.checkpointSignatureBase64);
+  if (!checkpointSig) {
+    return { ok: false, reason: "invalid_rekor_checkpoint_signature" };
+  }
+  const checkpointPayload = canonicalRekorCheckpointBytes(proof.treeSize, proof.rootHashHex);
+  let checkpointValid = false;
+  try {
+    checkpointValid = await globalThis.crypto.subtle.verify(
+      { name: "Ed25519" },
+      pinnedRekorPublicKey,
+      checkpointSig,
+      checkpointPayload,
+    );
+  } catch {
+    checkpointValid = false;
+  }
+  if (!checkpointValid) {
+    return { ok: false, reason: "invalid_rekor_checkpoint_signature" };
+  }
+
+  let fn = BigInt(proof.logIndex);
+  let sn = BigInt(proof.treeSize) - 1n;
   let current = await merkleHash(0x00, leafBytes);
 
   for (const siblingHex of proof.hashes) {
     const sibling = fromHex(siblingHex);
     if (!sibling) return { ok: false, reason: "invalid_rekor_hash" };
-    if ((fn & 1) === 1 || fn === sn) {
+    if ((fn & 1n) === 1n || fn === sn) {
       current = await merkleHash(0x01, sibling, current);
-      while ((fn & 1) === 0 && fn !== 0) {
-        fn >>= 1;
-        sn >>= 1;
+      while ((fn & 1n) === 0n && fn !== 0n) {
+        fn >>= 1n;
+        sn >>= 1n;
       }
     } else {
       current = await merkleHash(0x01, current, sibling);
     }
-    fn >>= 1;
-    sn >>= 1;
+    fn >>= 1n;
+    sn >>= 1n;
   }
-  if (sn !== 0 || toHex(current) !== proof.rootHashHex) {
+  if (sn !== 0n || toHex(current) !== proof.rootHashHex) {
     return { ok: false, reason: "rekor_root_mismatch" };
   }
   return { ok: true };
@@ -103,34 +160,52 @@ export async function verifyRekorProofWebCrypto(leafBytes, proof) {
 export async function verifyPreExecutionBundle({
   envelope,
   pinnedPublicKey,
+  pinnedRekorPublicKey,
   minSequence = 1,
   assetPath,
   assetBytes,
 }) {
   const started = performance.now();
-  if (!envelope || envelope.schema_version !== 1) {
+  if (
+    !envelope ||
+    envelope.schema_version !== 1 ||
+    typeof envelope.resources !== "object" ||
+    envelope.resources === null ||
+    Array.isArray(envelope.resources)
+  ) {
     return { status: "tampered", reason: "unsupported_manifest_schema" };
   }
-  if (!Number.isInteger(envelope.release_sequence) || envelope.release_sequence < minSequence) {
+  if (!Number.isSafeInteger(envelope.release_sequence) || envelope.release_sequence < minSequence) {
     return { status: "tampered", reason: "sequence_rollback_detected" };
   }
   const canonical = canonicalManifestBytes(envelope);
-  const sigBytes = fromBase64(envelope.signature_base64 ?? "");
-  const sigValid = await globalThis.crypto.subtle.verify(
-    { name: "Ed25519" },
-    pinnedPublicKey,
-    sigBytes,
-    canonical,
-  );
+  const sigBytes = fromBase64(envelope.signature_base64);
+  if (!sigBytes) {
+    return { status: "tampered", reason: "invalid_offline_root_signature" };
+  }
+  let sigValid = false;
+  try {
+    sigValid = await globalThis.crypto.subtle.verify(
+      { name: "Ed25519" },
+      pinnedPublicKey,
+      sigBytes,
+      canonical,
+    );
+  } catch {
+    sigValid = false;
+  }
   if (!sigValid) {
     return { status: "tampered", reason: "invalid_offline_root_signature" };
   }
-  const rekor = await verifyRekorProofWebCrypto(canonical, envelope.rekor);
+  const rekor = await verifyRekorProofWebCrypto(canonical, envelope.rekor, pinnedRekorPublicKey);
   if (!rekor.ok) {
     return { status: "tampered", reason: rekor.reason };
   }
-  const expectedDigest = envelope.resources?.[assetPath];
-  if (typeof expectedDigest !== "string") {
+  if (typeof assetPath !== "string" || !Object.hasOwn(envelope.resources, assetPath)) {
+    return { status: "tampered", reason: "undeclared_asset" };
+  }
+  const expectedDigest = envelope.resources[assetPath];
+  if (typeof expectedDigest !== "string" || !/^[0-9a-f]{64}$/.test(expectedDigest)) {
     return { status: "tampered", reason: "undeclared_asset" };
   }
   const actualDigest = toHex(await sha256Bytes(assetBytes));

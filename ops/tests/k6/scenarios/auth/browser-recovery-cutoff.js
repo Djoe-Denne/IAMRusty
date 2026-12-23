@@ -57,7 +57,7 @@ export default async function () {
   record(contract, 'second-account-before-reset',
     identity(await second.account('second-account-before-reset'), account), true);
 
-  const renewal = await first.prepare('renew', 'POST', RENEW, 'old-renewal');
+  const renewal = await first.prepare('renew', 'POST', RENEW, 'old-renewal', false, {});
   const cutoff = await first.prepare('account', 'GET', ACCOUNT, 'old-cutoff');
   const postBound = await second.prepare('account', 'GET', ACCOUNT, 'old-post-bound');
   const unavailable = await second.prepare('account', 'GET', ACCOUNT, 'old-unavailable');

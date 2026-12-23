@@ -261,7 +261,7 @@ async fn check(
                 let Some(digest) = digest else {
                     return deny("missing session reference");
                 };
-                if !body.is_empty() {
+                if !browser_session_proof::is_mutating_method(method.as_str()) && !body.is_empty() {
                     return deny("unexpected browser Check body");
                 }
                 return match browser
@@ -272,6 +272,7 @@ async fn check(
                         &uri,
                         &incoming,
                         digest,
+                        &body,
                     )
                     .await
                 {

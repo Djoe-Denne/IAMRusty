@@ -530,12 +530,7 @@ impl DedicatedSessionSigner {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if let Ok(signer) = Self::from_ed25519_private_pem(pem) {
-                return Ok(signer);
-            }
-            tracing::warn!(
-                "identity.session_signing_key_pem is not usable Ed25519; generating ephemeral key"
-            );
+            return Self::from_ed25519_private_pem(pem);
         }
         if let Ok(signer) = Self::generate_ephemeral_ed25519() {
             return Ok(signer);
@@ -988,5 +983,17 @@ mod tests {
             Ok(_) => panic!("ca.crt with private key must fail closed"),
             Err(other) => panic!("unexpected error: {other}"),
         }
+    }
+
+    #[test]
+    fn configured_invalid_session_signing_key_fails_closed() {
+        let config = IdentityConfig {
+            session_signing_key_pem: Some("-----BEGIN PRIVATE KEY-----\nnot-valid-pem".into()),
+            ..IdentityConfig::default()
+        };
+        assert!(matches!(
+            DedicatedSessionSigner::from_config(&config),
+            Err(IdentityError::SigningMaterial(_))
+        ));
     }
 }

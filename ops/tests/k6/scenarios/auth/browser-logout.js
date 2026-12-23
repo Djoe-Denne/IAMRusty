@@ -70,10 +70,10 @@ export default async function () {
   // UNUSED proofs obtained while live: refusal after logout cannot be attributed
   // to a replay or inability to obtain a post-termination challenge.
   const oldAccount = await ended.prepare('account', 'GET', '/iam/api/browser/account', 'old-account');
-  const oldRenew = await ended.prepare('renew', 'POST', '/iam/api/browser/renew', 'old-renew');
+  const oldRenew = await ended.prepare('renew', 'POST', '/iam/api/browser/renew', 'old-renew', false, {});
   const oldResources = [];
   for (const resource of resources(`${fixtureName}-ended`)) {
-    const proof = await ended.prepare('request', resource.method, resource.path, `${resource.service}-old`);
+    const proof = await ended.prepare('request', resource.method, resource.path, `${resource.service}-old`, false, resource.body);
     oldResources.push({ service: resource.service, body: resource.body, proof });
   }
   const cookie = ended.sessionCookie();

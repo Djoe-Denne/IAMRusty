@@ -25,7 +25,7 @@ from urllib.parse import quote, urlsplit
 import yaml
 
 ALLOWED = {"aiforall-local": "kind-aiforall-local", "aiforall-local-full": "kind-aiforall-local-full"}
-NODE_IMAGE = "kindest/node:v1.32.2@sha256:142f543559cc55d64e1ab9341df08e5ced84bd2e893736da8f51320f26f5950b"
+NODE_IMAGE = "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
 METADATA = '{"id":{{json .Id}},"running":{{json .State.Running}},"image":{{json .Config.Image}},"cluster":{{json (index .Config.Labels "io.x-k8s.kind.cluster")}},"role":{{json (index .Config.Labels "io.x-k8s.kind.role")}},"ports":{{json .NetworkSettings.Ports}},"configured_ports":{{json .HostConfig.PortBindings}}}'
 
 

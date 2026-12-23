@@ -1,0 +1,81 @@
+name: Supply-chain and security policy checks
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'web/package.json'
+      - 'web/package-lock.json'
+      - 'deny.toml'
+      - 'supply-chain/**'
+      - 'ops/deploy/**'
+      - 'ops/ci/tenant_vault_proof.py'
+      - 'crates/tenant-vault/**'
+      - 'extensions/verifier-mv3/**'
+      - 'desktop/tauri/**'
+      - 'web/tooling/release/**'
+      - '.github/workflows/supply-chain.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'web/package.json'
+      - 'web/package-lock.json'
+      - 'deny.toml'
+      - 'supply-chain/**'
+      - 'ops/deploy/**'
+      - 'ops/ci/tenant_vault_proof.py'
+      - 'crates/tenant-vault/**'
+      - 'extensions/verifier-mv3/**'
+      - 'desktop/tauri/**'
+      - 'web/tooling/release/**'
+      - '.github/workflows/supply-chain.yml'
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web-npm-audit:
+    name: Audit Web production npm dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+      - name: Run npm audit on production dependencies (high+)
+        run: npm --prefix web audit --omit=dev --audit-level=high
+
+  security-policy-gates:
+    name: Verify tenant-vault, Fortress policies, and client integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+      - name: Install PyYAML for offline policy checks
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Verify tenant-vault invariants and negative mutants
+        run: python3 -B ops/ci/tenant_vault_proof.py --verify-mutations
+      - name: Run Fortress, client integrity, and Envoy identity contract tests
+        run: |
+          python3 -B -m unittest \
+            ops.tests.test_fortress_policies \
+            ops.tests.test_client_integrity \
+            ops.tests.test_envoy_upstream_server_identity

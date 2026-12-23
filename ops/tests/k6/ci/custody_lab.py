@@ -250,6 +250,27 @@ def failure_observation(campaign):
     return "unavailable"
 
 
+_BROWSER_CHECK_DENY = re.compile(
+    r"browser check denied.*?\bstage=(target|authorization_header|origin|dpop_header|missing_dpop|"
+    r"live_session|payload_hash|proof_verify|replay_consumed|still_live) body_len=([0-9]{1,6})\b"
+)
+
+
+def browser_check_observation(campaign):
+    """Expose only the last closed browser-check denial stage and body length."""
+    try:
+        pod = campaign.pod("browser-check")["metadata"]["name"]
+        raw = campaign.r.k(["logs", pod, "-c", "ext-authz", "--tail=80"]).decode("utf-8", "replace")
+        cleaned = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+        matches = _BROWSER_CHECK_DENY.findall(cleaned)
+        if matches:
+            stage, body_len = matches[-1]
+            return f"{stage}:{body_len}"
+        return "none"
+    except (KeyError, OSError, Refused, TypeError, ValueError, subprocess.SubprocessError):
+        return "unavailable"
+
+
 def _trace_sources(campaign):
     """Pin each run-owned service instance across the entire custody exercise."""
     run = campaign.state["run_id"]

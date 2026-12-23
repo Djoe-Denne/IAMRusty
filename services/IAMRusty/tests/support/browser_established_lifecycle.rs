@@ -68,12 +68,22 @@ impl Signer {
     }
 
     pub(super) fn signup_proof(&self, nonce: &str, route: &str) -> anyhow::Result<String> {
+        self.signup_proof_with_body(nonce, route, b"{}")
+    }
+
+    pub(super) fn signup_proof_with_body(
+        &self,
+        nonce: &str,
+        route: &str,
+        body: &[u8],
+    ) -> anyhow::Result<String> {
         Ok(jsonwebtoken::encode(
             &self.header,
             &json!({
                 "htm": "POST", "htu": format!("{ORIGIN}/iam/api/browser/{route}"),
                 "iat": Utc::now().timestamp(), "jti": Uuid::new_v4().simple().to_string(),
                 "nonce": nonce,
+                "payload_hash": browser_session_proof::sha256_body_claim(body),
             }),
             &self.key,
         )?)
@@ -85,6 +95,17 @@ impl Signer {
         reference: &str,
         session_epoch: u64,
         operation: BrowserOperation,
+    ) -> String {
+        self.proof_with_body(challenge_key, reference, session_epoch, operation, b"{}")
+    }
+
+    pub(super) fn proof_with_body(
+        &self,
+        challenge_key: &ChallengeKey,
+        reference: &str,
+        session_epoch: u64,
+        operation: BrowserOperation,
+        body: &[u8],
     ) -> String {
         // Challenge epoch is the actual session row's epoch, even after reset.
         let digest = session_digest(reference)
@@ -132,6 +153,7 @@ impl Signer {
             &json!({
                 "htm": "POST", "htu": uri, "iat": now.timestamp(),
                 "jti": Uuid::new_v4().simple().to_string(), "nonce": nonce,
+                "payload_hash": browser_session_proof::sha256_body_claim(body),
             }),
             &self.key,
         )
