@@ -92,6 +92,56 @@ describe("StepUpModal", () => {
     container.remove();
   });
 
+  it("surfaces passkey and TOTP rejection errors and allows switching back to passkey", async () => {
+    const onVerifyPasskey = vi.fn(() => Promise.reject(new Error("aborted")));
+    const onVerifyTotp = vi.fn(() => Promise.reject(new Error("invalid")));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    await flush(() => {
+      root.render(
+        <ThemeProvider theme={carnetCommunAppearance.theme}>
+          <StepUpModal
+            challenge={{ error_code: STEP_UP_REQUIRED_CODE, action: "unknown_action", max_age_secs: 60 }}
+            passkeyAvailable={true}
+            onVerifyPasskey={onVerifyPasskey}
+            onVerifyTotp={onVerifyTotp}
+            onCancel={() => undefined}
+          />
+        </ThemeProvider>,
+      );
+    });
+    expect(document.body.textContent).toContain("Confirmer cette action sensible");
+
+    const passkeyVerifyBtn = Array.from(document.body.querySelectorAll("button")).find(
+      b => b.textContent.includes("Vérifier avec une clé d’accès"),
+    );
+    await flush(() => { passkeyVerifyBtn?.click(); });
+    expect(document.body.textContent).toContain("Impossible de terminer la vérification");
+
+    const totpTab = Array.from(document.body.querySelectorAll("button")).find(
+      b => b.textContent.includes("Code d’authentification"),
+    );
+    await flush(() => { totpTab?.click(); });
+    const input = document.body.querySelector("input[name='totp_code']");
+    const form = document.body.querySelector("form");
+    if (input instanceof HTMLInputElement && form instanceof HTMLFormElement) {
+      await flush(() => { setInputValue(input, "654321"); });
+      await flush(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(document.body.textContent).toContain("Code d’authentification invalide");
+    }
+
+    const passkeyTab = Array.from(document.body.querySelectorAll("button")).find(
+      b => b.textContent.includes("Clé d’accès (Passkey)"),
+    );
+    await flush(() => { passkeyTab?.click(); });
+    expect(document.body.textContent).toContain("Vérifier avec une clé d’accès");
+
+    await flush(() => { root.unmount(); });
+    container.remove();
+  });
+
   it.each(uiAppearances)("renders cleanly under the $name MUI appearance", async ({ theme }) => {
     const container = document.createElement("div");
     document.body.appendChild(container);

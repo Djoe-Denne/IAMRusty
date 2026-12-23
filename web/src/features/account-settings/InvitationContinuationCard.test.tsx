@@ -82,6 +82,41 @@ describe("STORY-038.02 direct @handle and cross-account email-linking continuati
     container.remove();
   });
 
+  it("shows validation error for malformed email and failure alert when verification rejects", async () => {
+    const onLinkAndVerifyEmail = vi.fn(() => Promise.reject(new Error("unavailable")));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    await flush(() => {
+      root.render(
+        <ThemeProvider theme={carnetCommunAppearance.theme}>
+          <InvitationContinuationCard
+            currentHandle="alice"
+            onLinkAndVerifyEmail={onLinkAndVerifyEmail}
+            onSwitchAccount={() => undefined}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    const input = container.querySelector("input[name='invited-email']");
+    const form = container.querySelector("form");
+    if (input instanceof HTMLInputElement && form instanceof HTMLFormElement) {
+      await flush(() => { setInputValue(input, "not-an-email"); });
+      await flush(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(container.textContent).toContain("Saisis l’adresse e-mail invitée");
+      expect(onLinkAndVerifyEmail).not.toHaveBeenCalled();
+
+      await flush(() => { setInputValue(input, "alice@company.com"); });
+      await flush(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(container.textContent).toContain("Impossible de lancer la vérification maintenant");
+    }
+
+    await flush(() => { root.unmount(); });
+    container.remove();
+  });
+
   it.each(uiAppearances)("renders cleanly under the $name MUI appearance", async ({ theme }) => {
     const container = document.createElement("div");
     document.body.appendChild(container);
