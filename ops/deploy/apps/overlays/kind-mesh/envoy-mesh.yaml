@@ -305,6 +305,9 @@ data:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
               sni: ext-authz.aiforall-gateway.svc.cluster.local
               common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_3
+                  tls_maximum_protocol_version: TLSv1_3
                 tls_certificates:
                   - certificate_chain:
                       filename: /etc/envoy/certs/envoy-mesh.crt
@@ -336,6 +339,9 @@ data:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
               sni: iam.aiforall-platform.svc.cluster.local
               common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_3
+                  tls_maximum_protocol_version: TLSv1_3
                 tls_certificates:
                   - certificate_chain:
                       filename: /etc/envoy/certs/envoy-mesh.crt
@@ -367,6 +373,9 @@ data:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
               sni: hive.aiforall-platform.svc.cluster.local
               common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_3
+                  tls_maximum_protocol_version: TLSv1_3
                 tls_certificates:
                   - certificate_chain:
                       filename: /etc/envoy/certs/envoy-mesh.crt
@@ -398,6 +407,9 @@ data:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
               sni: telegraph.aiforall-platform.svc.cluster.local
               common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_3
+                  tls_maximum_protocol_version: TLSv1_3
                 tls_certificates:
                   - certificate_chain:
                       filename: /etc/envoy/certs/envoy-mesh.crt
@@ -429,6 +441,9 @@ data:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
               sni: manifesto.aiforall-platform.svc.cluster.local
               common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_3
+                  tls_maximum_protocol_version: TLSv1_3
                 tls_certificates:
                   - certificate_chain:
                       filename: /etc/envoy/certs/envoy-mesh.crt
