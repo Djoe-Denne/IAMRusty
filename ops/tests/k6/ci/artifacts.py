@@ -25,12 +25,18 @@ def positive(value):
     return int(value)
 
 
-def validate_run(run, repository, repository_id, workflow_id, run_id, attempt, source_sha):
+def validate_run(run, repository, repository_id, workflow_id, run_id, attempt, source_sha, *,
+                 artifact_sha=None, event="push"):
     require(isinstance(source_sha, str) and re.fullmatch(r"[a-f0-9]{40}", source_sha), "INVALID_TARGET_SHA")
     require(run.get("id") == run_id and run.get("run_attempt") == attempt, "RUN_ATTEMPT")
     require(run.get("workflow_id") == workflow_id and run.get("path") == ".github/workflows/ci.yml", "RUN_WORKFLOW")
-    require(run.get("event") == "push" and run.get("head_branch") == "master", "RUN_TRUST_BOUNDARY")
-    require(run.get("head_sha") == source_sha, "RUN_SOURCE_SHA")
+    if event == "pull_request":
+        require(isinstance(artifact_sha, str) and re.fullmatch(r"[a-f0-9]{40}", artifact_sha), "INVALID_ARTIFACT_SHA")
+        require(run.get("event") == "pull_request", "RUN_TRUST_BOUNDARY")
+        require(run.get("head_sha") == artifact_sha, "RUN_SOURCE_SHA")
+    else:
+        require(run.get("event") == "push" and run.get("head_branch") == "master", "RUN_TRUST_BOUNDARY")
+        require(run.get("head_sha") == source_sha, "RUN_SOURCE_SHA")
     for key in ("repository", "head_repository"):
         value = run.get(key, {})
         require(value.get("id") == repository_id and value.get("full_name") == repository, "RUN_REPOSITORY")
@@ -162,11 +168,29 @@ def unwrap_zip(path, destination):
         raise Refused("ARTIFACT_ZIP_INVALID") from None
 
 
-def current_ci_source(environment, run_id, attempt, source_sha):
+def internal_pr_ci_source(environment, run_id, attempt, source_sha):
+    ref = environment.get("GITHUB_REF", "")
+    repository = environment.get("GITHUB_REPOSITORY", "")
+    workflow = environment.get("GITHUB_WORKFLOW_REF", "")
+    if workflow and repository and workflow != f"{repository}/.github/workflows/ci.yml@{ref}":
+        return False
     return (isinstance(source_sha, str) and re.fullmatch(r"[a-f0-9]{40}", source_sha) is not None
-            and environment.get("GITHUB_EVENT_NAME") == "push" and environment.get("GITHUB_REF") == "refs/heads/master"
-            and environment.get("GITHUB_JOB") == "e2e" and environment.get("GITHUB_RUN_ID") == str(run_id)
-            and environment.get("GITHUB_RUN_ATTEMPT") == str(attempt) and environment.get("GITHUB_SHA") == source_sha)
+            and environment.get("GITHUB_EVENT_NAME") == "pull_request"
+            and environment.get("GITHUB_BASE_REF") == "master"
+            and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref) is not None
+            and environment.get("K6_PR_MODE") != "true"
+            and environment.get("GITHUB_JOB") == "e2e"
+            and environment.get("GITHUB_RUN_ID") == str(run_id)
+            and environment.get("GITHUB_RUN_ATTEMPT") == str(attempt)
+            and environment.get("GITHUB_SHA") == source_sha)
+
+
+def current_ci_source(environment, run_id, attempt, source_sha):
+    master = (isinstance(source_sha, str) and re.fullmatch(r"[a-f0-9]{40}", source_sha) is not None
+              and environment.get("GITHUB_EVENT_NAME") == "push" and environment.get("GITHUB_REF") == "refs/heads/master"
+              and environment.get("GITHUB_JOB") == "e2e" and environment.get("GITHUB_RUN_ID") == str(run_id)
+              and environment.get("GITHUB_RUN_ATTEMPT") == str(attempt) and environment.get("GITHUB_SHA") == source_sha)
+    return master or internal_pr_ci_source(environment, run_id, attempt, source_sha)
 
 
 def premerge_job(env):
@@ -190,10 +214,12 @@ def qualification_roles(env):
     return tuple(ROLES)
 
 
-def acquire(output, run_id, attempt, source_sha, environment=None):
+def acquire(output, run_id, attempt, source_sha, environment=None, *, artifact_sha=None):
     env = dict(os.environ if environment is None else environment)
-    require(env.get("GITHUB_REF") == "refs/heads/master" and (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-             or current_ci_source(env, run_id, attempt, source_sha)),
+    is_internal_pr = internal_pr_ci_source(env, run_id, attempt, source_sha)
+    require(is_internal_pr or (env.get("GITHUB_REF") == "refs/heads/master"
+             and (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                  or current_ci_source(env, run_id, attempt, source_sha))),
             "MANUAL_MASTER_HARNESS_REQUIRED")
     repo = env["GITHUB_REPOSITORY"]
     repo_id = positive(env["GITHUB_REPOSITORY_ID"])
@@ -203,9 +229,18 @@ def acquire(output, run_id, attempt, source_sha, environment=None):
     workflow = api.json("actions/workflows/ci.yml")
     require(workflow.get("path") == ".github/workflows/ci.yml" and workflow.get("state") == "active", "PRODUCER_WORKFLOW")
     run = api.json(f"actions/runs/{run_id}/attempts/{attempt}")
-    validate_run(run, repo, repo_id, workflow["id"], run_id, attempt, source_sha)
-    validate_jobs(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
-    save_bundles(output, api, repo, repo_id, workflow["id"], run_id, attempt, source_sha)
+    if is_internal_pr:
+        require(isinstance(artifact_sha, str) and re.fullmatch(r"[a-f0-9]{40}", artifact_sha), "INVALID_ARTIFACT_SHA")
+        validate_run(run, repo, repo_id, workflow["id"], run_id, attempt, source_sha,
+                     artifact_sha=artifact_sha, event="pull_request")
+        validate_jobs(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"),
+                      producer=(run_id, attempt, artifact_sha))
+        save_bundles(output, api, repo, repo_id, workflow["id"], run_id, attempt, source_sha,
+                     artifact_sha=artifact_sha)
+    else:
+        validate_run(run, repo, repo_id, workflow["id"], run_id, attempt, source_sha)
+        validate_jobs(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
+        save_bundles(output, api, repo, repo_id, workflow["id"], run_id, attempt, source_sha)
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as target:
         target.write("target_sha=" + source_sha + "\n")
 
@@ -256,9 +291,11 @@ def main():
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--artifact-sha", default="")
     args = parser.parse_args()
     try:
-        acquire(args.output, args.run_id, args.attempt, args.source_sha)
+        acquire(args.output, args.run_id, args.attempt, args.source_sha,
+                artifact_sha=args.artifact_sha or None)
     except Refused as error:
         raise SystemExit("CI binary acquisition refused: " + str(error)) from None
     except Exception:

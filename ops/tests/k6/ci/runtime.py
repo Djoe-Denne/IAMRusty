@@ -25,9 +25,14 @@ def hosted(environment=None):
     env = os.environ if environment is None else environment
     master = (env.get("GITHUB_REF") == "refs/heads/master" and env.get("K6_PR_MODE") != "true"
               and env.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch"))
+    internal_pr = (env.get("GITHUB_EVENT_NAME") == "pull_request"
+                   and env.get("GITHUB_BASE_REF") == "master"
+                   and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", env.get("GITHUB_REF", "")) is not None
+                   and env.get("K6_PR_MODE") != "true"
+                   and env.get("RUNNER_ENVIRONMENT") == "github-hosted")
     require(sys.platform == "linux" and os.getuid() != 0 and env.get("GITHUB_ACTIONS") == "true"
             and env.get("GITHUB_JOB") == "e2e"
-            and (master or premerge_job(env)), "HOSTED_E2E_ONLY")
+            and (master or internal_pr or premerge_job(env)), "HOSTED_E2E_ONLY")
     require(re.fullmatch(r"[1-9][0-9]*", env.get("GITHUB_RUN_ID", ""))
             and re.fullmatch(r"[1-9][0-9]*", env.get("GITHUB_RUN_ATTEMPT", "")), "E2E_RUN_ID")
 

@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,26 @@ CREDENTIAL_LITERAL_RE = re.compile(
 )
 MAX_RUST_FN_LINES = 100
 DEFAULT_MIN_COVERAGE = 90.0
+K6_PROTOCOL_TRIGGER_PREFIXES = (
+    "ops/tests/k6/",
+    "workers/ext-authz/",
+    "crates/browser-session-proof/",
+    "services/IAMRusty/",
+)
+
+
+def should_run_k6_protocol_guards(changed: Sequence[str]) -> bool:
+    """True when browser-session, DPoP, IAM auth, or k6 harness files changed."""
+    return any(p.startswith(K6_PROTOCOL_TRIGGER_PREFIXES) for p in changed)
+
+
+def discover_k6_node_tests(root: Path) -> list[str]:
+    """Return sorted workspace-relative paths of k6 offline Node protocol tests."""
+    tests_dir = root / "ops/tests/k6/tests"
+    if not tests_dir.is_dir():
+        return []
+    found = sorted(tests_dir.glob("*.test.mjs")) + sorted(tests_dir.glob("*.test.cjs"))
+    return [p.relative_to(root).as_posix() for p in found]
 
 
 def _git_bytes(root: Path, *args: str) -> bytes:
@@ -622,6 +643,23 @@ def _run_stage2_ci_parity(
                 [sys.executable, "-B", "-m", "unittest", *selected_tests],
                 cwd=root,
                 env=env,
+            )
+            if err:
+                failures.append(err)
+
+    if should_run_k6_protocol_guards(changed):
+        node_tests = discover_k6_node_tests(root)
+        if node_tests and shutil.which("node"):
+            err = _run_step("k6-node-tests", ["node", "--test", *node_tests], cwd=root)
+            if err:
+                failures.append(err)
+        k6_bin = os.environ.get("AIFORALL_K6") or shutil.which("k6")
+        goja_test = root / "ops/tests/k6/tests/test_goja_dpop_protocol.py"
+        if k6_bin and goja_test.is_file():
+            err = _run_step(
+                "k6-goja-dpop-protocol",
+                [sys.executable, "-B", "-m", "unittest", "ops/tests/k6/tests/test_goja_dpop_protocol.py"],
+                cwd=root,
             )
             if err:
                 failures.append(err)

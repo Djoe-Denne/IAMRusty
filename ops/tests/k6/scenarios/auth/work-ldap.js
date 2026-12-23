@@ -144,12 +144,18 @@ async function bound(page, method, path, body, operation = 'request', headers = 
       throw new Error('LDAP_BROWSER_ORIGIN');
     }
     const options = { credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
-    const challenge = await fetch('/iam/api/browser/session-challenge', {
+    const challengeBody = JSON.stringify(input.operation === 'request'
+      ? { operation: 'request', method: input.method, target: input.path }
+      : { operation: input.operation });
+    const issueChallenge = () => fetch('/iam/api/browser/session-challenge', {
       ...options, method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input.operation === 'request'
-        ? { operation: 'request', method: input.method, target: input.path }
-        : { operation: input.operation }),
+      body: challengeBody,
     });
+    let challenge = await issueChallenge();
+    for (let attempt = 0; challenge.status === 503 && attempt < 3; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      challenge = await issueChallenge();
+    }
     if (challenge.status !== 200) throw new Error('LDAP_SESSION_CHALLENGE');
     const { key_id: keyId, nonce } = await challenge.json();
     if (!nonce || keyId !== localStorage.getItem('oodhive-browser-session-key')) {

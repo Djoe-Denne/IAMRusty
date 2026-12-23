@@ -330,6 +330,37 @@ class ArtifactTrustTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(b.Refused):
                 a.validate_run({**run(), **changed}, "owner/repo", 123, 456, 789, 1, SHA)
 
+    def test_internal_pr_ci_source_admits_same_repo_master_pr_and_refuses_forks(self):
+        head_sha = "e" * 40
+        env = dict(
+            GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="master",
+            GITHUB_REF="refs/pull/42/merge", GITHUB_REPOSITORY="owner/repo",
+            GITHUB_WORKFLOW_REF="owner/repo/.github/workflows/ci.yml@refs/pull/42/merge",
+            GITHUB_JOB="e2e", GITHUB_RUN_ID="789", GITHUB_RUN_ATTEMPT="1",
+            GITHUB_SHA=SHA, K6_PR_MODE="false",
+        )
+        self.assertTrue(a.internal_pr_ci_source(env, "789", "1", SHA))
+        self.assertTrue(a.current_ci_source(env, "789", "1", SHA))
+        for bad in (
+            dict(GITHUB_BASE_REF="feature"),
+            dict(GITHUB_REF="refs/heads/feature"),
+            dict(GITHUB_WORKFLOW_REF="owner/repo/.github/workflows/other.yml@refs/pull/42/merge"),
+            dict(K6_PR_MODE="true"),
+            dict(GITHUB_EVENT_NAME="pull_request_target"),
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(a.internal_pr_ci_source({**env, **bad}, "789", "1", SHA))
+        pr_run = {**run(), "event": "pull_request", "head_branch": "fix/demo", "head_sha": head_sha}
+        a.validate_run(pr_run, "owner/repo", 123, 456, 789, 1, SHA, artifact_sha=head_sha, event="pull_request")
+        for bad in (
+            dict(head_repository={"id": 999, "full_name": "foreign/fork"}),
+            dict(head_sha="f" * 40),
+            dict(event="push"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(b.Refused):
+                a.validate_run({**pr_run, **bad}, "owner/repo", 123, 456, 789, 1, SHA,
+                               artifact_sha=head_sha, event="pull_request")
+
     def test_missing_failed_duplicate_and_running_build_jobs_are_refused(self):
         jobs = [dict(name=name, status="completed", conclusion="success") for name in (*b.ROLES.values(), a.WEB_JOB)]
         for invalid in (jobs[:-1], jobs + [jobs[0]], [{**jobs[0], "conclusion": "failure"}, *jobs[1:]],
