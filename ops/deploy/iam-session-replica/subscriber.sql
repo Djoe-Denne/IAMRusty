@@ -22,7 +22,8 @@ CREATE TABLE public.iam_browser_session_admission (
     public_jwk TEXT NOT NULL CHECK (octet_length(public_jwk) <= 2048),
     expires_at TIMESTAMPTZ NOT NULL,
     idle_expires_at TIMESTAMPTZ NOT NULL,
-    terminated BOOLEAN NOT NULL
+    terminated BOOLEAN NOT NULL,
+    step_up_verified_at TIMESTAMPTZ
 );
 
 GRANT USAGE ON SCHEMA public TO iam_session_admission;

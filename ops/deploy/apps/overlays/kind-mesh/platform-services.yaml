@@ -36,6 +36,13 @@ spec:
         app.kubernetes.io/component: mesh-authn
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
           image: postgres:15.12-alpine3.21@sha256:ef9d1517df69c4d27dbb9ddcec14f431a2442628603f4e9daa429b92ae6c3cd1
@@ -56,6 +63,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
             - name: init
               mountPath: /docker-entrypoint-initdb.d
               readOnly: true
@@ -64,9 +75,23 @@ spec:
               command: ["pg_isready", "-U", "postgres"]
             periodSeconds: 5
             failureThreshold: 12
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
       volumes:
         - name: data
           emptyDir: {}
+        - name: run
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
         - name: init
           configMap:
             name: mesh-postgres-init
@@ -109,6 +134,13 @@ spec:
         app.kubernetes.io/component: mesh-authn
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: migrate
           image: openfga/openfga:v1.8.5@sha256:d023be1d5b75df633c1efa6ab6b86748e77b05d5e78d0f40973a5e47d4264ce7
@@ -122,6 +154,16 @@ spec:
               value: postgres
             - name: OPENFGA_DATASTORE_URI
               value: postgres://postgres:postgres@postgres:5432/openfga_dev?sslmode=disable
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
       containers:
         - name: openfga
           image: openfga/openfga:v1.8.5@sha256:d023be1d5b75df633c1efa6ab6b86748e77b05d5e78d0f40973a5e47d4264ce7
@@ -150,6 +192,12 @@ spec:
             failureThreshold: 24
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
 ---
@@ -195,15 +243,20 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: iam
-          image: aiforall-iam-service:latest
+          image: aiforall-iam-service:local
           resources:
             requests: {cpu: 100m, memory: 1152Mi}
             limits: {cpu: "1", memory: 1536Mi}
           readinessProbe:
-            httpGet: {path: /iam/ready, port: http}
+            tcpSocket: {port: https}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -244,14 +297,11 @@ spec:
               valueFrom:
                 secretKeyRef: {name: iam-password-verifier, key: previous-until, optional: true}
           ports:
-            - name: http
-              containerPort: 8080
             - name: https
               containerPort: 8443
           startupProbe:
-            httpGet:
-              path: /iam/health
-              port: http
+            tcpSocket:
+              port: https
             periodSeconds: 5
             failureThreshold: 36
           volumeMounts:
@@ -261,17 +311,23 @@ spec:
             - name: config
               mountPath: /app/config/development.toml
               subPath: development.toml
-            - name: config
+              readOnly: true
+            - name: signing-key
               mountPath: /app/config/keys/test-platform.pem
               subPath: test-platform.pem
-            - name: config
+              readOnly: true
+            - name: signing-key
               mountPath: /app/config/keys/test-platform.pub
               subPath: test-platform.pub
+              readOnly: true
             - name: certs
               mountPath: /app/certs
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -290,6 +346,12 @@ spec:
         - name: config
           configMap:
             name: iam-dev-config
+        - name: signing-key
+          secret:
+            secretName: iam-dev-signing-key
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
         - name: certs
           secret:
             secretName: platform-mesh-certs
@@ -313,9 +375,6 @@ spec:
   selector:
     app.kubernetes.io/name: iam
   ports:
-    - name: http
-      port: 8080
-      targetPort: http
     - name: https
       port: 8443
       targetPort: https
@@ -342,14 +401,21 @@ spec:
         app.kubernetes.io/component: platform
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: hive
-          image: aiforall-hive-service:latest
+          image: aiforall-hive-service:local
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: "1", memory: 512Mi}
           readinessProbe:
-            httpGet: {path: /hive/ready, port: http}
+            tcpSocket: {port: https}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -362,13 +428,13 @@ spec:
             - name: HIVE_IAM_SERVICE__API_KEY
               value: iam-internal-dev-token
             - name: HIVE_IAM_SERVICE__BASE_URL
-              value: http://iam.aiforall-platform.svc.cluster.local:8080
+              value: https://iam.aiforall-platform.svc.cluster.local:8443
             - name: HIVE_SERVER__TLS_REQUIRE_CLIENT_CERT
               value: "true"
             - name: HIVE_AUTH__MESH__TRUSTED_GATEWAY_SAN
               value: envoy-mesh
             - name: HIVE_AUTH__JWT__JWKS_URL
-              value: http://iam.aiforall-platform.svc.cluster.local:8080/iam/.well-known/jwks.json
+              value: https://iam.aiforall-platform.svc.cluster.local:8443/iam/.well-known/jwks.json
             - name: HIVE_QUEUE__ENABLED
               value: "false"
             - name: HIVE_OPENFGA__STORE_ID
@@ -376,25 +442,26 @@ spec:
             - name: HIVE_OPENFGA__AUTHORIZATION_MODEL_ID
               value: ""
           ports:
-            - name: http
-              containerPort: 8080
             - name: https
               containerPort: 8443
           startupProbe:
-            httpGet:
-              path: /hive/health
-              port: http
+            tcpSocket:
+              port: https
             periodSeconds: 5
             failureThreshold: 36
           volumeMounts:
             - name: config
               mountPath: /app/config/development.toml
               subPath: development.toml
+              readOnly: true
             - name: certs
               mountPath: /app/certs
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -406,6 +473,8 @@ spec:
         - name: config
           configMap:
             name: hive-dev-config
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
         - name: certs
           secret:
             secretName: platform-mesh-certs
@@ -429,9 +498,6 @@ spec:
   selector:
     app.kubernetes.io/name: hive
   ports:
-    - name: http
-      port: 8080
-      targetPort: http
     - name: https
       port: 8443
       targetPort: https
@@ -458,14 +524,21 @@ spec:
         app.kubernetes.io/component: platform
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: telegraph
-          image: aiforall-telegraph-service:latest
+          image: aiforall-telegraph-service:local
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: "1", memory: 512Mi}
           readinessProbe:
-            httpGet: {path: /telegraph/ready, port: http}
+            tcpSocket: {port: https}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -480,29 +553,30 @@ spec:
             - name: TELEGRAPH_AUTH__MESH__TRUSTED_GATEWAY_SAN
               value: envoy-mesh
             - name: TELEGRAPH_AUTH__JWT__JWKS_URL
-              value: http://iam.aiforall-platform.svc.cluster.local:8080/iam/.well-known/jwks.json
+              value: https://iam.aiforall-platform.svc.cluster.local:8443/iam/.well-known/jwks.json
             - name: TELEGRAPH_QUEUE__ENABLED
               value: "false"
           ports:
-            - name: http
-              containerPort: 8080
             - name: https
               containerPort: 8443
           startupProbe:
-            httpGet:
-              path: /telegraph/health
-              port: http
+            tcpSocket:
+              port: https
             periodSeconds: 5
             failureThreshold: 36
           volumeMounts:
             - name: config
               mountPath: /app/config/development.toml
               subPath: development.toml
+              readOnly: true
             - name: certs
               mountPath: /app/certs
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -514,6 +588,8 @@ spec:
         - name: config
           configMap:
             name: telegraph-dev-config
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
         - name: certs
           secret:
             secretName: platform-mesh-certs
@@ -537,9 +613,6 @@ spec:
   selector:
     app.kubernetes.io/name: telegraph
   ports:
-    - name: http
-      port: 8080
-      targetPort: http
     - name: https
       port: 8443
       targetPort: https
@@ -566,14 +639,21 @@ spec:
         app.kubernetes.io/component: platform
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: manifesto
-          image: aiforall-manifesto-service:latest
+          image: aiforall-manifesto-service:local
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: "1", memory: 512Mi}
           readinessProbe:
-            httpGet: {path: /manifesto/ready, port: http}
+            tcpSocket: {port: https}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -590,29 +670,30 @@ spec:
             - name: MANIFESTO_AUTH__MESH__TRUSTED_GATEWAY_SAN
               value: envoy-mesh
             - name: MANIFESTO_AUTH__JWT__JWKS_URL
-              value: http://iam.aiforall-platform.svc.cluster.local:8080/iam/.well-known/jwks.json
+              value: https://iam.aiforall-platform.svc.cluster.local:8443/iam/.well-known/jwks.json
             - name: MANIFESTO_QUEUE__ENABLED
               value: "false"
           ports:
-            - name: http
-              containerPort: 8080
             - name: https
               containerPort: 8443
           startupProbe:
-            httpGet:
-              path: /manifesto/health
-              port: http
+            tcpSocket:
+              port: https
             periodSeconds: 5
             failureThreshold: 36
           volumeMounts:
             - name: config
               mountPath: /app/config/development.toml
               subPath: development.toml
+              readOnly: true
             - name: certs
               mountPath: /app/certs
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -624,6 +705,8 @@ spec:
         - name: config
           configMap:
             name: manifesto-dev-config
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
         - name: certs
           secret:
             secretName: platform-mesh-certs
@@ -647,9 +730,6 @@ spec:
   selector:
     app.kubernetes.io/name: manifesto
   ports:
-    - name: http
-      port: 8080
-      targetPort: http
     - name: https
       port: 8443
       targetPort: https

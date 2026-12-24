@@ -22,9 +22,9 @@ authorization rules.
   `POST /iam/api/browser/challenge` routes remain IAM operations. Pending
   flows and registration continuations cannot grant protected access.
 - `POST /iam/api/browser/session-challenge` is an exact gateway route to the
-  worker. It accepts `{operation}` for established `account`, `renew` or
-  `logout` and returns `{nonce,key_id,server_time,expires_in}`. Preserve
-  same-origin, bounded-body and transport checks. It is not a session write.
+  worker. It accepts `{operation}` for established `account`, `renew`, `logout`,
+  `authenticator` or `step_up` and returns `{nonce,key_id,server_time,expires_in}`.
+  Preserve same-origin, bounded-body and transport checks. It is not a session write.
 - `GET /iam/api/browser/account` is admitted by Check through the mesh and
   runs the real `GetUserCommand` for the resulting principal. The initial
   account route has no query or alias. No per-read writer fence or idle touch
@@ -41,9 +41,11 @@ authorization rules.
 - Check uses a private, workload-authenticated fallback with a dedicated
   capability. It does not go through public admission.
 
-Keep the configured HTTPS and gateway mTLS boundaries. Envoy strips
+Keep the configured HTTPS and gateway mTLS boundaries. `EXT_AUTHZ_PLATFORM_ISSUER`
+is mandatory and fail-closed on worker startup, and the worker never reads or merges
+authentication headers from Check request JSON bodies. Envoy strips
 incoming principal headers; only Check can supply the verified `(iss, sub)`
-on the trusted gateway-to-service hop. Canonical proof targets use the
+and `x-principal-step-up-verified-at` on the trusted gateway-to-service hop. Canonical proof targets use the
 configured public origin and the actual matched request, not forwarded
 authority supplied by the caller. Forward only bounded admission inputs.
 A rejected or indeterminate session credential does not become an anonymous
@@ -57,10 +59,10 @@ Use one ordered logical publication/subscription for
 `iam_session_liveness_epochs`, `iam_session_liveness_checkpoints`, and a
 dedicated `iam_browser_session_admission` relation. The new relation contains
 only the reference digest, issuer, account UUID, session epoch, immutable
-public JWK, absolute and idle deadlines and termination flag. The verifier
-derives the key thumbprint from the canonical JWK. Only authenticated session
-rows are projected. Pending state, password snapshots, credentials, cookie
-values and private keys never enter the projection.
+public JWK, absolute and idle deadlines, `step_up_verified_at` and termination
+flag. The verifier derives the key thumbprint from the canonical JWK. Only
+authenticated session rows are projected. Pending state, password snapshots,
+credentials, cookie values and private keys never enter the projection.
 
 Issuance, renewal, termination and removal update the projection in the same
 transaction as source state. Reset advances the account epoch; it need not

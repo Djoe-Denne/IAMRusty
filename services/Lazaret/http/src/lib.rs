@@ -2,15 +2,16 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Extension, Request};
+use axum::extract::{DefaultBodyLimit, Extension, Request};
 use axum::middleware::Next;
 use axum::response::Response;
+use axum::routing::post;
 use axum::Router;
 use lazaret_application::{IdentityService, InvokeService};
 use lazaret_configuration::ServerConfig;
-use lazaret_domain::VerifiedClientCertificate;
+use lazaret_domain::{EnrollmentNonceRegistrar, VerifiedClientCertificate};
 use readiness::{attach_ready, ReadinessProbe};
-use rustycog::http::{AppState, PeerClientCertificate, RouteBuilder};
+use rustycog::http::{AppState, PeerClientCertificate, PeerSanGuard, RouteBuilder};
 
 mod error;
 mod handlers;
@@ -19,6 +20,10 @@ mod runtime;
 
 /// Bounded-context path for standalone and monolith embedding.
 pub const SERVICE_PREFIX: &str = "/lazaret";
+/// Default TLS client DNS SAN allowed to register single-use enrollment nonces.
+pub const DEFAULT_OPERATOR_PEER_SAN: &str = "apparatus-operator";
+/// Internal path for single-use enrollment nonce registration (`apparatus-operator` -> Lazaret).
+pub const INTERNAL_ENROLLMENT_NONCES_PATH: &str = "/internal/enrollment-nonces";
 
 fn is_session_path(path: &str) -> bool {
     let relative = path.strip_prefix(SERVICE_PREFIX).unwrap_or(path);
@@ -79,6 +84,32 @@ pub fn with_runtime_session(
     service: Arc<lazaret_application::runtime::RuntimeSessionService>,
 ) -> Router {
     router.layer(Extension(service))
+}
+
+/// Attach `POST /internal/enrollment-nonces` guarded by exact short-lived mTLS peer SAN.
+///
+/// Rejects empty policies and `envoy-mesh` fail-closed so the ingress gateway can never
+/// mint operator enrollment nonces.
+pub fn with_operator_nonces(
+    router: Router,
+    nonces: Arc<dyn EnrollmentNonceRegistrar>,
+    allowed_operator_san: &str,
+) -> Router {
+    let trimmed = allowed_operator_san.trim();
+    let guard = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("envoy-mesh") {
+        PeerSanGuard::new(&[])
+    } else {
+        PeerSanGuard::new(&[trimmed])
+    };
+    let internal = Router::new()
+        .route(
+            INTERNAL_ENROLLMENT_NONCES_PATH,
+            post(handlers::register_enrollment_nonce)
+                .layer(DefaultBodyLimit::max(1024))
+                .route_layer(guard),
+        )
+        .layer(Extension(nonces));
+    router.merge(internal)
 }
 
 /// Nest `inner` under [`SERVICE_PREFIX`] once.
@@ -171,5 +202,49 @@ mod tests {
             post_status(&router, "/lazaret/invoke/").await,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn internal_enrollment_nonces_rejects_unauthenticated_and_gateway_san() {
+        use lazaret_domain::{EnrollmentNonceRegistrar, IdentityError};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use uuid::Uuid;
+
+        struct NoopNonces;
+        impl EnrollmentNonceRegistrar for NoopNonces {
+            fn issue_nonce(
+                &self,
+                _nonce: &str,
+                _binding: Uuid,
+                _generation: i64,
+                _pod_uid: Uuid,
+                _ttl: Duration,
+            ) -> Result<(), IdentityError> {
+                Ok(())
+            }
+        }
+
+        let nonces: Arc<dyn EnrollmentNonceRegistrar> = Arc::new(NoopNonces);
+        for san in [super::DEFAULT_OPERATOR_PEER_SAN, "envoy-mesh", ""] {
+            let router = super::with_operator_nonces(Router::new(), nonces.clone(), san);
+            let req = Request::builder()
+                .method("POST")
+                .uri(super::INTERNAL_ENROLLMENT_NONCES_PATH)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "nonce": "0123456789abcdef0123456789abcdef",
+                        "binding": Uuid::new_v4(),
+                        "generation": 1,
+                        "pod_uid": Uuid::new_v4(),
+                        "ttl_secs": 60
+                    })
+                    .to_string(),
+                ))
+                .expect("request");
+            let resp = router.oneshot(req).await.expect("oneshot");
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
     }
 }

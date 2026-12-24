@@ -87,6 +87,7 @@ impl SignerRouteContext {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigureSignerBody {
     pub provider_type: String,
     pub provider_key_ref: String,
@@ -108,6 +109,7 @@ pub struct SignerResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateOrganizationIdentityBody {
     pub user_id: Uuid,
 }

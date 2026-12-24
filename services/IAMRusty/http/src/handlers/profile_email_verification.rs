@@ -38,10 +38,17 @@ pub async fn list(
 }
 
 pub async fn issue(
+    headers: axum::http::HeaderMap,
     user: PlatformUser,
     Extension(verification): Extension<Arc<ProfileEmailVerification>>,
     request: Result<Json<IssueRequest>, JsonRejection>,
 ) -> Response {
+    if let Err(err) = crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::ChangePrimaryEmailOrPassword,
+    ) {
+        return crate::error::step_up_response(err);
+    }
     let Ok(Json(request)) = request else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -58,17 +65,25 @@ pub async fn issue(
 }
 
 pub async fn confirm(
+    headers: axum::http::HeaderMap,
     user: PlatformUser,
     Extension(verification): Extension<Arc<ProfileEmailVerification>>,
     request: Result<Json<ConfirmRequest>, JsonRejection>,
-) -> StatusCode {
+) -> Response {
+    if let Err(err) = crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::ChangePrimaryEmailOrPassword,
+    ) {
+        return crate::error::step_up_response(err);
+    }
     let Ok(Json(request)) = request else {
-        return StatusCode::BAD_REQUEST;
+        return StatusCode::BAD_REQUEST.into_response();
     };
     verification
         .confirm(user.user_id, &request.token)
         .await
         .map_or_else(status, |()| StatusCode::NO_CONTENT)
+        .into_response()
 }
 
 fn status(error: ProfileVerificationError) -> StatusCode {

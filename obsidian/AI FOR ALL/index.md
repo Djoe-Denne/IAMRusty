@@ -11,6 +11,7 @@ provenance:
   ambiguous: 0.01
 updated: 2026-12-24
 sources:
+  - projects/aiforall/references/security-hardening-core-and-kind-20261224.md
   - projects/aiforall/references/security-review-hardening-20261223.md
   - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/concepts/organization-project-protection.md
@@ -61,6 +62,7 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 
 ## Delivery and operations
 
+- [[projects/aiforall/references/security-hardening-core-and-kind-20261224|Core & Kind Security Hardening Wave (2026-12-24)]] — Legacy path-token invite removal, fail-closed `ext-authz` issuer, Lazaret mTLS enrollment nonces, S2S `PeerSanGuard` + 1 h Kind PKI, `< 300 s` `step_up_verified_at` end-to-end, and Kind/Helm PSS `restricted` hardening.
 - [[projects/aiforall/references/security-review-hardening-20261223|Post-Fortress Security Review Hardening (PR #183 & rustycog #14)]] — Kind v1.37.0, Rust/rustycog `v0.1.1-security.1`, FIPS 204/205 PQ crypto, strict DPoP `payload_hash`, Web/MV3/Tauri hardening, supply-chain CI gate, and the Goja single-serialization k6 lesson.
 - [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI Test Orchestration Framework and Attested Artifact Custody]] — Why oodhive uses a custom receipt-driven CI/k6 test framework, how four artifact families verify digests before unzipping (with anti-500 deduplicated retries via `ops/ci/artifact_download.py`), automatic parallel PR `k6-e2e`, selective offline Goja preflight guards, and `ops/ci/budget_check.py`.
 - [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|k6 5-Shard Rebalance, Local-Daemon Packaging & Mechanical CI Budget Gate (PR #158)]] — 5-shard k6 E2E matrix (4/5 shards 9m49s–11m06s), `--local-daemon` + parallel unpack (1m54s–2m16s), standalone shared custody fixture, `mergeable: null` retry, and `ops/ci/budget_check.py` gate.

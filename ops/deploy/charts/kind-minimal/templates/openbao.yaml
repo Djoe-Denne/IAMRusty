@@ -60,7 +60,7 @@ metadata:
     app.kubernetes.io/part-of: aiforall
 data:
   openbao.hcl: |
-    ui = true
+    ui = false
     disable_mlock = true
     api_addr = "https://openbao.{{ .Release.Namespace }}.svc.cluster.local:8443"
     cluster_addr = "https://openbao.{{ .Release.Namespace }}.svc.cluster.local:8444"
@@ -73,7 +73,7 @@ data:
       cluster_address = "0.0.0.0:8444"
       tls_cert_file = "/tls/tls.crt"
       tls_key_file = "/tls/tls.key"
-      tls_min_version = "tls12"
+      tls_min_version = "tls13"
     }
 ---
 apiVersion: v1

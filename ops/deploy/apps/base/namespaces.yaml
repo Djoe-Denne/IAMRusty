@@ -28,8 +28,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: aiforall
     aiforall.io/trust-plane: apparatus
-    # Baseline enforced while Kind single-node P4 fixture uses hostPath; restricted audited/warned.
-    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/warn: restricted
 ---

@@ -73,12 +73,13 @@
     "redis": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["create", "image", "tlsSecret", "caSecret", "storageClass", "storageSize"],
+      "required": ["create", "image", "tlsSecret", "caSecret", "aclSecret", "storageClass", "storageSize"],
       "properties": {
         "create": {"type": "boolean"},
         "image": {"type": "string", "pattern": "^redis:7\\.2\\.7-alpine@sha256:[a-f0-9]{64}$"},
         "tlsSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},
         "caSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},
+        "aclSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},
         "storageClass": {"type": "string", "minLength": 1},
         "storageSize": {"type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi)$"}
       }

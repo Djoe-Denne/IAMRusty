@@ -201,6 +201,48 @@ class FortressPolicyContractTests(unittest.TestCase):
         self.assertIn("OODHIVE_HONEY_TOKEN_TRIGGERED", sql)
         self.assertIn("oodhive_canary_auditor", sql)
 
+    def test_kind_apparatus_and_monolith_manifests_enforce_pss_restricted_and_pinned_egress(self):
+        for rel in ("ops/deploy/apps/base/namespaces.yaml", "ops/deploy/p4/namespace.yaml"):
+            for doc in _load_yaml_docs(rel):
+                if doc.get("kind") == "Namespace":
+                    self.assertEqual(
+                        doc["metadata"]["labels"].get("pod-security.kubernetes.io/enforce"),
+                        "restricted",
+                        f"{rel}:{doc['metadata']['name']} must enforce restricted PSS",
+                    )
+
+        for rel in ("ops/deploy/p4/operator.yaml", "ops/deploy/p4/admit-job.yaml"):
+            docs = _load_yaml_docs(rel)
+            workloads = [d for d in docs if d.get("kind") in ("Deployment", "Job")]
+            self.assertEqual(len(workloads), 1, rel)
+            pod = workloads[0]["spec"]["template"]["spec"]
+            self.assertFalse(pod.get("initContainers"), f"{rel} must not use root initContainers")
+            self.assertFalse(any("hostPath" in v for v in pod.get("volumes", [])), f"{rel} must not mount hostPath")
+            for container in pod["containers"]:
+                self.assertIs(container["securityContext"].get("readOnlyRootFilesystem"), True, rel)
+                for env in container.get("env", []):
+                    if env["name"] in ("APPARATUS_VAULT_ADDR", "APPARATUS_VAULT_ADDR_NETWORK", "APPARATUS_PLUGIN_ENROLL_URL"):
+                        self.assertTrue(env["value"].startswith("https://"), f"{rel}:{env['name']}")
+
+        compose_np = _load_yaml_docs(
+            "ops/deploy/apps/overlays/kind-demo-monolith/allow-oodhive-compose-egress-np.yaml"
+        )[0]
+        cidrs = [
+            t["ipBlock"]["cidr"]
+            for rule in compose_np["spec"]["egress"]
+            for t in rule.get("to", [])
+            if "ipBlock" in t
+        ]
+        self.assertEqual(cidrs, ["192.168.65.254/32"])
+
+        import re
+        enroll_raw = (ROOT / "ops/deploy/apps/overlays/kind-demo-monolith/enroll-job.yaml").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?:^|\s)-k(?:\s|$)|--insecure", enroll_raw))
+        self.assertNotIn("http://oodhive-monolith", enroll_raw)
+        enroll_doc = _load_yaml_docs("ops/deploy/apps/overlays/kind-demo-monolith/enroll-job.yaml")[0]
+        enroll_c = enroll_doc["spec"]["template"]["spec"]["containers"][0]
+        self.assertIs(enroll_c["securityContext"].get("readOnlyRootFilesystem"), True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@
     {"path":"services/Manifesto/configuration/src/lib.rs","identifiers":["RuntimeAdmissionPublicKeyConfig","admission_keys"]},
     {"path":"services/Manifesto/migration/src/lib.rs","identifiers":["m20261020_000002_apparatus_runtime_admission"]},
     {"path":"services/Lazaret/infra/src/runtime_identity.rs","identifiers":["KubernetesClaims"],"fragments":["\"https://kubernetes.default.svc.cluster.local\"","\"kubernetes.io\"","kubernetes: KubernetesClaims,","claims.kubernetes;"]},
+    {"path":"services/Lazaret/setup/src/app.rs","fragments":["\"authentication.k8s.io/v1\"","\"authentication.kubernetes.io/pod-uid\""]},
     {"path":"services/Manifesto/tests/runtime_writer_postgres.rs","identifiers":["RuntimeCapabilityInvokeV1"],"fragments":["\"runtime.invoke\"","\\\"runtime.invoke\\\"","invoke: request.invoke.clone(),","invoke: RuntimeCapabilityInvokeV1 {","changed.invoke.params ="]}
   ],
   "cases": [
@@ -58,6 +59,9 @@
     {"path":"services/Manifesto/tests/runtime_writer_postgres.rs","line":"request.invoke.operation();","needle":"invoke","forbidden":true},
     {"path":"services/Manifesto/tests/runtime_writer_postgres.rs","line":"RuntimeCapabilityInvokeV1Extra::new();","needle":"invoke","forbidden":true},
     {"path":"services/Manifesto/tests/runtime_writer_postgres.rs","line":"RuntimeCapabilityInvokeV1Ω::new();","needle":"invoke","forbidden":true},
-    {"path":"services/Manifesto/tests/another_test.rs","line":"RuntimeCapabilityInvokeV1,","needle":"invoke","forbidden":true}
+    {"path":"services/Manifesto/tests/another_test.rs","line":"RuntimeCapabilityInvokeV1,","needle":"invoke","forbidden":true},
+    {"path":"services/Lazaret/setup/src/app.rs","line":"const DEFAULT_ATTESTATION_API_VERSION: &str = \"authentication.k8s.io/v1\";","needle":"k8s","forbidden":false},
+    {"path":"services/Lazaret/setup/src/app.rs","line":"const DEFAULT_ATTESTATION_POD_UID_KEY: &str = \"authentication.kubernetes.io/pod-uid\";","needle":"kubernetes","forbidden":false},
+    {"path":"services/Lazaret/setup/src/app.rs","line":"const DEFAULT_ATTESTATION_API_VERSION: &str = \"authentication.k8s.io/v1\"; k8s::Client::new();","needle":"k8s","forbidden":true}
   ]
 }

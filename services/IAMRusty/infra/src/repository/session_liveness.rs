@@ -98,7 +98,8 @@ const WRITER_IDENTITY: &str = "SELECT pg_is_in_recovery(), host(inet_server_addr
 const BROWSER_LOOKUP: &str = "
     SELECT pg_is_in_recovery(), host(inet_server_addr()), inet_server_port(),
            current_database()::text, extract(epoch FROM pg_postmaster_start_time())::text,
-           s.issuer, s.user_id, s.auth_epoch, s.public_jwk, s.expires_at, s.idle_expires_at
+           s.issuer, s.user_id, s.auth_epoch, s.public_jwk, s.expires_at, s.idle_expires_at,
+           s.step_up_verified_at
     FROM (SELECT 1) anchor
     LEFT JOIN public.iam_browser_session_admission s
       ON s.reference_hash = $1 AND s.issuer = $2 AND s.expires_at > statement_timestamp()
@@ -202,6 +203,9 @@ fn browser_view(row: &PgRow) -> Result<BrowserSessionView, SessionLivenessError>
         expires_at: row.try_get("expires_at").map_err(reserved_decode_error)?,
         idle_expires_at: row
             .try_get("idle_expires_at")
+            .map_err(reserved_decode_error)?,
+        step_up_verified_at: row
+            .try_get("step_up_verified_at")
             .map_err(reserved_decode_error)?,
     })
 }

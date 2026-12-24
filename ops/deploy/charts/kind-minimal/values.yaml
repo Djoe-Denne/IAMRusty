@@ -64,6 +64,7 @@ redis:
   image: redis:7.2.7-alpine@sha256:ddd16a9b1575a774c7e62956be8daa1de5b32cfb5c25b7a216aefed8e0919f9b
   tlsSecret: redis-server-tls
   caSecret: transport-ca
+  aclSecret: redis-acls
   storageClass: standard
   storageSize: 1Gi
 

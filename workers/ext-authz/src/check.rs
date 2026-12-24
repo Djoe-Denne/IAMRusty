@@ -20,7 +20,6 @@ use jsonwebtoken::decode_header;
 use rate_admission::{Admission, Service};
 use rustycog::http::UserIdExtractor;
 use rustycog::permission::PrincipalPolicy;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -136,13 +135,19 @@ impl AuthzState {
     /// Compose Check with an explicitly constructed admission client.
     ///
     /// # Errors
-    /// Rejects the wrong service role, missing audience and invalid JWKS configuration.
+    /// Rejects the wrong service role, missing audience, missing platform issuer,
+    /// and invalid JWKS configuration.
     pub fn with_admission(config: ExtAuthzConfig, admission: Admission) -> Result<Self, String> {
         if admission.service() != Service::ExtAuthz {
             return Err("wrong admission service for Check".into());
         }
         if config.audience.trim().is_empty() {
             return Err("EXT_AUTHZ_AUDIENCE is required (fail-closed)".into());
+        }
+        if config.platform_issuer.is_empty()
+            || config.platform_issuer.chars().any(char::is_whitespace)
+        {
+            return Err("EXT_AUTHZ_PLATFORM_ISSUER is required (fail-closed)".into());
         }
         let cache = JwksCache::new(
             config.jwks_url,
@@ -231,6 +236,36 @@ async fn issue_browser_challenge(
     response
 }
 
+fn allow_browser_session(
+    session: &crate::replica_proof::BrowserSession,
+    path: &str,
+) -> (StatusCode, HeaderMap) {
+    let (status, mut headers) = allow(&session.issuer, &session.user_id.to_string());
+    if status == StatusCode::OK {
+        if path == browser::ACCOUNT_PATH {
+            headers.insert(
+                ADMITTED_BROWSER_SESSION,
+                HeaderValue::from_static("verified"),
+            );
+        }
+        if let Some(verified_at) = session.step_up_verified_at {
+            if let Ok(ts) = HeaderValue::from_str(&verified_at.timestamp().to_string()) {
+                headers.insert(
+                    HeaderName::from_static(
+                        browser_session_proof::step_up::STEP_UP_VERIFIED_AT_HEADER,
+                    ),
+                    ts,
+                );
+            }
+        }
+        headers.insert(
+            "x-envoy-auth-headers-to-remove",
+            HeaderValue::from_static("cookie,dpop,authorization"),
+        );
+    }
+    (status, headers)
+}
+
 async fn check(
     State(state): State<Arc<AuthzState>>,
     method: Method,
@@ -282,21 +317,7 @@ async fn check(
                         } else {
                             LivenessSource::Authority
                         };
-                        let (status, mut headers) =
-                            allow(&session.issuer, &session.user_id.to_string());
-                        if status == StatusCode::OK {
-                            if uri.path() == browser::ACCOUNT_PATH {
-                                headers.insert(
-                                    ADMITTED_BROWSER_SESSION,
-                                    HeaderValue::from_static("verified"),
-                                );
-                            }
-                            headers.insert(
-                                "x-envoy-auth-headers-to-remove",
-                                HeaderValue::from_static("cookie,dpop,authorization"),
-                            );
-                        }
-                        (status, headers)
+                        allow_browser_session(&session, uri.path())
                     }
                     Err(AdmissionError::Budget(refusal)) => budget_refusal(refusal),
                     Err(AdmissionError::Protocol(StatusCode::SERVICE_UNAVAILABLE)) => {
@@ -306,7 +327,7 @@ async fn check(
                 };
             }
         }
-        decide(&state, &method, incoming, &body).await
+        decide(&state, &method, incoming).await
     };
     let response = match timeout_at(deadline, decision).await {
         Ok(response) if response.0 != StatusCode::OK => response,
@@ -325,10 +346,8 @@ async fn decide(
     state: &AuthzState,
     method: &Method,
     incoming: HeaderMap,
-    body: &Bytes,
 ) -> (StatusCode, HeaderMap) {
     let mut headers = incoming;
-    merge_check_body_headers(&mut headers, body);
     strip_all_x_principal(&mut headers);
 
     let Some(token) = bearer_token(&headers) else {
@@ -396,16 +415,13 @@ async fn authorized_key_document(state: &AuthzState, kid: &str) -> Result<String
 }
 
 fn verifier(state: &AuthzState, doc: &str) -> Result<UserIdExtractor, String> {
-    let mut extractor = UserIdExtractor::from_inline_jwks(doc, Some(state.audience.as_str()))
+    let extractor = UserIdExtractor::from_inline_jwks(doc, Some(state.audience.as_str()))
         .map_err(|error| format!("JWKS rejected: {error}"))?;
-    if !state.platform_issuer.is_empty() {
-        let policy = PrincipalPolicy::new(state.platform_issuer.clone(), false)
-            .map_err(|error| format!("platform policy rejected: {error}"))?;
-        extractor = extractor
-            .with_principal_policy(policy)
-            .map_err(|error| format!("platform policy rejected: {error}"))?;
-    }
-    Ok(extractor)
+    let policy = PrincipalPolicy::new(state.platform_issuer.clone(), false)
+        .map_err(|error| format!("platform policy rejected: {error}"))?;
+    extractor
+        .with_principal_policy(policy)
+        .map_err(|error| format!("platform policy rejected: {error}"))
 }
 
 fn deny(reason: &str) -> (StatusCode, HeaderMap) {
@@ -458,37 +474,6 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-fn merge_check_body_headers(headers: &mut HeaderMap, body: &Bytes) {
-    if body.is_empty() {
-        return;
-    }
-    let Ok(value) = serde_json::from_slice::<Value>(body) else {
-        return;
-    };
-    let Some(map) = value
-        .pointer("/attributes/request/http/headers")
-        .and_then(Value::as_object)
-    else {
-        return;
-    };
-    for (key, val) in map {
-        if key.to_ascii_lowercase().starts_with("x-principal-") {
-            continue;
-        }
-        if headers.keys().any(|k| k.as_str().eq_ignore_ascii_case(key)) {
-            continue;
-        }
-        if let Some(s) = val.as_str() {
-            if let (Ok(name), Ok(hv)) = (
-                HeaderName::from_bytes(key.as_bytes()),
-                HeaderValue::from_str(s),
-            ) {
-                headers.insert(name, hv);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod admission_tests;
 
@@ -501,6 +486,7 @@ mod tests {
         test_rs256_jwks_json as legacy_test_jwks, Rs256TokenOptions, TEST_JWT_AUDIENCE,
         TEST_PLATFORM_ISSUER, TEST_RS256_KID,
     };
+    use serde_json::Value;
     use serial_test::serial;
     use std::time::Duration;
     use uuid::Uuid;
@@ -926,6 +912,15 @@ mod tests {
             "{err}"
         );
         std::env::set_var("EXT_AUTHZ_AUDIENCE", "aiforall");
+        let issuer_err =
+            ExtAuthzConfig::from_env().expect_err("missing platform issuer must fail-closed");
+        assert!(
+            issuer_err.contains("EXT_AUTHZ_PLATFORM_ISSUER"),
+            "{issuer_err}"
+        );
+        std::env::set_var("EXT_AUTHZ_PLATFORM_ISSUER", " https://iam.example/iam");
+        assert!(ExtAuthzConfig::from_env().is_err());
+        std::env::set_var("EXT_AUTHZ_PLATFORM_ISSUER", TEST_PLATFORM_ISSUER);
         std::env::remove_var("EXT_AUTHZ_JWKS_POLL_SECS");
         let config = ExtAuthzConfig::from_env().expect("default configuration");
         assert_eq!(config.poll_interval, Duration::from_secs(60));
@@ -933,6 +928,7 @@ mod tests {
         let config = ExtAuthzConfig::from_env().expect("local configuration");
         assert_eq!(config.poll_interval, Duration::from_secs(2));
         std::env::remove_var("EXT_AUTHZ_JWKS_POLL_SECS");
+        std::env::remove_var("EXT_AUTHZ_PLATFORM_ISSUER");
         std::env::remove_var("EXT_AUTHZ_AUDIENCE");
         std::env::remove_var("EXT_AUTHZ_JWKS_URL");
     }

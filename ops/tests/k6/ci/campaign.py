@@ -1195,7 +1195,10 @@ class Campaign:
         self.verifier = configure_verifier(self, iam_secret)
         self.secret(self.state["name"] + "-iam-config", iam_secret)
         database_url = "postgresql://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/" + values["database"] + "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
-        self.secret(self.state["name"] + "-iam-env", {"DATABASE_URL": database_url, **replica.iam_secret()})
+        iam_env = {"DATABASE_URL": database_url, **replica.iam_secret()}
+        if companion_mesh:
+            iam_env["IAM_INTERNAL_TELEGRAPH_SAN"] = pki.mesh_hostname(self.state["run_id"], "telegraph")
+        self.secret(self.state["name"] + "-iam-env", iam_env)
         browser_identity = (root / "browser-check.crt").read_bytes() + (root / "browser-check.key").read_bytes()
         gateway_fingerprint = sha256(ssl.PEM_cert_to_DER_cert(
             (root / "envoy-mesh.crt").read_text(encoding="ascii"))).hexdigest()

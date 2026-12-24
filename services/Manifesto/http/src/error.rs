@@ -1,7 +1,10 @@
 use axum::{
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
+};
+use browser_session_proof::step_up::{
+    check_header_step_up, HighBlastRadiusAction, StepUpRequiredError, STEP_UP_VERIFIED_AT_HEADER,
 };
 use manifesto_application::organization_budget::Refusal;
 use rustycog::command::CommandError;
@@ -11,6 +14,7 @@ use serde_json::json;
 pub enum HttpError {
     OrganizationBudget(Refusal),
     ProtectionUnavailable,
+    StepUpRequired(StepUpRequiredError),
     BadRequest { message: String },
     Unauthorized { message: String },
     Forbidden { message: String },
@@ -30,6 +34,14 @@ impl IntoResponse for HttpError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Protected project unavailable".into(),
             ),
+            Self::StepUpRequired(err) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(err),
+                )
+                    .into_response();
+            }
             Self::BadRequest { message } => (StatusCode::BAD_REQUEST, message),
             Self::Unauthorized { message } => (StatusCode::UNAUTHORIZED, message),
             Self::Forbidden { message } => (StatusCode::FORBIDDEN, message),
@@ -51,6 +63,23 @@ impl IntoResponse for HttpError {
 
         (status, body).into_response()
     }
+}
+
+/// Enforce `< 300 s` step-up freshness on high-blast-radius Manifesto mutations.
+///
+/// # Errors
+/// Returns [`HttpError::StepUpRequired`] when browser step-up proof is missing or stale.
+pub(crate) fn require_step_up(
+    headers: &HeaderMap,
+    action: HighBlastRadiusAction,
+) -> Result<(), HttpError> {
+    let has_principal = headers.contains_key("x-principal-iss");
+    let count = headers.get_all(STEP_UP_VERIFIED_AT_HEADER).iter().count();
+    let raw = headers
+        .get(STEP_UP_VERIFIED_AT_HEADER)
+        .and_then(|v| v.to_str().ok());
+    check_header_step_up(action, has_principal, count, raw, chrono::Utc::now())
+        .map_err(HttpError::StepUpRequired)
 }
 
 /// Map `CommandError` to `HttpError`

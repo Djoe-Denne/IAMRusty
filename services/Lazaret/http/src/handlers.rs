@@ -1,16 +1,32 @@
 //! Enrollment and session handlers. No IAM `.authenticated()` middleware.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::Extension;
+use axum::http::StatusCode;
 use axum::Json;
 use lazaret_application::runtime::RuntimeSessionService;
 use lazaret_application::{EnrollCommand, IdentityService};
-use lazaret_domain::{IdentityError, VerifiedClientCertificate, WorkloadIdentity};
+use lazaret_domain::{
+    EnrollmentNonceRegistrar, IdentityError, VerifiedClientCertificate, WorkloadIdentity,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{IdentityHttpError, SessionHttpError};
+
+const MAX_OPERATOR_NONCE_TTL_SECS: u64 = 600;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterEnrollmentNonceRequest {
+    pub nonce: String,
+    pub binding: Uuid,
+    pub generation: i64,
+    pub pod_uid: Uuid,
+    pub ttl_secs: u64,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +85,28 @@ pub async fn enroll(
     Ok(Json(EnrollResponse {
         certificate_pem: issued.pem,
     }))
+}
+
+/// `POST /internal/enrollment-nonces` — mTLS operator registration of a single-use nonce.
+pub async fn register_enrollment_nonce(
+    Extension(nonces): Extension<Arc<dyn EnrollmentNonceRegistrar>>,
+    Json(req): Json<RegisterEnrollmentNonceRequest>,
+) -> Result<StatusCode, IdentityHttpError> {
+    if req.binding.is_nil()
+        || req.pod_uid.is_nil()
+        || req.ttl_secs == 0
+        || req.ttl_secs > MAX_OPERATOR_NONCE_TTL_SECS
+    {
+        return Err(IdentityHttpError::bad_request("invalid enrollment nonce"));
+    }
+    nonces.issue_nonce(
+        &req.nonce,
+        req.binding,
+        req.generation,
+        req.pod_uid,
+        Duration::from_secs(req.ttl_secs),
+    )?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /session` — requires `Extension<VerifiedClientCertificate>` (mTLS equivalent).

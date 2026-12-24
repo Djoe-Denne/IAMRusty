@@ -37,6 +37,8 @@ pub struct BrowserSession {
     pub public_jwk: String,
     pub expires_at: DateTime<Utc>,
     pub idle_expires_at: DateTime<Utc>,
+    #[serde(default)]
+    pub step_up_verified_at: Option<DateTime<Utc>>,
 }
 
 impl BrowserSession {
@@ -265,6 +267,7 @@ mod tests {
                     public_jwk: String::new(),
                     expires_at: now + TimeDelta::hours(12),
                     idle_expires_at,
+                    step_up_verified_at: Some(now),
                 },
                 terminated,
             )),

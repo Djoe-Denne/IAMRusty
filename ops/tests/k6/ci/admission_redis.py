@@ -119,38 +119,63 @@ class AdmissionRedis:
         name = item["metadata"]["name"]
         if name == "kind-local-redis-tls" and item["kind"] == "ConfigMap":
             conf = item["data"]["redis.conf"]
-            require("protected-mode no" in conf, "E2E_REDIS_CONFIG_BASELINE")
+            require(
+                "protected-mode yes" in conf or "protected-mode no" in conf,
+                "E2E_REDIS_CONFIG_BASELINE",
+            )
             hardened = conf.replace("protected-mode no", "protected-mode yes", 1)
             if not hardened.endswith("\n"):
                 hardened += "\n"
-            hardened += (
-                "maxmemory 128mb\n"
-                "maxmemory-policy noeviction\n"
-                f"aclfile {ACL_DIR}/users.acl\n"
-            )
+            for directive in (
+                "maxmemory 128mb",
+                "maxmemory-policy noeviction",
+                f"aclfile {ACL_DIR}/users.acl",
+            ):
+                if directive not in hardened.splitlines():
+                    hardened += directive + "\n"
             item["data"]["redis.conf"] = hardened
         elif name == "redis" and item["kind"] == "Deployment":
             pod = item["spec"]["template"]["spec"]
             redis, = [c for c in pod["containers"] if c["name"] == "redis"]
             acl_secret = f"{self.name}-redis-acl"
-            redis.setdefault("env", []).append({
+            auth_entry = {
                 "name": "REDISCLI_AUTH",
                 "valueFrom": {"secretKeyRef": {"name": acl_secret, "key": "probe-password"}},
-            })
-            redis.setdefault("volumeMounts", []).append(
-                {"name": "acl", "mountPath": ACL_DIR, "readOnly": True}
-            )
-            pod.setdefault("volumes", []).append({
+            }
+            env = redis.setdefault("env", [])
+            replaced_env = False
+            for idx, entry in enumerate(env):
+                if entry.get("name") == "REDISCLI_AUTH":
+                    env[idx] = auth_entry
+                    replaced_env = True
+                    break
+            if not replaced_env:
+                env.append(auth_entry)
+            mounts = redis.setdefault("volumeMounts", [])
+            acl_mount = {"name": "acl", "mountPath": ACL_DIR, "readOnly": True}
+            if not any(m.get("name") == "acl" for m in mounts):
+                mounts.append(acl_mount)
+            acl_vol = {
                 "name": "acl",
                 "secret": {
                     "secretName": acl_secret,
                     "defaultMode": 0o440,
                     "items": [{"key": "users.acl", "path": "users.acl"}],
                 },
-            })
+            }
+            volumes = pod.setdefault("volumes", [])
+            replaced_vol = False
+            for idx, vol in enumerate(volumes):
+                if vol.get("name") == "acl":
+                    volumes[idx] = acl_vol
+                    replaced_vol = True
+                    break
+            if not replaced_vol:
+                volumes.append(acl_vol)
             probe_cmd = redis["readinessProbe"]["exec"]["command"]
             require("--raw PING" in probe_cmd[-1], "E2E_REDIS_PROBE_BASELINE")
-            probe_cmd[-1] = probe_cmd[-1].replace("--raw PING", "--user probe --raw PING", 1)
+            if "--user probe --raw PING" not in probe_cmd[-1]:
+                probe_cmd[-1] = probe_cmd[-1].replace("--raw PING", "--user probe --raw PING", 1)
 
     def provision(self, campaign):
         """Create the ACL secret and four disjoint per-service secrets."""

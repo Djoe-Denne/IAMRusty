@@ -86,10 +86,11 @@ duplicate or unknown field, positional array, wrong media type, content
 encoding, query string or invalid token syntax gets a generic 400. An
 oversized JSON body gets 413. Neither response includes parser diagnostics.
 
-Outstanding links can still use `POST /hive/api/invitations/{token}/accept`.
-Both routes use the same authenticated principal, command, ownership checks
-and single-use transition. Success returns HTTP 200 with JSON `null`.
-The handlers set `Cache-Control: no-store` on successes and refusals.
+The legacy `POST /hive/api/invitations/{token}/accept` path route is retired
+pre-production so invitation proofs never travel in URL paths or access logs.
+Only `POST /hive/api/invitations/accept` is mounted. Success returns HTTP 200
+with JSON `null`. The handler sets `Cache-Control: no-store` on successes and
+refusals.
 
 Hive hashes the submitted proof, reads the writer and checks the pending,
 unexpired invitation. Directory admission and IAM ownership are external

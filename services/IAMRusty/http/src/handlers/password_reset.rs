@@ -204,9 +204,15 @@ pub async fn reset_password_unauthenticated(
 /// or the authenticated reset command fails.
 pub async fn reset_password_authenticated(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     auth_user: PlatformUser,
     ValidatedJson(request): ValidatedJson<ResetPasswordAuthenticatedRequest>,
 ) -> Result<Json<ResetPasswordResponse>, AuthError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::ChangePrimaryEmailOrPassword,
+    )
+    .map_err(AuthError::StepUpRequired)?;
     debug!(
         "Processing authenticated password reset for user: {}",
         auth_user.user_id

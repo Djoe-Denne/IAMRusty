@@ -173,6 +173,30 @@ async fn standin_envoy_body_spoofed_x_principal_is_ignored() {
     assert!(response.maybe_header("x-principal-org").is_none());
 }
 
+#[tokio::test]
+#[serial]
+async fn standin_rejects_bearer_supplied_only_in_json_body() {
+    let token = organization_token(Uuid::new_v4());
+    let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
+
+    let body = serde_json::json!({
+        "attributes": {
+            "request": {
+                "http": {
+                    "headers": {
+                        "authorization": format!("Bearer {token}")
+                    }
+                }
+            }
+        }
+    });
+
+    let response = server.post("/check").json(&body).await;
+    response.assert_status(StatusCode::FORBIDDEN);
+    assert!(response.maybe_header("x-principal-iss").is_none());
+    assert!(response.maybe_header("x-principal-sub").is_none());
+}
+
 // Sign altered claims with the same fixed, nonsecret test key and valid kid.
 // Unlike an unknown-kid denial, these cases reach the signature/claim verifier.
 fn signed_variant(token: &str, change: impl FnOnce(&mut serde_json::Value)) -> String {

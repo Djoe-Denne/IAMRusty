@@ -72,8 +72,11 @@ pub enum StepUpFactor {
 /// Fail-closed `403 Forbidden` payload returned when step-up verification is missing or stale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct StepUpRequiredError {
+    /// Stable machine-readable code (`"step_up_required"`).
     pub error_code: &'static str,
+    /// High-blast-radius action that triggered the step-up denial.
     pub action: HighBlastRadiusAction,
+    /// Maximum allowed age in seconds for a valid step-up timestamp.
     pub max_age_secs: i64,
 }
 
@@ -118,6 +121,34 @@ pub fn parse_step_up_verified_at(raw: Option<&str>) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(trimmed)
         .ok()
         .map(|dt| dt.with_timezone(&Utc))
+}
+
+/// Enforce `< 300 s` step-up freshness for gateway-admitted requests (`x-principal-iss`
+/// present) or any request supplying `x-principal-step-up-verified-at`.
+///
+/// Rejects missing, duplicate, malformed, stale (`>= 300 s`), or future-skewed headers fail-closed.
+///
+/// # Errors
+/// Returns [`StepUpRequiredError`] (`error_code = "step_up_required"`) when step-up is missing or stale.
+pub fn check_header_step_up(
+    action: HighBlastRadiusAction,
+    has_principal_headers: bool,
+    step_up_header_count: usize,
+    step_up_header: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<(), StepUpRequiredError> {
+    if !has_principal_headers && step_up_header_count == 0 {
+        return Ok(());
+    }
+    if step_up_header_count != 1 {
+        return Err(StepUpRequiredError {
+            error_code: STEP_UP_REQUIRED_CODE,
+            action,
+            max_age_secs: STEP_UP_MAX_AGE_SECS,
+        });
+    }
+    let verified_at = parse_step_up_verified_at(step_up_header);
+    require_fresh_step_up(action, verified_at, now)
 }
 
 #[cfg(test)]
@@ -166,5 +197,20 @@ mod tests {
         assert_eq!(parse_step_up_verified_at(Some("   ")), None);
         assert_eq!(parse_step_up_verified_at(Some("not-a-timestamp")), None);
         assert!(parse_step_up_verified_at(Some(&Utc::now().to_rfc3339())).is_some());
+    }
+
+    #[test]
+    fn header_step_up_check_rejects_missing_duplicate_and_stale_headers() {
+        use super::check_header_step_up;
+        let now = DateTime::from_timestamp(1_800_000_000, 0).expect("now");
+        let fresh = (now - Duration::seconds(60)).timestamp().to_string();
+        let stale = (now - Duration::seconds(300)).timestamp().to_string();
+        let action = HighBlastRadiusAction::DeleteOrArchiveOrganization;
+        assert!(check_header_step_up(action, true, 1, Some(&fresh), now).is_ok());
+        assert!(check_header_step_up(action, true, 0, None, now).is_err());
+        assert!(check_header_step_up(action, true, 2, Some(&fresh), now).is_err());
+        assert!(check_header_step_up(action, true, 1, Some(&stale), now).is_err());
+        assert!(check_header_step_up(action, false, 1, Some(&stale), now).is_err());
+        assert!(check_header_step_up(action, false, 0, None, now).is_ok());
     }
 }

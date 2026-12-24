@@ -44,9 +44,14 @@ fn map_cmd(e: &rustycog::command::CommandError) -> HttpError {
 pub async fn configure_organization_signer(
     State(state): State<AppState>,
     Path(organization_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<ConfigureOrganizationSignerHttpRequest>,
 ) -> Result<Json<OrganizationSignerHttpResponse>, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::OrganizationCustodyChange,
+    )?;
     let command = ConfigureOrganizationSignerCommand::new(
         organization_id.id(),
         request,
@@ -94,8 +99,13 @@ pub async fn test_organization_signer(
 pub async fn rotate_organization_signer(
     State(state): State<AppState>,
     Path(organization_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthPrincipal,
 ) -> Result<Json<OrganizationSignerHttpResponse>, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::OrganizationCustodyChange,
+    )?;
     let command =
         RotateOrganizationSignerCommand::new(organization_id.id(), auth_user.principal.subject);
     let context = CommandContext::new()
@@ -117,8 +127,13 @@ pub async fn rotate_organization_signer(
 pub async fn disable_organization_signer(
     State(state): State<AppState>,
     Path(organization_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthPrincipal,
 ) -> Result<Json<OrganizationSignerHttpResponse>, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::OrganizationCustodyChange,
+    )?;
     let command =
         DisableOrganizationSignerCommand::new(organization_id.id(), auth_user.principal.subject);
     let context = CommandContext::new()

@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use lazaret_domain::{AttestedWorkload, EnrollmentAttestation, IdentityError, WorkloadAttestor};
+use lazaret_domain::{
+    AttestedWorkload, EnrollmentAttestation, EnrollmentNonceRegistrar, IdentityError,
+    WorkloadAttestor,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -293,6 +296,19 @@ impl OperatorNonceStore {
             ));
         }
         Ok(())
+    }
+}
+
+impl EnrollmentNonceRegistrar for OperatorNonceStore {
+    fn issue_nonce(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+        ttl: Duration,
+    ) -> Result<(), IdentityError> {
+        self.issue(nonce, binding, generation, pod_uid, ttl)
     }
 }
 

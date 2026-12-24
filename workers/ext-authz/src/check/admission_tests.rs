@@ -1,10 +1,7 @@
 use super::{
     admit_principal, budget_refusal, decide, AuthzState, ExtAuthzConfig, ADMITTED_BROWSER_SESSION,
 };
-use axum::{
-    body::Bytes,
-    http::{HeaderMap, HeaderValue, Method, StatusCode},
-};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use rate_admission::{Admission, OperationPolicy, Service};
 use uuid::Uuid;
 
@@ -93,6 +90,7 @@ async fn unauthenticated_check_cannot_debit_a_claimed_principal() {
     let config = ExtAuthzConfig {
         audience: "fixture".into(),
         jwks_url: "https://jwks.example.invalid/keys".into(),
+        platform_issuer: "https://platform.example.invalid/iam".into(),
         ..Default::default()
     };
     let state = AuthzState::with_admission(config, shared.clone()).unwrap();
@@ -102,7 +100,7 @@ async fn unauthenticated_check_cannot_debit_a_claimed_principal() {
         "x-principal-sub",
         HeaderValue::from_str(&user.to_string()).unwrap(),
     );
-    let (status, headers) = decide(&state, &Method::GET, headers, &Bytes::new()).await;
+    let (status, headers) = decide(&state, &Method::GET, headers).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     no_principal(&headers);
     admit_principal(&shared, &Method::GET, ISSUER, user)
@@ -115,6 +113,7 @@ fn check_rejects_an_admission_client_for_a_different_service() {
     let config = ExtAuthzConfig {
         audience: "fixture".into(),
         jwks_url: "https://jwks.example.invalid/keys".into(),
+        platform_issuer: "https://platform.example.invalid/iam".into(),
         ..Default::default()
     };
     let iam = Admission::fixture(Service::Iam, OperationPolicy::default());
@@ -122,4 +121,22 @@ fn check_rejects_an_admission_client_for_a_different_service() {
         AuthzState::with_admission(config, iam).err().as_deref(),
         Some("wrong admission service for Check")
     );
+}
+
+#[test]
+fn check_rejects_missing_or_whitespace_platform_issuer() {
+    for issuer in ["", " ", "https://iam.example/iam "] {
+        let config = ExtAuthzConfig {
+            audience: "fixture".into(),
+            jwks_url: "https://jwks.example.invalid/keys".into(),
+            platform_issuer: issuer.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            AuthzState::with_admission(config, budget())
+                .err()
+                .as_deref(),
+            Some("EXT_AUTHZ_PLATFORM_ISSUER is required (fail-closed)")
+        );
+    }
 }

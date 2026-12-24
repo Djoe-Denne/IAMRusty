@@ -59,9 +59,11 @@ class NativeOpenBaoDeclarationsTests(unittest.TestCase):
         self.assertIn("-eq 2", live, "sealed native status is live, not ready")
         self.assertEqual(container["readinessProbe"]["exec"]["command"], ["bao", "status"])
         config = next(obj for obj in objects if obj["kind"] == "ConfigMap")["data"]["openbao.hcl"]
+        self.assertIn("ui = false", config)
         self.assertIn('storage "raft"', config)
         self.assertIn('node_id = "openbao-local"', config)
         self.assertIn('tls_cert_file = "/tls/tls.crt"', config)
+        self.assertIn('tls_min_version = "tls13"', config)
         self.assertNotIn("tls_disable", config)
         self.assertNotIn("8200", config)
         role = next(obj for obj in objects if obj["kind"] == "ClusterRole")

@@ -16,6 +16,7 @@ pub enum BrowserOperation {
     Authenticator,
     Renew,
     Logout,
+    StepUp,
     GithubStart,
     EnterpriseStart,
     Complete,
@@ -48,6 +49,7 @@ impl BrowserOperation {
             Self::Authenticator => "authenticator",
             Self::Renew => "renew",
             Self::Logout => "logout",
+            Self::StepUp => "step_up",
             Self::GithubStart => "github_start",
             Self::EnterpriseStart => "enterprise_start",
             Self::Complete => "complete",
@@ -100,6 +102,7 @@ impl BrowserOperation {
             Self::EnterpriseLinkConfirm => "enterprise/link/confirm",
             Self::EnterpriseLinkCancel => "enterprise/link/cancel",
             Self::EnterpriseTestStart => "enterprise/test/start",
+            Self::StepUp => "step-up",
             _ => self.name(),
         }
     }
@@ -112,6 +115,7 @@ impl BrowserOperation {
                 | Self::Authenticator
                 | Self::Renew
                 | Self::Logout
+                | Self::StepUp
                 | Self::GithubLinkStart
                 | Self::GithubLinkComplete
                 | Self::GithubLinkConfirm
@@ -154,6 +158,8 @@ pub enum BrowserSessionError {
     Throttled,
     #[error("Browser authentication unavailable")]
     Unavailable,
+    #[error("Fresh step-up verification required")]
+    StepUpRequired(&'static str),
 }
 
 /// Private transport secrets deliberately have no Debug/Serialize implementation.
@@ -492,6 +498,37 @@ pub trait BrowserSessionStore: Send + Sync {
         _reference: &str,
         _proof: &str,
     ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Re-verify an interactive TOTP factor on an active session and refresh `step_up_verified_at`.
+    async fn complete_step_up_totp(
+        &self,
+        _reference: &str,
+        _proof: &str,
+        _code: &str,
+        _replicated: bool,
+    ) -> Result<chrono::DateTime<chrono::Utc>, BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Authorize a `DPoP` proof for `BrowserOperation::StepUp` before verifying a password fallback.
+    async fn authorize_step_up(
+        &self,
+        _reference: &str,
+        _proof: &str,
+        _replicated: bool,
+    ) -> Result<(BrowserGrant, Option<chrono::DateTime<chrono::Utc>>), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Refresh `step_up_verified_at` after verifying current password on an account without TOTP.
+    async fn commit_step_up_password(
+        &self,
+        _grant: &BrowserGrant,
+        _snapshot: &PreparedPasswordAuthentication,
+        _deadline: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<chrono::DateTime<chrono::Utc>, BrowserSessionError> {
         Err(BrowserSessionError::Unavailable)
     }
 

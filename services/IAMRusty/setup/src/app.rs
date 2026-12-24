@@ -885,6 +885,8 @@ fn setup_browser_http_security(
         .with_verified_address(config, Arc::new(addresses))
         .map_err(anyhow::Error::msg)?
         .with_work_administration(config)
+        .map_err(anyhow::Error::msg)?
+        .with_internal_peer_sans(config)
         .map_err(anyhow::Error::msg)
 }
 

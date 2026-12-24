@@ -252,9 +252,15 @@ async fn json_acceptance_requires_authentication_and_a_single_bounded_token() {
     let oversized = json().browser_as(user).body(over_limit);
     assert_private_refusal(oversized, StatusCode::PAYLOAD_TOO_LARGE, &proof).await;
     reject_invalid_submissions(&client, &path, user, &proof, &object).await;
-    let legacy_over_limit = format!("{base}/api/invitations/{proof}x/accept");
-    let invalid = client.post(legacy_over_limit).browser_as(user);
-    assert_private_refusal(invalid, StatusCode::BAD_REQUEST, &proof).await;
+    let removed_path_route = format!("{base}/api/invitations/{proof}/accept");
+    let removed = client
+        .post(removed_path_route)
+        .browser_as(user)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
+    assert!(!removed.text().await.unwrap().contains(&proof));
     let pending = organization_invitations::Entity::find_by_id(original.id)
         .one(db.as_ref())
         .await
@@ -362,8 +368,14 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
 
     common::invitation::grant(invitee_id, "member@example.test", None);
     let legacy = format!("{server_url}/api/invitations/synthetic-original-proof/accept");
-    let mismatch = client
+    let removed = client
         .post(&legacy)
+        .browser_as(invitee_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
+    let mismatch = submit(&client, &server_url, "synthetic-original-proof")
         .browser_as(Uuid::new_v4())
         .send()
         .await
@@ -373,8 +385,7 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
     assert_eq!(error["error_type"], "email_mismatch_requires_linking");
     assert!(!error.to_string().contains("member@example.test"));
     assert!(!error.to_string().contains("synthetic-original-proof"));
-    let accepted = client
-        .post(&legacy)
+    let accepted = submit(&client, &server_url, "synthetic-original-proof")
         .browser_as(invitee_token)
         .send()
         .await
@@ -400,17 +411,12 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
         "accepting must create the organization membership"
     );
 
-    for replay in [
-        client.post(&legacy),
-        submit(&client, &server_url, "synthetic-original-proof"),
-    ] {
-        assert_private_refusal(
-            replay.browser_as(invitee_token),
-            StatusCode::NOT_FOUND,
-            "synthetic-original-proof",
-        )
-        .await;
-    }
+    assert_private_refusal(
+        submit(&client, &server_url, "synthetic-original-proof").browser_as(invitee_token),
+        StatusCode::NOT_FOUND,
+        "synthetic-original-proof",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -530,17 +536,12 @@ async fn expired_cancelled_and_unknown_invitations_never_create_a_membership() {
         "synthetic-cancelled-proof",
         "unknown-token",
     ] {
-        for request in [
-            client.post(format!("{server_url}/api/invitations/{token}/accept")),
-            submit(&client, &server_url, token),
-        ] {
-            assert_private_refusal(
-                request.browser_as(invitee_token),
-                StatusCode::NOT_FOUND,
-                token,
-            )
-            .await;
-        }
+        assert_private_refusal(
+            submit(&client, &server_url, token).browser_as(invitee_token),
+            StatusCode::NOT_FOUND,
+            token,
+        )
+        .await;
     }
 
     let member = organization_members::Entity::find()
@@ -846,7 +847,7 @@ async fn target_changed_during_iam_preflight_is_rejected_without_holding_hive_lo
 
 #[tokio::test]
 #[serial]
-async fn simultaneous_json_and_legacy_acceptances_have_one_winner_and_one_membership_event() {
+async fn simultaneous_json_acceptances_have_one_winner_and_one_membership_event() {
     use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
     let (fixture, base, client, _) = setup_test_server().await.unwrap();
@@ -865,17 +866,14 @@ async fn simultaneous_json_and_legacy_acceptances_have_one_winner_and_one_member
         .unwrap();
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
     common::invitation::grant_barrier(invitee, address, barrier);
-    let legacy = client
-        .post(format!(
-            "{base}/api/invitations/synthetic-one-winner/accept"
-        ))
+    let first = submit(&client, &base, "synthetic-one-winner")
         .browser_as(invitee)
         .send();
-    let body = submit(&client, &base, "synthetic-one-winner")
+    let second = submit(&client, &base, "synthetic-one-winner")
         .browser_as(invitee)
         .send();
     let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(legacy, body)
+        tokio::join!(first, second)
     })
     .await
     .expect("both racing acceptances must complete within bounded timeout");
@@ -925,10 +923,7 @@ async fn membership_failure_rolls_back_consumption_and_both_acceptance_events() 
         .await
         .unwrap();
     common::invitation::grant(owner, email, None);
-    let response = client
-        .post(format!(
-            "{base}/api/invitations/synthetic-existing-member/accept"
-        ))
+    let response = submit(&client, &base, "synthetic-existing-member")
         .browser_as(owner)
         .send()
         .await

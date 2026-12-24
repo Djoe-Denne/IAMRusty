@@ -31,9 +31,8 @@ if ($LASTEXITCODE -ne 0) { throw 'J2: Zot image load failed.' }
 
 Invoke-LocalKubectl @('apply', '-k', 'ops/deploy/p4')
 Invoke-LocalKubectl @('wait', '--for=condition=Established', 'crd/admissionrecords.apparatus.aiforall.dev', '--timeout=60s')
-# Operator and its init container receive the same immutable content image.
 $configuration = Get-Content -Raw -LiteralPath 'ops/deploy/p4/operator.yaml'
-Set-LocalDeploymentIdentity -Namespace aiforall-apparatus -Deployment apparatus-operator -Container operator -SourceImage $Image -Configuration $configuration -InitContainerNames @('fix-store-perms')
+Set-LocalDeploymentIdentity -Namespace aiforall-apparatus -Deployment apparatus-operator -Container operator -SourceImage $Image -Configuration $configuration
 Invoke-LocalKubectl @('rollout', 'status', 'deployment/apparatus-operator', '-n', 'aiforall-apparatus', '--timeout=180s')
 Invoke-LocalKubectl @('rollout', 'status', 'deployment/zot', '-n', 'aiforall-platform', '--timeout=120s')
 Invoke-LocalKubectl @('get', 'pod', '-n', 'aiforall-apparatus', '-l', 'app.kubernetes.io/name=apparatus-operator')

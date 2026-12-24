@@ -28,6 +28,9 @@ pub mod admission_materialization;
 pub mod controller;
 
 #[cfg(feature = "controller")]
+pub mod enrollment_nonce;
+
+#[cfg(feature = "controller")]
 pub mod desired_state;
 
 #[cfg(feature = "controller")]

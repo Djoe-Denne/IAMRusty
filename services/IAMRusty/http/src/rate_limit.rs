@@ -126,9 +126,14 @@ pub fn require_internal_service_token(headers: &HeaderMap) -> Result<(), StatusC
     if expected.len == 0 {
         return Err(StatusCode::FORBIDDEN);
     }
-    let presented = headers
-        .get("x-iam-internal-token")
-        .map_or(&[][..], axum::http::HeaderValue::as_bytes);
+    let mut values = headers.get_all("x-iam-internal-token").iter();
+    let Some(first) = values.next() else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    if values.next().is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let presented = first.as_bytes();
     let presented_digest: [u8; 32] = Sha256::digest(presented).into();
     let digest_match = presented_digest.ct_eq(&expected.sha256);
     let len_match = presented.len().ct_eq(&expected.len);
@@ -853,6 +858,25 @@ mod tests {
                 index < 2
             );
         }
+    }
+
+    #[test]
+    fn duplicate_internal_service_token_header_is_rejected() {
+        configure_internal_service_token("iam-handler-unit-token").expect("same token");
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-iam-internal-token",
+            HeaderValue::from_static("iam-handler-unit-token"),
+        );
+        assert!(require_internal_service_token(&headers).is_ok());
+        headers.append(
+            "x-iam-internal-token",
+            HeaderValue::from_static("iam-handler-unit-token"),
+        );
+        assert_eq!(
+            require_internal_service_token(&headers),
+            Err(StatusCode::FORBIDDEN)
+        );
     }
 
     #[test]

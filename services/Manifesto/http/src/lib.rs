@@ -8,7 +8,7 @@ use manifesto_application::organization_budget::SharedBudget;
 use organization_budget::{optional_read, scoped};
 use readiness::{attach_ready, ReadinessProbe};
 use rustycog::config::ServerConfig;
-use rustycog::http::{auth_middleware, AppState, RouteBuilder, UserIdExtractor};
+use rustycog::http::{auth_middleware, AppState, PeerSanGuard, RouteBuilder, UserIdExtractor};
 use rustycog::permission::Permission;
 use std::sync::Arc;
 
@@ -40,14 +40,50 @@ pub fn create_router(
     grant_snapshot_auth: Arc<UserIdExtractor>,
     runtime_origin_auth: RuntimeServiceOriginAuth,
 ) -> Router {
+    create_router_with_snapshot_peers(state, grant_snapshot_auth, runtime_origin_auth, None)
+}
+
+/// Create the Manifesto router with an optional mTLS peer DNS SAN allowlist on
+/// `GET /api/projects/{project_id}/bindings/{component_id}` (`Lazaret` caller).
+pub fn create_router_with_snapshot_peers(
+    state: AppState,
+    grant_snapshot_auth: Arc<UserIdExtractor>,
+    runtime_origin_auth: RuntimeServiceOriginAuth,
+    snapshot_peer_sans: Option<&[String]>,
+) -> Router {
     let builder = attach_project_routes(RouteBuilder::new(state.clone()).health_check());
     let builder = attach_component_routes(builder);
     let builder = attach_member_routes(builder);
     attach_permission_routes(builder)
         .into_router()
         .layer(axum::middleware::map_response(private_response))
-        .merge(binding_snapshot_routes(state.clone(), grant_snapshot_auth))
+        .merge(binding_snapshot_routes(
+            state.clone(),
+            grant_snapshot_auth,
+            snapshot_peer_sans,
+        ))
         .merge(runtime_control_routes(state, runtime_origin_auth))
+}
+
+fn grant_snapshot_peer_sans(config: &ServerConfig) -> anyhow::Result<Option<Vec<String>>> {
+    if !config.tls_enabled || config.tls_client_ca_path.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut sans: Vec<String> = vec!["lazaret-service".into(), "lazaret".into()];
+    if let Ok(raw) = std::env::var("MANIFESTO_GRANT_SNAPSHOT_PEER_SAN") {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if part.eq_ignore_ascii_case("envoy-mesh") {
+                anyhow::bail!("MANIFESTO_GRANT_SNAPSHOT_PEER_SAN must not allow envoy-mesh");
+            }
+            if !sans
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(part))
+            {
+                sans.push(part.to_owned());
+            }
+        }
+    }
+    Ok(Some(sans))
 }
 
 async fn private_response(mut response: axum::response::Response) -> axum::response::Response {
@@ -110,8 +146,12 @@ fn runtime_control_routes(
         .with_state(state)
 }
 
-fn binding_snapshot_routes(state: AppState, grant_snapshot_auth: Arc<UserIdExtractor>) -> Router {
-    Router::new()
+fn binding_snapshot_routes(
+    state: AppState,
+    grant_snapshot_auth: Arc<UserIdExtractor>,
+    snapshot_peer_sans: Option<&[String]>,
+) -> Router {
+    let router = Router::new()
         .route(
             "/api/projects/{project_id}/bindings/{component_id}",
             get(get_binding_grant_snapshot),
@@ -119,8 +159,14 @@ fn binding_snapshot_routes(state: AppState, grant_snapshot_auth: Arc<UserIdExtra
         .route_layer(middleware::from_fn_with_state(
             grant_snapshot_auth,
             auth_middleware,
-        ))
-        .with_state(state)
+        ));
+    let router = if let Some(sans) = snapshot_peer_sans {
+        let refs: Vec<&str> = sans.iter().map(String::as_str).collect();
+        router.route_layer(PeerSanGuard::new(&refs))
+    } else {
+        router
+    };
+    router.with_state(state)
 }
 
 fn attach_project_routes(builder: RouteBuilder) -> RouteBuilder {
@@ -352,7 +398,15 @@ pub async fn create_app_routes_with_private(
     budget: SharedBudget,
     private_routes: Option<Router>,
 ) -> anyhow::Result<()> {
-    let mut router = create_prefixed_router(state, grant_snapshot_auth, runtime_origin_auth, probe)
+    let snapshot_peers = grant_snapshot_peer_sans(&config)?;
+    let inner = create_router_with_snapshot_peers(
+        state,
+        grant_snapshot_auth,
+        runtime_origin_auth,
+        snapshot_peers.as_deref(),
+    );
+    let mut router = Router::new()
+        .nest(SERVICE_PREFIX, attach_ready(inner, probe))
         .layer(Extension(budget));
     if let Some(extra) = private_routes {
         anyhow::ensure!(
@@ -454,5 +508,36 @@ mod private_route_tests {
         )
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn binding_snapshot_route_with_peer_guard_rejects_unverified_caller() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+
+        let mut auth = AuthConfig::default();
+        auth.jwt.hs256_secret = Some("fixture-only-key".into());
+        auth.jwt.platform_issuer = Some("https://platform.example/iam".into());
+        auth.jwt.allow_historical_platform_issuer = Some(false);
+        let extractor = UserIdExtractor::new(auth).unwrap();
+        let state = AppState::new(
+            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+            extractor.clone(),
+            Arc::new(DenyAll),
+        );
+        let router = super::create_router_with_snapshot_peers(
+            state,
+            Arc::new(extractor),
+            Arc::new(RejectRuntimeServiceOrigin),
+            Some(&["lazaret-service".into()]),
+        );
+        let req = Request::get(
+            "/api/projects/00000000-0000-0000-0000-000000000001/bindings/00000000-0000-0000-0000-000000000002",
+        )
+        .body(Body::empty())
+        .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 }

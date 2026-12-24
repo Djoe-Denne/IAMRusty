@@ -50,14 +50,13 @@ pub struct ExtAuthzConfig {
 }
 
 impl ExtAuthzConfig {
-    /// Build from environment (`EXT_AUTHZ_JWKS_URL`, required `EXT_AUTHZ_AUDIENCE`).
-    ///
-    /// Browser admission uses the reserved fallback and requires
-    /// `EXT_AUTHZ_PLATFORM_ISSUER`.
+    /// Build from environment (`EXT_AUTHZ_JWKS_URL`, required `EXT_AUTHZ_AUDIENCE`,
+    /// and required `EXT_AUTHZ_PLATFORM_ISSUER`).
     ///
     /// # Errors
     ///
-    /// Returns an error when `EXT_AUTHZ_AUDIENCE` is missing or blank.
+    /// Returns an error when `EXT_AUTHZ_AUDIENCE` or `EXT_AUTHZ_PLATFORM_ISSUER`
+    /// is missing, blank, or malformed.
     pub fn from_env() -> Result<Self, String> {
         let jwks_url = std::env::var("EXT_AUTHZ_JWKS_URL").unwrap_or_default();
         let audience = std::env::var("EXT_AUTHZ_AUDIENCE").unwrap_or_default();
@@ -65,6 +64,9 @@ impl ExtAuthzConfig {
             return Err("EXT_AUTHZ_AUDIENCE is required (fail-closed)".into());
         }
         let platform_issuer = std::env::var("EXT_AUTHZ_PLATFORM_ISSUER").unwrap_or_default();
+        if platform_issuer.is_empty() || platform_issuer.chars().any(char::is_whitespace) {
+            return Err("EXT_AUTHZ_PLATFORM_ISSUER is required (fail-closed)".into());
+        }
         let poll_secs = std::env::var("EXT_AUTHZ_JWKS_POLL_SECS")
             .ok()
             .and_then(|s| s.parse().ok())

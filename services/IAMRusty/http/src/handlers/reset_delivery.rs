@@ -42,10 +42,14 @@ impl ResetDeliveryCapability {
     }
 
     fn authorize(&self, headers: &HeaderMap) -> bool {
-        let presented = headers
-            .get(RESET_DELIVERY_TOKEN_HEADER)
-            .map_or(&[][..], |value| value.as_bytes());
-        constant_time_token_eq(presented, self.token.as_bytes())
+        let mut values = headers.get_all(RESET_DELIVERY_TOKEN_HEADER).iter();
+        let Some(first) = values.next() else {
+            return false;
+        };
+        if values.next().is_some() {
+            return false;
+        }
+        constant_time_token_eq(first.as_bytes(), self.token.as_bytes())
     }
 }
 
@@ -203,6 +207,16 @@ mod tests {
             assert_eq!(
                 request(&app, path, FIXTURE_TOKEN, &valid_body).await,
                 StatusCode::SERVICE_UNAVAILABLE
+            );
+            let dup = Request::post(path)
+                .header(CONTENT_TYPE, "application/json")
+                .header(RESET_DELIVERY_TOKEN_HEADER, FIXTURE_TOKEN)
+                .header(RESET_DELIVERY_TOKEN_HEADER, FIXTURE_TOKEN)
+                .body(Body::from(valid_body.to_string()))
+                .expect("duplicate header request");
+            assert_eq!(
+                app.clone().oneshot(dup).await.expect("router").status(),
+                StatusCode::FORBIDDEN
             );
         }
     }

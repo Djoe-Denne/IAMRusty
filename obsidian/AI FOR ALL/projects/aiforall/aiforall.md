@@ -4,6 +4,7 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/references/security-hardening-core-and-kind-20261224.md
   - projects/aiforall/references/security-review-hardening-20261223.md
   - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/concepts/organization-project-protection.md
@@ -59,6 +60,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Key Ideas
 
+- [[projects/aiforall/references/security-hardening-core-and-kind-20261224|Core & Kind Security Hardening Wave (2026-12-24)]] documents legacy path-token invite removal, fail-closed `ext-authz` and Lazaret enrollment nonces, mTLS `PeerSanGuard` + 1 h Kind PKI, `< 300 s` step-up freshness via `POST /iam/api/browser/step-up`, and Kind/Helm PSS `restricted` hardening.
 - [[projects/aiforall/references/security-review-hardening-20261223|Post-Fortress Security Review Hardening (PR #183 & rustycog #14)]] captures the full-stack Kind, Rust, FIPS 204/205 PQ crypto, strict DPoP `payload_hash`, Web/MV3/Tauri, and supply-chain hardening plus the Goja single-serialization k6 lesson.
 - [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023 evidence]] connects the user workflows to the tests for Samba AD, integrated browser sign-in, group grants and protected messages.
 - [[projects/aiforall/concepts/organization-project-protection|Organization and KMS setup]] follows the owner, administrator and operator through key selection, protected project publication, backup verification and partial loss.
@@ -117,6 +119,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Recent history
 
+- 2026-12-24 — [[projects/aiforall/references/security-hardening-core-and-kind-20261224|Core & Kind Security Hardening Wave]] removed `POST /hive/api/invitations/{token}/accept`, made `ext-authz` issuer and Lazaret enrollment fail-closed with mTLS operator nonces, enforced `PeerSanGuard` + 1 h Kind S2S PKI, wired `< 300 s` `step_up_verified_at` across all six high-blast-radius mutations, and lifted Kind/P4 manifests to PSS `restricted` with Redis ACL + TLSv1.3 (`ops/ci/preflight.py` verified locally; hosted CI/k6 pending PR checks).
 - 2026-12-24 — PR #184 (`b8e4a926`) and the direct `master` anti-500 artifact patch added fast selective offline Goja/DPoP preflight guards (`~2.3s`, zero Docker/Kind), automatic parallel `k6-e2e` on same-repo PRs inside `ci.yml`, `work-ldap.js` `503` retry, and resilient per-shard deduplicated artifact downloads (`ops/ci/artifact_download.py`). See [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI and test evidence]] and [[projects/aiforall/references/security-review-hardening-20261223|Post-Fortress Security Review Hardening]].
 - 2026-12-23 — [[projects/aiforall/references/security-review-hardening-20261223|PR #183 & rustycog PR #14 (v0.1.1-security.1)]] closed the post-Fortress Kind, Rust, and TypeScript/MV3 security review + counter-review (CI 57/57 + SonarCloud + CodeQL Rust + 6/6 hosted Kind k6 shards verified on `8312e0c9`).
 - 2026-12-20 — PRs #153–156 delivered work federation, managed access, organization project protection and the independent IAM password authority. The [delivery record](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/contracts/enterprise-delivery.md) distinguishes tested revisions, simulated visual reviews and outstanding Microsoft and independent service coverage.

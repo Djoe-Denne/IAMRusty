@@ -1,7 +1,10 @@
 use axum::{
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
+};
+use browser_session_proof::step_up::{
+    check_header_step_up, HighBlastRadiusAction, StepUpRequiredError, STEP_UP_VERIFIED_AT_HEADER,
 };
 use iam_application::command::CommandError;
 use iam_application::usecase::{token::TokenError, user::UserError};
@@ -237,6 +240,31 @@ pub enum AuthError {
         registration_token: String,
         message: String,
     },
+
+    /// Fresh `< 300 s` step-up verification required
+    #[error("Fresh step-up verification required")]
+    StepUpRequired(StepUpRequiredError),
+}
+
+pub(crate) fn require_step_up(
+    headers: &HeaderMap,
+    action: HighBlastRadiusAction,
+) -> Result<(), StepUpRequiredError> {
+    let has_gateway = headers.contains_key("x-principal-iss");
+    let count = headers.get_all(STEP_UP_VERIFIED_AT_HEADER).iter().count();
+    let raw = headers
+        .get(STEP_UP_VERIFIED_AT_HEADER)
+        .and_then(|v| v.to_str().ok());
+    check_header_step_up(action, has_gateway, count, raw, chrono::Utc::now())
+}
+
+pub(crate) fn step_up_response(err: StepUpRequiredError) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(err),
+    )
+        .into_response()
 }
 
 // Raw causes and registration tokens must not escape through a debug event either.
@@ -375,6 +403,7 @@ fn map_auth_session_error(error: AuthError) -> Response {
             }));
             (StatusCode::LOCKED, body).into_response()
         }
+        AuthError::StepUpRequired(err) => step_up_response(err),
         _ => unreachable!("protocol AuthError passed to map_auth_session_error"),
     }
 }

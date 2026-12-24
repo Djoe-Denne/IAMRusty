@@ -20,7 +20,10 @@ use lazaret_domain::{
     AsyncKvStore, BindingGrantSnapshotPort, ConnectorRegistry, EnrollmentStore, IdentityError,
     SecretResolver, WorkloadAttestor,
 };
-use lazaret_http::{create_prefixed_router, create_router, with_runtime_session};
+use lazaret_http::{
+    create_router, with_operator_nonces, with_runtime_session, DEFAULT_OPERATOR_PEER_SAN,
+    SERVICE_PREFIX,
+};
 use lazaret_infra::{
     attestation::{ClusterWorkloadAttestor, HttpTokenReviewClient, OperatorNonceStore},
     build_identity_service, DeniedSecretResolver, HttpBindingGrantClient, KvPurgeEventConsumer,
@@ -65,6 +68,7 @@ pub struct Application {
     pub runtime_cutover_guard: Option<Arc<RuntimeCutoverGuard>>,
     /// Single-use operator nonce registry when cluster workload attestation is active.
     pub operator_nonces: Option<Arc<OperatorNonceStore>>,
+    operator_peer_san: String,
     kv_event_consumer: Option<Arc<KvPurgeEventConsumer>>,
 }
 
@@ -101,6 +105,7 @@ impl Application {
         let (mut identity, ca) =
             build_identity_service(&config.identity, snapshots.clone(), &kv_conn)
                 .map_err(|e| anyhow::anyhow!("Invalid identity configuration: {e}"))?;
+        let operator_peer_san = resolve_operator_peer_san()?;
         let operator_nonces =
             if let Some((attestor, nonces)) = resolve_workload_attestor_from_env()? {
                 Arc::get_mut(&mut identity)
@@ -157,6 +162,7 @@ impl Application {
             session_service,
             runtime_cutover_guard: runtime.cutover,
             operator_nonces,
+            operator_peer_san,
             kv_event_consumer,
         })
     }
@@ -178,17 +184,18 @@ impl Application {
 
     /// Unprefixed router for monolith `.nest`.
     pub fn router(&self) -> Router {
-        with_runtime_session(
-            attach_ready(
-                create_router(
-                    self.state.clone(),
-                    self.identity.clone(),
-                    self.invoke.clone(),
-                ),
-                self.readiness.clone(),
+        let mut inner = attach_ready(
+            create_router(
+                self.state.clone(),
+                self.identity.clone(),
+                self.invoke.clone(),
             ),
-            self.session_service.clone(),
-        )
+            self.readiness.clone(),
+        );
+        if let Some(nonces) = &self.operator_nonces {
+            inner = with_operator_nonces(inner, nonces.clone(), &self.operator_peer_san);
+        }
+        with_runtime_session(inner, self.session_service.clone())
     }
 
     /// Router nested under `SERVICE_PREFIX` for standalone/IT only.
@@ -196,15 +203,7 @@ impl Application {
     /// The monolith must call [`Self::router`] then nest the prefix once.
     /// Nesting this router again yields `/lazaret/lazaret` (tests assert 404).
     pub fn prefixed_router(&self) -> Router {
-        with_runtime_session(
-            create_prefixed_router(
-                self.state.clone(),
-                self.readiness.clone(),
-                self.identity.clone(),
-                self.invoke.clone(),
-            ),
-            self.session_service.clone(),
-        )
+        Router::new().nest(SERVICE_PREFIX, self.router())
     }
 
     /// Shared readiness probe.
@@ -574,14 +573,29 @@ async fn run_http_with_background(
     shutdown_result
 }
 
+const DEFAULT_ATTESTATION_API_VERSION: &str = "authentication.k8s.io/v1";
+const DEFAULT_ATTESTATION_POD_UID_KEY: &str = "authentication.kubernetes.io/pod-uid";
+
 fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    run_env.is_some_and(|env| {
-        let trimmed = env.trim();
-        !(trimmed.eq_ignore_ascii_case("development")
-            || trimmed.eq_ignore_ascii_case("dev")
-            || trimmed.eq_ignore_ascii_case("test")
-            || trimmed.eq_ignore_ascii_case("local"))
-    })
+    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
+        return true;
+    };
+    !(env.eq_ignore_ascii_case("development")
+        || env.eq_ignore_ascii_case("dev")
+        || env.eq_ignore_ascii_case("test")
+        || env.eq_ignore_ascii_case("local"))
+}
+
+fn resolve_operator_peer_san() -> Result<String, Error> {
+    let configured = std::env::var("LAZARET_OPERATOR_PEER_SAN")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_OPERATOR_PEER_SAN.to_owned());
+    if configured.eq_ignore_ascii_case("envoy-mesh") {
+        anyhow::bail!("LAZARET_OPERATOR_PEER_SAN must not allow envoy-mesh");
+    }
+    Ok(configured)
 }
 
 type AttestorBundle = Option<(Arc<dyn WorkloadAttestor>, Arc<OperatorNonceStore>)>;
@@ -668,11 +682,11 @@ fn build_workload_attestor(
     let api_version = std::env::var("LAZARET_ATTESTATION_API_VERSION")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "authentication.cluster/v1".to_owned());
+        .unwrap_or_else(|| DEFAULT_ATTESTATION_API_VERSION.to_owned());
     let pod_uid_key = std::env::var("LAZARET_ATTESTATION_POD_UID_KEY")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "cluster.attestation/pod-uid".to_owned());
+        .unwrap_or_else(|| DEFAULT_ATTESTATION_POD_UID_KEY.to_owned());
     let reviewer = Arc::new(
         HttpTokenReviewClient::new(url, api_version, pod_uid_key, token, client)
             .map_err(|e| anyhow::anyhow!("Invalid Lazaret TokenReview client config: {e}"))?,
@@ -741,13 +755,22 @@ mod resolve_binding_grant_tests {
 
     #[test]
     fn workload_attestor_fails_closed_in_production_and_wires_https_reviewer() {
-        for env in ["production", "staging", "preprod", "prod-eu", ""] {
+        assert!(
+            build_workload_attestor(None, None, "apparatus-plugins", None, None, None).is_err(),
+            "unset RUN_ENV must fail closed"
+        );
+        for env in ["production", "staging", "preprod", "prod-eu", "", "   "] {
             assert!(
                 build_workload_attestor(Some(env), None, "apparatus-plugins", None, None, None,)
                     .is_err(),
                 "non-local RUN_ENV={env:?} must fail closed"
             );
         }
+        assert_eq!(DEFAULT_ATTESTATION_API_VERSION, "authentication.k8s.io/v1");
+        assert_eq!(
+            DEFAULT_ATTESTATION_POD_UID_KEY,
+            "authentication.kubernetes.io/pod-uid"
+        );
         assert!(
             build_workload_attestor(Some("test"), None, "apparatus-plugins", None, None, None,)
                 .expect("test allows omitted attestor")
@@ -835,9 +858,6 @@ mod resolve_binding_grant_tests {
         )
         .expect("valid ca attestor")
         .is_some());
-        assert!(resolve_workload_attestor_from_env()
-            .expect("default env")
-            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

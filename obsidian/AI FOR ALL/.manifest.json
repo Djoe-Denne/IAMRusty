@@ -2,12 +2,28 @@
     "version":  1,
     "stats":  {
                   "total_sources_ingested":  1424,
-                  "total_pages":  384,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Updated on 2026-12-23 with PR #183 security review hardening reference.",
-                  "last_commit_synced":  "b8e4a926"
+                  "total_pages":  385,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Updated on 2026-12-24 with core/Kind security hardening reference.",
+                  "last_commit_synced":  "3e47796f"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261224_security_hardening_core_and_kind": {
+                                          "at": "2026-12-24",
+                                          "source_base_commit": "3e47796f",
+                                          "branch": "security/harden-core-and-kind-20261224",
+                                          "scope": "Pre-production security hardening wave: legacy path-token invite removal, fail-closed ext-authz issuer & body header drop, HTTPS Vault resolver, localhost Compose bindings, Telegraph URL validation, closed DTOs, fail-closed Lazaret enrollment + mTLS operator nonces, S2S PeerSanGuard + 1h Kind PKI, end-to-end <300s step_up_verified_at across 6 high-blast-radius actions, and Kind/Helm PSS restricted + Redis ACL + TLSv1.3 hardening.",
+                                          "pages_created": [
+                                              "projects/aiforall/references/security-hardening-core-and-kind-20261224.md"
+                                          ],
+                                          "pages_updated": [
+                                              "index.md",
+                                              "log.md",
+                                              "projects/aiforall/aiforall.md",
+                                              "projects/lazaret/lazaret.md"
+                                          ],
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261224_ci_parallel_k6_and_anti500": {
                                           "at": "2026-12-24",
                                           "source_commit": "b8e4a926990236036e4327e76b21c2f478a73655",
@@ -388,6 +404,7 @@
                                       "conversations_ingested":  131,
                                       "conversations_total":  649,
                                       "pages_in_vault":  [
+                                                             "projects/aiforall/references/security-hardening-core-and-kind-20261224.md",
                                                              "projects/aiforall/references/security-review-hardening-20261223.md",
                                                              "projects/aiforall/product-evidence/enterprise-access-and-protection.md",
                                                              "projects/aiforall/concepts/organization-project-protection.md",

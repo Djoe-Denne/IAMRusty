@@ -33,14 +33,18 @@ impl VaultHttpSecretResolver {
 
     /// Construct a resolver with an optional explicit PEM CA bundle.
     ///
+    /// Requires `https://`, except literal loopback IP addresses (`127.0.0.1`
+    /// or `[::1]`) when no CA bundle is configured (local test fixtures only).
+    ///
     /// # Errors
-    /// Returns an expurgated error for unreadable/invalid CA material or client configuration.
+    /// Returns an expurgated error for non-HTTPS endpoints, unreadable/invalid CA material, or client configuration.
     pub fn with_ca_bundle(
         base_url: impl Into<String>,
         token: impl Into<String>,
         mount: impl Into<String>,
         ca_cert_path: Option<&str>,
     ) -> Result<Self, SecretError> {
+        let base_url = validate_vault_base_url(&base_url.into(), ca_cert_path.is_some())?;
         let mut builder = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -59,11 +63,39 @@ impl VaultHttpSecretResolver {
         let client = builder.build().map_err(|_| SecretError::ResolveFailed)?;
         Ok(Self {
             client,
-            base_url: base_url.into().trim_end_matches('/').to_owned(),
+            base_url,
             token: token.into(),
             mount: mount.into(),
         })
     }
+}
+
+fn validate_vault_base_url(raw: &str, has_ca_bundle: bool) -> Result<String, SecretError> {
+    let trimmed = raw.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| SecretError::ResolveFailed)?;
+    if !parsed.has_host()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(SecretError::ResolveFailed);
+    }
+    let is_loopback_ip = parsed
+        .host_str()
+        .and_then(|host| {
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .ok()
+        })
+        .is_some_and(|ip| ip.is_loopback());
+    let allowed = parsed.scheme() == "https"
+        || (parsed.scheme() == "http" && !has_ca_bundle && is_loopback_ip);
+    if !allowed {
+        return Err(SecretError::ResolveFailed);
+    }
+    Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
 #[derive(Deserialize)]
@@ -156,5 +188,28 @@ mod tests {
             Some("missing-openbao-ca.pem"),
         )
         .is_err());
+    }
+
+    #[test]
+    fn rejects_non_https_remote_and_malformed_vault_urls() {
+        assert!(
+            VaultHttpSecretResolver::new("https://openbao.internal:8200", "tok", "secret").is_ok()
+        );
+        assert!(VaultHttpSecretResolver::new("http://127.0.0.1:8200", "tok", "secret").is_ok());
+        assert!(VaultHttpSecretResolver::new("http://[::1]:8200", "tok", "secret").is_ok());
+        for bad in [
+            "http://openbao:8200",
+            "http://localhost:8200",
+            "http://10.0.0.5:8200",
+            "https://user:pass@openbao.internal:8200",
+            "https://openbao.internal:8200?foo=bar",
+            "https://openbao.internal:8200#frag",
+            "ftp://openbao.internal:8200",
+        ] {
+            assert!(
+                VaultHttpSecretResolver::new(bad, "tok", "secret").is_err(),
+                "expected rejection for {bad}"
+            );
+        }
     }
 }

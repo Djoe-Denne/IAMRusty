@@ -27,8 +27,8 @@ pub const SERVICE_PREFIX: &str = "/hive";
 ///
 /// `RustyCog` installs authentication and permission guards outside `scoped`.
 /// The application supplies the shared budget through a router extension.
-/// Both invitation acceptance routes require an authenticated principal and
-/// charge inside their commands after recipient verification.
+/// The invitation acceptance route requires an authenticated principal and
+/// charges inside its command after recipient verification.
 pub fn create_router(state: AppState) -> Router {
     let builder = RouteBuilder::new(state)
         .health_check()
@@ -137,8 +137,6 @@ fn with_invitation_routes(builder: RouteBuilder) -> RouteBuilder {
             post(accept_invitation_json)
                 .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(1024)),
         )
-        .authenticated()
-        .post("/api/invitations/{token}/accept", accept_invitation)
         .authenticated()
 }
 

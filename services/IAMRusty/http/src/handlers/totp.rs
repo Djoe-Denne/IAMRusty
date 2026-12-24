@@ -59,9 +59,15 @@ pub struct ConfirmRequest {
 }
 
 pub async fn begin(
+    headers: axum::http::HeaderMap,
     owner: PlatformUser,
     Extension(login): Extension<Arc<dyn LoginUseCase>>,
 ) -> Result<impl IntoResponse, AuthError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::ChangeMfaOrRecoveryFactors,
+    )
+    .map_err(AuthError::StepUpRequired)?;
     let enrollment = login
         .begin_totp(owner.user_id)
         .await
@@ -77,10 +83,16 @@ pub async fn begin(
 }
 
 pub async fn confirm(
+    headers: axum::http::HeaderMap,
     owner: PlatformUser,
     Extension(login): Extension<Arc<dyn LoginUseCase>>,
     request: Result<Json<ConfirmRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, AuthError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::ChangeMfaOrRecoveryFactors,
+    )
+    .map_err(AuthError::StepUpRequired)?;
     let Json(request) = request.map_err(|_| invalid_confirmation())?;
     if request.current_password.len() > 4096
         || request.current_password.trim().is_empty()
@@ -105,10 +117,16 @@ pub async fn confirm(
 }
 
 pub async fn cancel(
+    headers: axum::http::HeaderMap,
     owner: PlatformUser,
     Extension(login): Extension<Arc<dyn LoginUseCase>>,
     Path(enrollment_id): Path<Uuid>,
 ) -> Result<StatusCode, AuthError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::ChangeMfaOrRecoveryFactors,
+    )
+    .map_err(AuthError::StepUpRequired)?;
     login
         .cancel_totp(owner.user_id, enrollment_id)
         .await

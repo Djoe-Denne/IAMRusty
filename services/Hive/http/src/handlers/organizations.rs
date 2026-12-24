@@ -147,8 +147,13 @@ pub async fn update_organization(
 pub async fn delete_organization(
     State(state): State<AppState>,
     Path(organization_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthPrincipal,
 ) -> Result<Json<()>, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::DeleteOrArchiveOrganization,
+    )?;
     tracing::info!("Deleting organization: {}", organization_id);
 
     let command = DeleteOrganizationCommand::new(organization_id.id(), auth_user.principal.subject)

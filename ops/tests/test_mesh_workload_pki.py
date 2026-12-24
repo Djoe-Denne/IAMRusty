@@ -109,6 +109,16 @@ class MeshWorkloadPkiTests(unittest.TestCase):
             self.assertTrue(any(line.startswith("verify ") and "-purpose " + purpose in line for line in calls))
         self.assertEqual((self.mesh / "ca.key").read_text(), "unchanged")
         self.assertEqual((self.mesh / "ca.crt").read_text(), "unchanged")
+        for svc, extra in (
+            ("iam-service", "DNS:iam.aiforall-platform.svc.cluster.local"),
+            ("hive-service", "DNS:hive.aiforall-platform.svc.cluster.local"),
+            ("telegraph-service", "DNS:telegraph.aiforall-platform.svc.cluster.local"),
+            ("manifesto-service", "DNS:manifesto.aiforall-platform.svc.cluster.local"),
+            ("ext-authz", "DNS:ext-authz.aiforall-gateway.svc.cluster.local"),
+        ):
+            lines = (self.mesh / f"{svc}.crt").read_text().splitlines()
+            self.assertIn(f"subjectAltName=DNS:{svc},DNS:localhost,IP:127.0.0.1,{extra}", lines)
+            self.assertIn("extendedKeyUsage=serverAuth,clientAuth", lines)
 
     def test_half_life_and_old_day_based_leaf_force_renewal_without_rekeying(self):
         for age, lifetime, renew in ((1799, 3600, False), (1800, 3600, True), (900, 1800, True),

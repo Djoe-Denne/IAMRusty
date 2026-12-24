@@ -22,10 +22,20 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: enroll
           image: j3-enroll:local
           imagePullPolicy: Never
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
           env:
             - name: PROJECT_ID
               valueFrom:
@@ -46,7 +56,8 @@ spec:
           args:
             - |
               set -eu
-              ENROLL_URL="http://oodhive-monolith.aiforall-gateway.svc.cluster.local:8080/lazaret/enroll"
+              CA_CERT="/var/run/lazaret-ca/ca.crt"
+              ENROLL_URL="https://oodhive-monolith.aiforall-gateway.svc.cluster.local:8443/lazaret/enroll"
               SESSION_URL="https://oodhive-monolith.aiforall-gateway.svc.cluster.local:8443/lazaret/session"
               INVOKE_URL="https://oodhive-monolith.aiforall-gateway.svc.cluster.local:8443/lazaret/invoke?project_id=${PROJECT_ID}"
               INSTANCE="$(cat /proc/sys/kernel/random/uuid)"
@@ -57,7 +68,7 @@ spec:
               CSR_JSON=$(awk 'BEGIN{printf "\""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0} END{printf "\""}' /tmp/csr.pem)
               BODY=$(printf '{"csr_pem":%s,"instance":"%s","binding":"%s","release":"%s","generation":1,"grant_revision":1,"project_id":"%s"}' \
                 "$CSR_JSON" "$INSTANCE" "$BINDING" "$RELEASE" "$PROJECT_ID")
-              enroll_code=$(curl -sS --connect-timeout 5 --max-time 30 -o /tmp/enroll.body -w "%{http_code}" -X POST "$ENROLL_URL" \
+              enroll_code=$(curl -sS --cacert "$CA_CERT" --connect-timeout 5 --max-time 30 -o /tmp/enroll.body -w "%{http_code}" -X POST "$ENROLL_URL" \
                 -H "Content-Type: application/json" --data "$BODY" || true)
               echo "ENROLL HTTP $enroll_code"
               echo "ENROLL BODY $(cat /tmp/enroll.body 2>/dev/null || true)"
@@ -69,9 +80,9 @@ spec:
               test -s /tmp/cert.pem
               grep -q "BEGIN CERTIFICATE" /tmp/cert.pem
 
-              session_code=$(curl -sS --connect-timeout 5 --max-time 30 -o /tmp/session.body -w "%{http_code}" \
+              session_code=$(curl -sS --cacert "$CA_CERT" --connect-timeout 5 --max-time 30 -o /tmp/session.body -w "%{http_code}" \
                 -X POST "$SESSION_URL" \
-                --cert /tmp/cert.pem --key /tmp/key.pem -k || true)
+                --cert /tmp/cert.pem --key /tmp/key.pem || true)
               echo "SESSION HTTP $session_code"
               echo "SESSION BODY $(cat /tmp/session.body 2>/dev/null || true)"
               if [ "$session_code" != "200" ]; then
@@ -83,11 +94,11 @@ spec:
 
               INVOKE_BODY=$(printf '{"binding_id":"%s","operation_id":"%s","operation":"kv.get","params":{"key":"j3-probe"}}' \
                 "$BINDING" "$OP_ID")
-              invoke_code=$(curl -sS --connect-timeout 5 --max-time 30 -o /tmp/invoke.body -w "%{http_code}" \
+              invoke_code=$(curl -sS --cacert "$CA_CERT" --connect-timeout 5 --max-time 30 -o /tmp/invoke.body -w "%{http_code}" \
                 -X POST "$INVOKE_URL" \
                 -H "Content-Type: application/json" \
                 -H "Authorization: Bearer ${TOKEN}" \
-                --data "$INVOKE_BODY" -k || true)
+                --data "$INVOKE_BODY" || true)
               echo "INVOKE HTTP $invoke_code"
               echo "INVOKE BODY $(cat /tmp/invoke.body 2>/dev/null || true)"
               case "$invoke_code" in
@@ -103,8 +114,15 @@ spec:
               }
               echo "OK enroll+session+invoke (HTTP $invoke_code, reference-kv hostname)"
               exit 0
+          volumeMounts:
+            - name: lazaret-ca
+              mountPath: /var/run/lazaret-ca
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -112,3 +130,12 @@ spec:
             runAsGroup: 65534
             seccompProfile:
               type: RuntimeDefault
+      volumes:
+        - name: lazaret-ca
+          secret:
+            secretName: lazaret-workload-ca
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi

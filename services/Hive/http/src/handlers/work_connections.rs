@@ -315,6 +315,14 @@ async fn dispatch(
     }
     let bytes = to_bytes(body, 4096).await.map_err(|_| BAD)?;
     let request = input(action, &scope, &parts.headers, &bytes)?;
+    if !matches!(action, Action::List | Action::Get | Action::Receipt) {
+        if let Some(resp) = crate::error::step_up_denial(
+            &parts.headers,
+            browser_session_proof::step_up::HighBlastRadiusAction::EnterpriseDirectoryMutation,
+        ) {
+            return Ok(resp);
+        }
+    }
     let command = AdministerWorkConnections::new(scope.organization, actor.principal, request);
     let result = state
         .command_service

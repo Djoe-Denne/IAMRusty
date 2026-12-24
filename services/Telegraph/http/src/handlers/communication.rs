@@ -8,6 +8,7 @@ use telegraph_domain::CommunicationMode;
 
 /// Request to send a message via HTTP API
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SendMessageRequest {
     /// Recipient information
     pub recipient: ApiRecipient,
@@ -22,6 +23,7 @@ pub struct SendMessageRequest {
 
 /// API recipient information
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApiRecipient {
     /// User ID (if known)
     pub user_id: Option<Uuid>,
@@ -37,7 +39,7 @@ pub struct ApiRecipient {
 
 /// API message content
 #[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ApiMessageContent {
     /// Email message
     Email {

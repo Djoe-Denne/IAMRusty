@@ -100,6 +100,7 @@ impl ReplicaSource for PostgresReplica {
                     public_jwk: row.try_get("public_jwk").ok()?,
                     expires_at: row.try_get("expires_at").ok()?,
                     idle_expires_at: row.try_get("idle_expires_at").ok()?,
+                    step_up_verified_at: row.try_get("step_up_verified_at").ok()?,
                 },
                 row.try_get("terminated").ok()?,
             )),

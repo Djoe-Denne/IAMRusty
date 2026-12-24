@@ -14,15 +14,15 @@ sources:
   - services/Lazaret/tests/apparatus_p3_t11b_session_mtls.rs
   - services/Lazaret/tests/apparatus_p3_t12_openbao.rs
   - services/Lazaret/tests/apparatus_p3_t13_ca_persist.rs
+  - projects/aiforall/references/security-hardening-core-and-kind-20261224.md
 summary: >-
-  BC P3 Implemented T1–T14b (A-DEC 2026-09-20). Hors-jalon encore ouverts :
-  APP-05, 0006 G/E, pas K8s, pas de 2e protocole.
+  Lazaret P3 capability boundary (T1-T14b) with 2026-12-24 fail-closed enrollment, mTLS operator nonces, and HTTPS-only Vault secret resolution.
 provenance:
-  extracted: 0.84
-  inferred: 0.12
+  extracted: 0.86
+  inferred: 0.1
   ambiguous: 0.04
 created: 2026-09-17T10:55:00Z
-updated: 2026-09-20T15:55:00Z
+updated: 2026-12-24
 ---
 
 # Lazaret
@@ -47,6 +47,7 @@ Préfixe HTTP : `/lazaret`. Compose : hôte **8084** (`8084:8080`). TLS compose 
 - Grants, consentement, KV, secrets-by-ref, proxy nommé, invoke : [[projects/lazaret/concepts/grants-secrets-and-named-proxy]]. T12 OpenBao **produit** ; T6 IT reste wiremock.
 - Tests T3–T13 sous `Lazaret/tests/apparatus_p3_t*.rs`. T8 `kv_purge` landé `f0cf1d2`. T10 landé `9e85edd`. T11b `d605377`. T12 `4e645d5`. T13 `311e0ab`. Skill : [[projects/lazaret/skills/running-apparatus-p3-tests]].
 - T14b mesh HTTPS Hive–IAM–Telegraph : [[projects/aiforall/concepts/https-platform-mesh]] (`a27ea5b`).
+- 2026-12-24 hardening ([[projects/aiforall/references/security-hardening-core-and-kind-20261224|Core & Kind Security Hardening Wave]]): enrollment now fails closed when `RUN_ENV` is unset, defaults to standard Kubernetes `TokenReview` fields (`authentication.k8s.io/v1`, `authentication.kubernetes.io/pod-uid`), registers single-use operator nonces via mTLS `PeerSanGuard` on `POST /lazaret/internal/enrollment-nonces` (rejecting `envoy-mesh`), and enforces HTTPS on `VaultHttpSecretResolver`.
 
 ## Ce qui reste hors-jalon
 

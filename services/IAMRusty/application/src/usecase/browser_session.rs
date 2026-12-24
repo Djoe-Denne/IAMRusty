@@ -385,6 +385,55 @@ impl BrowserSessionUseCase {
         }
     }
 
+    /// Refresh `step_up_verified_at` via an active TOTP authenticator code.
+    ///
+    /// # Errors
+    /// Rejects invalid codes, throttling, expired sessions, or unavailable writers.
+    pub async fn step_up_totp(
+        &self,
+        reference: &str,
+        proof: &str,
+        code: &str,
+        replicated: bool,
+    ) -> Result<chrono::DateTime<chrono::Utc>, BrowserSessionError> {
+        writer_budget(
+            self.store
+                .complete_step_up_totp(reference, proof, code, replicated),
+        )
+        .await
+    }
+
+    /// Refresh `step_up_verified_at` via current password for accounts without TOTP.
+    ///
+    /// # Errors
+    /// Rejects accounts with TOTP enabled, wrong credentials, or session mismatches.
+    pub async fn step_up_password(
+        &self,
+        reference: &str,
+        proof: &str,
+        email: &str,
+        password: &str,
+        replicated: bool,
+    ) -> Result<chrono::DateTime<chrono::Utc>, BrowserSessionError> {
+        let (grant, deadline) =
+            writer_budget(self.store.authorize_step_up(reference, proof, replicated)).await?;
+        let snapshot = self
+            .login
+            .prepare_browser_password(email, password)
+            .await
+            .map_err(|err| match err {
+                LoginError::InvalidCredentials | LoginError::UserNotFound => {
+                    BrowserSessionError::InvalidCredentials
+                }
+                _ => BrowserSessionError::Unavailable,
+            })?;
+        writer_budget(
+            self.store
+                .commit_step_up_password(&grant, &snapshot, deadline),
+        )
+        .await
+    }
+
     /// Finish an already linked provider flow without issuing platform tokens.
     ///
     /// # Errors

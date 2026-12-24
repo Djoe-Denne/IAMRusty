@@ -55,6 +55,7 @@ spec:
             - {name: trust, mountPath: /trust}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
         {{- if $oauthOpenBao }}
         - {{ include "kind-minimal.oauth-agent" $root | nindent 10 | trim }}
@@ -129,6 +130,7 @@ spec:
           {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           resources:
             {{- if eq $name "iam" }}
@@ -147,6 +149,7 @@ spec:
             {{- end }}
             - {name: certs, mountPath: /app/certs, readOnly: true}
             - {name: trust, mountPath: /app/trust, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
             {{- if eq $app.target "lazaret" }}
             - {name: identity-ca, mountPath: /app/identity-ca, readOnly: true}
             {{- end }}
@@ -159,6 +162,7 @@ spec:
             {{- end }}
       volumes:
         - {name: trust, emptyDir: {medium: Memory}}
+        - {name: tmp, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
         {{- if $app.configPath }}
         - name: config
           secret: {secretName: "kind-local-{{ $name }}-config", defaultMode: 0440}

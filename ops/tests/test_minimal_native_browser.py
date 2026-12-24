@@ -22,6 +22,12 @@ class NativeBrowserDeclarationsTests(unittest.TestCase):
         for name, pod in pods.items():
             mounted = [v.get("secret", {}).get("secretName") for v in pod.get("volumes", [])]
             self.assertEqual("kind-local-iam-config" in mounted, name == "iam")
+            for container in pod["containers"] + pod.get("initContainers", []):
+                self.assertIs(
+                    container["securityContext"].get("readOnlyRootFilesystem"),
+                    True,
+                    f"{name}/{container['name']} must enforce readOnlyRootFilesystem",
+                )
 
     def test_oauth_uses_a_scoped_token_file_without_generated_service_env(self):
         objects = self.render(

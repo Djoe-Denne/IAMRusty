@@ -176,6 +176,16 @@ try {
     Secret 'postgres-credentials' @("password=$(Join-Path $private 'postgres.password')") -OnlyMissing
     LeafSecret 'postgres-server-tls' 'mesh/postgres'
     LeafSecret 'redis-server-tls' 'mesh/redis'
+    $redisProbePath = Join-Path $private 'redis-probe.password'
+    $redisAclPath = Join-Path $private 'redis-users.acl'
+    if (-not (Test-Path -LiteralPath $redisAclPath)) {
+        $probeBytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($probeBytes)
+        $probePw = ([System.BitConverter]::ToString($probeBytes) -replace '-', '').ToLowerInvariant()
+        Set-Content -LiteralPath $redisProbePath -Value $probePw -NoNewline
+        Set-Content -LiteralPath $redisAclPath -Value "user default off`nuser probe on >$probePw resetkeys resetchannels -@all +hello +ping`n" -NoNewline
+    }
+    Secret 'redis-acls' @("users.acl=$redisAclPath", "probe-password=$redisProbePath") -OnlyMissing
     CreateData 'postgres' 'postgres.yaml' 'postgres.create=true'
     CreateData 'redis' 'redis.yaml' 'redis.create=true'
     $null = K rollout status deployment/postgres --timeout=240s
