@@ -585,6 +585,8 @@ def _select_ops_test_files(root: Path, changed: Sequence[str], *, run_all: bool 
             selected.update({"ops/tests/test_staged_inventory.py", "ops/tests/test_ci_budget.py"})
         elif rel in ("ops/ci/pr_scope.py", "ops/ci/reports.py"):
             selected.add("ops/tests/test_pr_scope.py")
+        elif rel == "ops/ci/artifact_download.py":
+            selected.add("ops/tests/test_artifact_download.py")
         elif rel == ".cargo/config.toml" or rel.startswith(".github/workflows/ci.yml"):
             selected.update({"ops/tests/test_clippy_profile.py", "ops/tests/test_infra_static.py"})
         elif rel.startswith("ops/deploy/production-images/"):

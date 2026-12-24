@@ -4,10 +4,24 @@
                   "total_sources_ingested":  1424,
                   "total_pages":  384,
                   "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Updated on 2026-12-23 with PR #183 security review hardening reference.",
-                  "last_commit_synced":  "8312e0c9"
+                  "last_commit_synced":  "b8e4a926"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261224_ci_parallel_k6_and_anti500": {
+                                          "at": "2026-12-24",
+                                          "source_commit": "b8e4a926990236036e4327e76b21c2f478a73655",
+                                          "scope": "PR #184 (selective offline Goja DPoP preflight guard, work-ldap.js 503 retry, automatic parallel PR k6-e2e in ci.yml) and direct master anti-500 artifact download deduplication/retry (ops/ci/artifact_download.py & artifacts.py).",
+                                          "pages_created": [],
+                                          "pages_updated": [
+                                              "index.md",
+                                              "log.md",
+                                              "projects/aiforall/aiforall.md",
+                                              "projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md",
+                                              "projects/aiforall/references/security-review-hardening-20261223.md"
+                                          ],
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261223_security_review_hardening": {
                                           "at": "2026-12-23",
                                           "source_commit": "8312e0c9e93ca346a6e1e9e886662096d2a4c5c3",

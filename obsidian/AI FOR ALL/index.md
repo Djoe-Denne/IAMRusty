@@ -9,7 +9,7 @@ provenance:
   extracted: 0.92
   inferred: 0.07
   ambiguous: 0.01
-updated: 2026-12-23
+updated: 2026-12-24
 sources:
   - projects/aiforall/references/security-review-hardening-20261223.md
   - projects/aiforall/product-evidence/enterprise-access-and-protection.md
@@ -62,7 +62,7 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 ## Delivery and operations
 
 - [[projects/aiforall/references/security-review-hardening-20261223|Post-Fortress Security Review Hardening (PR #183 & rustycog #14)]] — Kind v1.37.0, Rust/rustycog `v0.1.1-security.1`, FIPS 204/205 PQ crypto, strict DPoP `payload_hash`, Web/MV3/Tauri hardening, supply-chain CI gate, and the Goja single-serialization k6 lesson.
-- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI Test Orchestration Framework and Attested Artifact Custody]] — Why oodhive uses a custom receipt-driven CI/k6 test framework instead of `actions/cache` or `cargo-nextest`, how four artifact families verify digests before unzipping, and how `ops/ci/budget_check.py` enforces shard budgets.
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI Test Orchestration Framework and Attested Artifact Custody]] — Why oodhive uses a custom receipt-driven CI/k6 test framework, how four artifact families verify digests before unzipping (with anti-500 deduplicated retries via `ops/ci/artifact_download.py`), automatic parallel PR `k6-e2e`, selective offline Goja preflight guards, and `ops/ci/budget_check.py`.
 - [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|k6 5-Shard Rebalance, Local-Daemon Packaging & Mechanical CI Budget Gate (PR #158)]] — 5-shard k6 E2E matrix (4/5 shards 9m49s–11m06s), `--local-daemon` + parallel unpack (1m54s–2m16s), standalone shared custody fixture, `mergeable: null` retry, and `ops/ci/budget_check.py` gate.
 - [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|CI Acceleration P1–P6 & Hosted Benchmark (PR #157)]] — Flattened DAG, weighted LPT sharding, `[profile.dev.package]` crypto (`SessionCheckpoint` 50 ms spacing catch), attested `base.sha` Clippy reuse, 3-shard Kind E2E, and 28m → 17m28s full-run benchmark.
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI Flakiness Root Causes and Sonar Remediation (PR #149 & rustycog #9)]] — Forensic analysis of k6 rate-limit/spacing flakes, LocalStack SQS exit 245, vitest-v8 negative BRDA, and Sonar S3699/Web coverage fixes.

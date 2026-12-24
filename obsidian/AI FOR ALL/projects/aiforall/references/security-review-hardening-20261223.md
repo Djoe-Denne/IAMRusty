@@ -14,7 +14,7 @@ provenance:
   inferred: 0.1
   ambiguous: 0.02
 created: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # Post-Fortress Security Review Hardening (PR #183 & rustycog #14)
@@ -48,6 +48,13 @@ All static, unit, SAST, SonarCloud, and hosted Kind k6 E2E shard checks were ver
 - **CI (`51414432246`):** 57/57 jobs PASS, SonarCloud Quality Gate PASSED, Playwright Web E2E 4/4 PASS.
 - **Security workflows:** `CodeQL Rust` (`51414432110`) PASS, `CodeQL automation` (`51414432055`) PASS, `Supply-chain and security policy checks` (`51414432045`) PASS, `Workflow security` (`51414432035`) PASS.
 - **Hosted Kind k6 E2E (`51417941428`):** All 6/6 shards PASS on `8312e0c9` — `browser-account`, `browser-protection`, `transport-oauth`, `enterprise-ad`, and `enterprise-custody` (178/178 checks) passed on attempt 1; `enterprise-ldap` (217/217 checks) passed on attempt 3 after two transient runner/setup blips. Note: `Merge Kind shards` enforces same-attempt artifact custody (`*-<run_id>-<attempt>`), so a `--failed` partial rerun on attempt 3 does not re-download attempt-1 shard artifacts even when all 6 shards succeeded on the same commit.
+
+## Follow-up CI & Preflight Hardening (PR #184 & Master Anti-500 Patch)
+
+- **Fast offline Goja DPoP guard (`PR #184`, commit `b8e4a926`):** Added `ops/tests/k6/tests/test_goja_dpop_protocol.py` (~1.5s, zero Docker/Kind) running the real local `k6` Goja runtime against a loopback stdlib verifier, wired selectively into `ops/ci/preflight.py` alongside `k6-node-tests` (~0.7s) only when `ops/tests/k6/`, `workers/ext-authz/`, `crates/browser-session-proof/`, or `services/IAMRusty/` changes.
+- **Eliminated `enterprise-ldap` transient 503 flake (`PR #184`):** Added a bounded 3×150ms `503` retry on `/iam/api/browser/session-challenge` inside `bound()` in `ops/tests/k6/scenarios/auth/work-ldap.js`, matching `browser-session.js`.
+- **Automatic parallel `k6-e2e` on internal PRs (`PR #184`):** Wired `ci.yml`, `k6-e2e.yml`, `artifacts.py`, `runtime.py`, and `campaign_browser.py` to start all six Kind k6 shards automatically in parallel with `web-e2e` and coverage once all five producer builds succeed on same-repo PRs targeting `master` (excluding forks, docs-only PRs, and Pages deployment).
+- **Resilient anti-500 artifact downloads (direct `master` patch, 2026-12-24):** Replaced bursty `actions/download-artifact` calls in `merge-coverage` with `ops/ci/artifact_download.py` (highest-attempt per-shard deduplication, `max_workers=2`, bounded backoff retry on GitHub Actions HTTP `500/502/503/504/429`, strict API `sha256:` digest and closed ZIP checks) and added bounded transient retry to `GitHub.download()` in `ops/tests/k6/ci/artifacts.py` while keeping admission queries single-shot.
 
 ## Related Pages
 

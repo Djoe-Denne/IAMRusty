@@ -50,7 +50,7 @@ provenance:
   inferred: 0.07
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # oodhive
@@ -117,6 +117,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Recent history
 
+- 2026-12-24 — PR #184 (`b8e4a926`) and the direct `master` anti-500 artifact patch added fast selective offline Goja/DPoP preflight guards (`~2.3s`, zero Docker/Kind), automatic parallel `k6-e2e` on same-repo PRs inside `ci.yml`, `work-ldap.js` `503` retry, and resilient per-shard deduplicated artifact downloads (`ops/ci/artifact_download.py`). See [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI and test evidence]] and [[projects/aiforall/references/security-review-hardening-20261223|Post-Fortress Security Review Hardening]].
 - 2026-12-23 — [[projects/aiforall/references/security-review-hardening-20261223|PR #183 & rustycog PR #14 (v0.1.1-security.1)]] closed the post-Fortress Kind, Rust, and TypeScript/MV3 security review + counter-review (CI 57/57 + SonarCloud + CodeQL Rust + 6/6 hosted Kind k6 shards verified on `8312e0c9`).
 - 2026-12-20 — PRs #153–156 delivered work federation, managed access, organization project protection and the independent IAM password authority. The [delivery record](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/contracts/enterprise-delivery.md) distinguishes tested revisions, simulated visual reviews and outstanding Microsoft and independent service coverage.
 - [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01]] — PR #132 delivered the first LDAP journey through the compiled Web application. The same session passed MFA and demonstrated both an allowed and a denied organization read.

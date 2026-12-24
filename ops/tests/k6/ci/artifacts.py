@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -139,16 +140,29 @@ class GitHub:
             require(bool(result[key]), "API_LIST_INCOMPLETE")
         raise Refused("API_LIST_INCOMPLETE")
 
-    def download(self, item, path):
-        digest = hashlib.sha256()
-        count = 0
-        with self.open(f"actions/artifacts/{item['id']}/zip") as source, Path(path).open("xb") as target:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                count += len(chunk)
-                require(count <= MAX_DOWNLOAD, "ARTIFACT_DOWNLOAD_LIMIT")
-                digest.update(chunk)
-                target.write(chunk)
-        require("sha256:" + digest.hexdigest() == item["digest"], "ARTIFACT_API_DIGEST_MISMATCH")
+    def download(self, item, path, *, sleep=time.sleep):
+        transient = {"API_HTTP_429", "API_HTTP_500", "API_HTTP_502", "API_HTTP_503", "API_HTTP_504",
+                     "API_TRANSPORT_UNAVAILABLE"}
+        delays = (2.0, 5.0)
+        target_path = Path(path)
+        for attempt in range(len(delays) + 1):
+            digest = hashlib.sha256()
+            count = 0
+            try:
+                with self.open(f"actions/artifacts/{item['id']}/zip") as source, target_path.open("xb") as target:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        count += len(chunk)
+                        require(count <= MAX_DOWNLOAD, "ARTIFACT_DOWNLOAD_LIMIT")
+                        digest.update(chunk)
+                        target.write(chunk)
+                require("sha256:" + digest.hexdigest() == item["digest"], "ARTIFACT_API_DIGEST_MISMATCH")
+                return
+            except Refused as error:
+                if str(error) in transient and attempt < len(delays):
+                    target_path.unlink(missing_ok=True)
+                    sleep(delays[attempt])
+                    continue
+                raise
 
 
 def unwrap_zip(path, destination):

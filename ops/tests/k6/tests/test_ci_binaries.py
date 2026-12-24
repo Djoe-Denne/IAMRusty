@@ -405,6 +405,29 @@ class ArtifactTrustTests(unittest.TestCase):
             with self.assertRaises(b.Refused):
                 github.download({"id": 1, "digest": "sha256:" + "0" * 64}, Path(directory) / "file")
 
+    def test_download_retries_transient_500_without_retrying_digest_mismatch(self):
+        from urllib.error import HTTPError
+        payload = b"verified archive"
+        digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+        attempts = {"count": 0}
+        sleeps = []
+
+        class FlakyOpener:
+            def open(self, request, timeout):
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    raise HTTPError("private-url", 500, "transient", {}, io.BytesIO(b""))
+                return io.BytesIO(payload)
+
+        github = a.GitHub("owner/repo", "test-token-not-exported")
+        github.opener = FlakyOpener()
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "bundle.zip"
+            github.download({"id": 7, "digest": digest}, out, sleep=sleeps.append)
+            self.assertEqual(out.read_bytes(), payload)
+            self.assertEqual(attempts["count"], 2)
+            self.assertEqual(sleeps, [2.0])
+
     def test_api_diagnostic_is_closed_and_does_not_repeat_an_admission(self):
         from urllib.error import HTTPError, URLError
         github = a.GitHub("owner/repo", "test-token-not-exported")
