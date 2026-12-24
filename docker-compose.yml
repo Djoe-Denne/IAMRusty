@@ -15,7 +15,7 @@ services:
   postgres:
     image: postgres:15-alpine
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_PASSWORD: postgres
       POSTGRES_USER: postgres
@@ -53,9 +53,9 @@ services:
   openfga:
     image: openfga/openfga:latest
     ports:
-      - "8090:8080"   # HTTP API (avoids 8080 used by iam-service)
-      - "8091:8081"   # gRPC API (avoids 8081 used by telegraph-service)
-      - "3000:3000"   # Playground UI
+      - "127.0.0.1:8090:8080"   # HTTP API (avoids 8080 used by iam-service)
+      - "127.0.0.1:8091:8081"   # gRPC API (avoids 8081 used by telegraph-service)
+      - "127.0.0.1:3000:3000"   # Playground UI
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
       OPENFGA_DATASTORE_URI: postgres://postgres:postgres@postgres:5432/openfga_dev?sslmode=disable
@@ -76,7 +76,7 @@ services:
   localstack:
     image: localstack/localstack:3.0.2
     ports:
-      - "4566:4566"
+      - "127.0.0.1:4566:4566"
     environment:
       - SERVICES=sqs
       - DEBUG=1
@@ -104,7 +104,7 @@ services:
   openbao:
     image: openbao/openbao:2.6.2
     ports:
-      - "8200:8200"
+      - "127.0.0.1:8200:8200"
     cap_add:
       - IPC_LOCK
     environment:
@@ -173,8 +173,8 @@ services:
       context: .
       dockerfile: services/IAMRusty/Dockerfile
     ports:
-      - "8080:8080"   # HTTP port
-      - "8443:8443"   # HTTPS
+      - "127.0.0.1:8080:8080"   # HTTP port
+      - "127.0.0.1:8443:8443"   # HTTPS
     env_file:
       - path: services/IAMRusty/.env
         required: false
@@ -230,8 +230,8 @@ services:
       context: .
       dockerfile: services/Telegraph/Dockerfile
     ports:
-      - "8081:8080"   # HTTP port (different from IAM to avoid conflicts)
-      - "8444:8443"   # HTTPS
+      - "127.0.0.1:8081:8080"   # HTTP port (different from IAM to avoid conflicts)
+      - "127.0.0.1:8444:8443"   # HTTPS
     env_file:
       - path: services/Telegraph/.env
         required: false
@@ -266,8 +266,8 @@ services:
       context: .
       dockerfile: services/Hive/Dockerfile
     ports:
-      - "8082:8080"   # HTTP port
-      - "8445:8443"   # HTTPS
+      - "127.0.0.1:8082:8080"   # HTTP port
+      - "127.0.0.1:8445:8443"   # HTTPS
     environment:
       - RUN_ENV=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/hive_dev
@@ -298,8 +298,8 @@ services:
       context: .
       dockerfile: services/Manifesto/Dockerfile
     ports:
-      - "8083:8080"   # HTTP port
-      - "8448:8443"   # HTTPS
+      - "127.0.0.1:8083:8080"   # HTTP port
+      - "127.0.0.1:8448:8443"   # HTTPS
     environment:
       - RUN_ENV=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/manifesto_dev
@@ -330,7 +330,7 @@ services:
       context: .
       dockerfile: services/Lazaret/Dockerfile
     ports:
-      - "8084:8080"   # HTTPS (tls_port 8080)
+      - "127.0.0.1:8084:8080"   # HTTPS (tls_port 8080)
     environment:
       - RUN_ENV=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/lazaret_dev
@@ -363,8 +363,8 @@ services:
       context: .
       dockerfile: services/OAuthConnect/Dockerfile
     ports:
-      - "8085:8080"   # HTTP
-      - "8446:8443"   # HTTPS
+      - "127.0.0.1:8085:8080"   # HTTP
+      - "127.0.0.1:8446:8443"   # HTTPS
     environment:
       - RUN_ENV=development
     volumes:
@@ -503,10 +503,11 @@ services:
       dockerfile: workers/ext-authz/Dockerfile
     ports:
       # Host 8090 is OpenFGA HTTP; keep Check internal-first, publish 8092 if needed.
-      - "8092:8090"
+      - "127.0.0.1:8092:8090"
     environment:
       - PORT=8090
       - EXT_AUTHZ_AUDIENCE=aiforall
+      - EXT_AUTHZ_PLATFORM_ISSUER=http://127.0.0.1:8080/iam
       - EXT_AUTHZ_JWKS_URL=https://iam-service:8443/iam/.well-known/jwks.json
       - EXT_AUTHZ_TLS_CERT=/app/certs/ext-authz.crt
       - EXT_AUTHZ_TLS_KEY=/app/certs/ext-authz.key
@@ -534,7 +535,7 @@ services:
     profiles: ["mesh"]
     image: envoyproxy/envoy:v1.31-latest
     ports:
-      - "10000:10000"
+      - "127.0.0.1:10000:10000"
     volumes:
       - ./ops/deploy/mesh/envoy.yaml:/etc/envoy/envoy.yaml:ro
       - ./ops/certs/platform-mesh:/etc/envoy/certs:ro

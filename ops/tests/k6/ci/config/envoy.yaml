@@ -96,7 +96,7 @@ static_resources:
                           typed_per_filter_config: *public_route
                         # Keep the browser and GitHub groups below Envoy's RE2 program size limit.
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout|authenticator|complete|signup(/complete)?)$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout|step-up|authenticator|complete|signup(/complete)?)$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
@@ -280,7 +280,7 @@ static_resources:
                             patterns: [{exact: authorization}, {exact: cookie}, {exact: dpop}, {exact: origin}, {exact: sec-fetch-site}]
                         authorization_response:
                           allowed_upstream_headers:
-                            patterns: [{exact: x-principal-iss}, {exact: x-principal-sub}, {exact: x-principal-browser-session}]
+                            patterns: [{exact: x-principal-iss}, {exact: x-principal-sub}, {exact: x-principal-browser-session}, {exact: x-principal-step-up-verified-at}]
                   - name: envoy.filters.http.router
                     typed_config:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router

@@ -59,6 +59,7 @@ class CiRenderTests(unittest.TestCase):
                 spec = deployment["spec"]["template"]["spec"]
                 if not mail or deployment["metadata"]["name"] != prefix + "-iam":
                     self.assertNotIn("IAM_DELIVERY_PUBLIC_KEY", str(spec))
+                    self.assertNotIn("IAM_INTERNAL_TELEGRAPH_SAN", str(spec))
                     self.assertNotIn(prefix + "-reset-delivery", str(spec))
                     continue
                 main, = spec["containers"]
@@ -66,6 +67,8 @@ class CiRenderTests(unittest.TestCase):
                 self.assertEqual(env["IAM_DELIVERY_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"],
                                  {"name": prefix + "-delivery-public", "key": "key"})
                 self.assertEqual(env["IAM_RESET_DELIVERY_TOKEN_FILE"]["value"], "/app/reset/token")
+                self.assertEqual(env["IAM_INTERNAL_TELEGRAPH_SAN"]["valueFrom"]["secretKeyRef"],
+                                 {"name": prefix + "-iam-env", "key": "IAM_INTERNAL_TELEGRAPH_SAN"})
                 self.assertIn({"name": "reset", "mountPath": "/app/reset", "readOnly": True}, main["volumeMounts"])
                 reset, = [v for v in spec["volumes"] if v["name"] == "reset"]
                 self.assertEqual(reset["secret"], {"secretName": prefix + "-reset-delivery", "defaultMode": 0o440})

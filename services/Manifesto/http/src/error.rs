@@ -1,7 +1,10 @@
 use axum::{
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
+};
+use browser_session_proof::step_up::{
+    check_header_step_up, HighBlastRadiusAction, StepUpRequiredError, STEP_UP_VERIFIED_AT_HEADER,
 };
 use manifesto_application::organization_budget::Refusal;
 use rustycog::command::CommandError;
@@ -11,6 +14,7 @@ use serde_json::json;
 pub enum HttpError {
     OrganizationBudget(Refusal),
     ProtectionUnavailable,
+    StepUpRequired(StepUpRequiredError),
     BadRequest { message: String },
     Unauthorized { message: String },
     Forbidden { message: String },
@@ -30,6 +34,14 @@ impl IntoResponse for HttpError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Protected project unavailable".into(),
             ),
+            Self::StepUpRequired(err) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(err),
+                )
+                    .into_response();
+            }
             Self::BadRequest { message } => (StatusCode::BAD_REQUEST, message),
             Self::Unauthorized { message } => (StatusCode::UNAUTHORIZED, message),
             Self::Forbidden { message } => (StatusCode::FORBIDDEN, message),
@@ -51,6 +63,23 @@ impl IntoResponse for HttpError {
 
         (status, body).into_response()
     }
+}
+
+/// Enforce `< 300 s` step-up freshness on high-blast-radius Manifesto mutations.
+///
+/// # Errors
+/// Returns [`HttpError::StepUpRequired`] when browser step-up proof is missing or stale.
+pub(crate) fn require_step_up(
+    headers: &HeaderMap,
+    action: HighBlastRadiusAction,
+) -> Result<(), HttpError> {
+    let has_principal = headers.contains_key("x-principal-iss");
+    let count = headers.get_all(STEP_UP_VERIFIED_AT_HEADER).iter().count();
+    let raw = headers
+        .get(STEP_UP_VERIFIED_AT_HEADER)
+        .and_then(|v| v.to_str().ok());
+    check_header_step_up(action, has_principal, count, raw, chrono::Utc::now())
+        .map_err(HttpError::StepUpRequired)
 }
 
 /// Map `CommandError` to `HttpError`
@@ -119,5 +148,45 @@ mod tests {
             let text = String::from_utf8(body.to_vec()).unwrap();
             assert_eq!(text, r#"{"error":"Internal server error"}"#);
         }
+    }
+
+    #[tokio::test]
+    async fn step_up_required_error_emits_canonical_403_contract() {
+        use axum::http::{header, HeaderMap};
+        use browser_session_proof::step_up::{
+            HighBlastRadiusAction, STEP_UP_MAX_AGE_SECS, STEP_UP_REQUIRED_CODE,
+            STEP_UP_VERIFIED_AT_HEADER,
+        };
+
+        let direct = HeaderMap::new();
+        assert!(super::require_step_up(&direct, HighBlastRadiusAction::MakeProjectPublic).is_ok());
+
+        let mut fresh = HeaderMap::new();
+        fresh.insert(
+            "x-principal-iss",
+            "https://iam.example/iam".parse().expect("iss"),
+        );
+        fresh.insert(
+            STEP_UP_VERIFIED_AT_HEADER,
+            chrono::Utc::now().to_rfc3339().parse().expect("ts"),
+        );
+        assert!(super::require_step_up(&fresh, HighBlastRadiusAction::MakeProjectPublic).is_ok());
+
+        let mut stale = HeaderMap::new();
+        stale.insert(
+            "x-principal-iss",
+            "https://iam.example/iam".parse().expect("iss"),
+        );
+        let err = super::require_step_up(&stale, HighBlastRadiusAction::MakeProjectPublic)
+            .expect_err("missing step-up must deny");
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 1024).await.expect("bytes"))
+                .expect("json");
+        assert_eq!(body["error_code"], STEP_UP_REQUIRED_CODE);
+        assert_eq!(body["action"], "make_project_public");
+        assert_eq!(body["max_age_secs"], STEP_UP_MAX_AGE_SECS);
     }
 }

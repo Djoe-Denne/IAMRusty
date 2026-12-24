@@ -94,7 +94,7 @@ fn registered_routes(fallback: Option<SessionFallback>) -> Router {
         SessionCheckpoint::new(CHECKPOINT_TOKEN.into(), ORDINARY_TOKEN, |_| async { true })
             .expect("configure orthogonal checkpoint lane"),
     );
-    let builder = internal_routes(RouteBuilder::new(app_state()), fallback.map(Arc::new));
+    let builder = internal_routes(RouteBuilder::new(app_state()), fallback.map(Arc::new), None);
     Router::new().nest(
         SERVICE_PREFIX,
         builder
@@ -102,6 +102,50 @@ fn registered_routes(fallback: Option<SessionFallback>) -> Router {
             .layer(Extension(issuer))
             .layer(Extension(Some(checkpoint))),
     )
+}
+
+#[tokio::test]
+async fn internal_peer_san_guard_rejects_unverified_callers_even_with_valid_tokens() {
+    let peers = crate::InternalPeerSans {
+        hive: vec!["hive-service".into()],
+        ext_authz: vec!["ext-authz".into()],
+        telegraph: vec!["telegraph-service".into()],
+    };
+    let issuer = PlatformIssuer::new(ISSUER.to_owned()).expect("issuer");
+    let checkpoint = Arc::new(
+        SessionCheckpoint::new(CHECKPOINT_TOKEN.into(), ORDINARY_TOKEN, |_| async { true })
+            .expect("checkpoint"),
+    );
+    let app = Router::new().nest(
+        SERVICE_PREFIX,
+        internal_routes(
+            super::organization_signer_routes(RouteBuilder::new(app_state()), Some(&peers)),
+            None,
+            Some(&peers),
+        )
+        .into_router()
+        .layer(Extension(issuer))
+        .layer(Extension(Some(checkpoint))),
+    );
+    for (path, header_name, token) in [
+        (
+            "/iam/internal/auth/session-liveness/checkpoint",
+            "x-iam-checkpoint-token",
+            CHECKPOINT_TOKEN,
+        ),
+        (
+            "/iam/internal/organizations/00000000-0000-0000-0000-000000000001/signer/test",
+            ORDINARY_HEADER,
+            ORDINARY_TOKEN,
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(request(path, &[(header_name, token)], "{}".into()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");
+    }
 }
 
 fn current_query(subject: Uuid) -> Value {
@@ -173,7 +217,8 @@ async fn reserved_route_should_accept_the_opted_in_workload() {
     assert_eq!(view["user_id"], subject.to_string());
     assert_eq!(view["issuer"], ISSUER);
     assert_eq!(view["auth_epoch"], 7);
-    assert_eq!(view.as_object().unwrap().len(), 6);
+    assert!(view.get("step_up_verified_at").is_some());
+    assert_eq!(view.as_object().unwrap().len(), 7);
     assert_eq!(fixture.reserved.entries(), [subject]);
 }
 
@@ -228,6 +273,7 @@ impl ReservedSessionChecker for RecordingChecker {
             public_jwk: "{}".to_owned(),
             expires_at: now + chrono::TimeDelta::hours(12),
             idle_expires_at: now + chrono::TimeDelta::minutes(30),
+            step_up_verified_at: Some(now),
         }))
     }
 }

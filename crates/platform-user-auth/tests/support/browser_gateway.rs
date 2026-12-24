@@ -33,9 +33,21 @@ pub fn configure(auth: &mut AuthConfig) -> anyhow::Result<()> {
 }
 
 pub fn admitted(request: RequestBuilder, subject: Uuid) -> RequestBuilder {
-    request
+    admitted_with_step_up(request, subject, Some(chrono::Utc::now().timestamp()))
+}
+
+pub fn admitted_with_step_up(
+    request: RequestBuilder,
+    subject: Uuid,
+    step_up_unix_secs: Option<i64>,
+) -> RequestBuilder {
+    let builder = request
         .header("x-principal-iss", PLATFORM_ISSUER)
-        .header("x-principal-sub", subject.to_string())
+        .header("x-principal-sub", subject.to_string());
+    match step_up_unix_secs {
+        Some(ts) => builder.header("x-principal-step-up-verified-at", ts.to_string()),
+        None => builder,
+    }
 }
 
 /// Start an owned loopback listener and its matching gateway client.

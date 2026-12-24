@@ -15,6 +15,7 @@ manifesto-configuration = { path = "../configuration" }
 apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 
 # Shared crates
+browser-session-proof = { path = "../../../crates/browser-session-proof" }
 readiness = { path = "../../../crates/readiness" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
@@ -24,6 +25,7 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 
 # Utilities
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

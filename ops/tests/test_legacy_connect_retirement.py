@@ -55,9 +55,17 @@ class LegacyConnectRetirementTests(unittest.TestCase):
         self.assertTrue(all(name + "-service" not in services for name in LEGACY))
         oauth = services["oauth-connect-service"]
         self.assertEqual(oauth["build"]["dockerfile"], "services/OAuthConnect/Dockerfile")
-        self.assertIn("8085:8080", oauth["ports"])
-        self.assertIn("8446:8443", oauth["ports"])
+        self.assertIn("127.0.0.1:8085:8080", oauth["ports"])
+        self.assertIn("127.0.0.1:8446:8443", oauth["ports"])
+        self.assertNotIn("127.0.0.1:8086:8080", oauth["ports"])
         self.assertNotIn("8086:8080", oauth["ports"])
+        for svc_name, svc in services.items():
+            for mapping in svc.get("ports", []):
+                if isinstance(mapping, str):
+                    self.assertTrue(
+                        mapping.startswith("127.0.0.1:"),
+                        f"docker-compose.yml service {svc_name} port {mapping!r} must bind 127.0.0.1",
+                    )
         depends = services["iam-service"]["depends_on"]
         self.assertIn("oauth-connect-service", depends)
         self.assertTrue(all(name + "-service" not in depends for name in LEGACY))

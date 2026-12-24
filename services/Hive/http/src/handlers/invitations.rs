@@ -1,6 +1,6 @@
 use axum::{
     body::Bytes,
-    extract::{rejection::PathRejection, FromRequest, Path, Query, Request, State},
+    extract::{FromRequest, Path, Query, Request, State},
     http::{header, StatusCode},
     response::{IntoResponse, Json, Response},
 };
@@ -209,18 +209,6 @@ pub async fn accept_invitation_json(
     dispatch_acceptance(state, actor, read_submission(request).await).await
 }
 
-/// Continue to accept previously issued invitation paths under the same policy.
-pub async fn accept_invitation(
-    State(state): State<AppState>,
-    actor: AuthPrincipal,
-    path: Result<Path<String>, PathRejection>,
-) -> Response {
-    let token = path
-        .map(|Path(token)| token)
-        .map_err(|_| invalid_submission());
-    dispatch_acceptance(state, actor, token).await
-}
-
 async fn dispatch_acceptance(
     state: AppState,
     actor: AuthPrincipal,
@@ -277,7 +265,7 @@ pub async fn get_invitation_by_token(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{http::StatusCode, response::IntoResponse as _};
+    use axum::http::StatusCode;
     use rustycog::command::{Command, CommandError};
     use uuid::Uuid;
 

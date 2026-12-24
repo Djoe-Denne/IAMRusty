@@ -88,6 +88,19 @@ impl PostgresBrowserSessionStore {
         }
         let tx = self.transaction().await?;
         let authority = self.change_authority(&tx, &grant).await?;
+        if !authority.recovery
+            && browser_session_proof::step_up::require_fresh_step_up(
+                browser_session_proof::step_up::HighBlastRadiusAction::ChangeMfaOrRecoveryFactors,
+                authority.row.step_up_verified_at,
+                Utc::now(),
+            )
+            .is_err()
+        {
+            return Err(Error::StepUpRequired(
+                browser_session_proof::step_up::HighBlastRadiusAction::ChangeMfaOrRecoveryFactors
+                    .as_str(),
+            ));
+        }
         let outcome = match action {
             Action::Request if !authority.recovery => request_change(&tx, &authority).await?,
             Action::Begin { request_id } if !authority.recovery => {

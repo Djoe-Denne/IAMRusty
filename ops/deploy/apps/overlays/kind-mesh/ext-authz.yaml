@@ -38,6 +38,13 @@ spec:
         app.kubernetes.io/component: mesh-authn
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: ext-authz
           image: aiforall-ext-authz:local
@@ -61,6 +68,8 @@ spec:
               value: "8090"
             - name: EXT_AUTHZ_AUDIENCE
               value: aiforall
+            - name: EXT_AUTHZ_PLATFORM_ISSUER
+              value: http://127.0.0.1:8080/iam
             - name: EXT_AUTHZ_JWKS_POLL_SECS
               value: "2"
             # Real IAM from platform-services.yaml (not the pause image in overlays/kind).

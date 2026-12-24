@@ -35,6 +35,57 @@ fn password_reset_destination(configured: Option<&str>) -> Result<String, Domain
     Ok(url.into())
 }
 
+fn validate_https_link(value: &str) -> Result<(), DomainError> {
+    let invalid = || DomainError::template_render_error("Invalid template URL".to_owned());
+    let authority = value
+        .strip_prefix("https://")
+        .and_then(|tail| tail.split(['/', '?', '#']).next())
+        .ok_or_else(invalid)?;
+    let url = Url::parse(value).map_err(|_| invalid())?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || value.contains('\\')
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || url.scheme() != "https"
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn validate_verification_url(value: &str) -> Result<(), DomainError> {
+    if value.starts_with('/') && !value.starts_with("//") {
+        let invalid = value.contains('\\')
+            || value.contains('?')
+            || value.contains('#')
+            || value.chars().any(|c| c.is_whitespace() || c.is_control());
+        return if invalid {
+            Err(DomainError::template_render_error(
+                "Invalid verification path".to_owned(),
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    validate_https_link(value)
+}
+
+fn validate_template_links(variables: &HashMap<String, String>) -> Result<(), DomainError> {
+    if let Some(url) = variables.get("invitation_url") {
+        validate_https_link(url)?;
+    }
+    if let Some(url) = variables.get("verification_link") {
+        validate_https_link(url)?;
+    }
+    if let Some(url) = variables.get("verification_url") {
+        validate_verification_url(url)?;
+    }
+    Ok(())
+}
+
 /// File-based template service using Tera template engine
 pub struct TeraTemplateService {
     /// Tera template engine instance
@@ -301,6 +352,7 @@ impl TemplateService for TeraTemplateService {
             // Only deployment configuration may choose where a recovery token is delivered.
             merged_variables.insert("reset_password_url".to_owned(), destination);
         }
+        validate_template_links(&merged_variables)?;
 
         let private_link = matches!(
             template_name,
@@ -375,7 +427,7 @@ impl TemplateService for TeraTemplateService {
 
 #[cfg(test)]
 mod tests {
-    use super::password_reset_destination;
+    use super::{password_reset_destination, validate_https_link, validate_verification_url};
 
     #[test]
     fn reset_email_uses_only_a_bare_https_recovery_page() {
@@ -395,6 +447,30 @@ mod tests {
             "/reset-password",
         ] {
             assert!(password_reset_destination(Some(invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn template_links_require_https_or_safe_relative_verification_path() {
+        assert!(validate_https_link("https://www.oodhive.org/invitations#token=abc").is_ok());
+        assert!(validate_verification_url("/verify-email").is_ok());
+        assert!(validate_verification_url("https://www.oodhive.org/verify-profile#t=1").is_ok());
+        for bad in [
+            "javascript:alert(1)",
+            "http://www.oodhive.org/invitations#token=abc",
+            "https://user@www.oodhive.org/invitations",
+            "https://www.oodhive.org/invitations\r\nBcc:evil@example.test",
+            "https://www.oodhive.org\\evil",
+        ] {
+            assert!(validate_https_link(bad).is_err(), "rejected {bad}");
+            assert!(validate_verification_url(bad).is_err(), "rejected {bad}");
+        }
+        for bad_rel in [
+            "//evil.test/verify",
+            "/verify?next=http://evil",
+            "/verify#frag",
+        ] {
+            assert!(validate_verification_url(bad_rel).is_err());
         }
     }
 }

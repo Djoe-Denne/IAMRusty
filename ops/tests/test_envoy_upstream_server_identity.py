@@ -75,8 +75,14 @@ class UpstreamServerIdentityTests(unittest.TestCase):
 
     def test_expected_identities_are_issued_by_certificate_generators(self):
         source = (ROOT / "ops/scripts/generate-platform-mesh-certs.sh").read_text(encoding="utf-8")
-        issued = dict(re.findall(r'^issue_leaf "([^"]+)"(?: "([^"]*)")?$', source, re.MULTILINE))
-        self.assertIn('san="DNS:${name},DNS:localhost,IP:127.0.0.1"', source)
+        issued = dict(
+            re.findall(
+                r'^issue_workload "([^"]+)" "\$CERTS" "([^"]+)"$',
+                source,
+                re.MULTILINE,
+            )
+        )
+        self.assertIn('san="DNS:$name"', source)
         for cluster, short in SHORT_NAMES.items():
             with self.subTest(cluster=cluster):
                 self.assertEqual(issued[short], "DNS:" + KIND_NAMES[cluster])
@@ -193,17 +199,71 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                         expected_denied <= denied_prefixes,
                         f"{label} missing 404 prefixes {expected_denied - denied_prefixes}",
                     )
+                    browser_authz_filters = [
+                        f for f in hcm["http_filters"]
+                        if f["name"] in ("envoy.filters.http.ext_authz", "oodhive.browser_authz")
+                    ]
+                    upstream_patterns = {
+                        p["exact"]
+                        for f in browser_authz_filters
+                        for p in f["typed_config"]["http_service"]["authorization_response"][
+                            "allowed_upstream_headers"
+                        ]["patterns"]
+                    }
+                    self.assertIn("x-principal-step-up-verified-at", upstream_patterns, label)
 
     def test_kind_mesh_deployments_enforce_readonly_root_filesystem(self):
         for rel in (
             "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml",
             "ops/deploy/apps/overlays/kind-mesh/ext-authz.yaml",
+            "ops/deploy/apps/overlays/kind-mesh/platform-services.yaml",
         ):
-            docs = list(yaml.safe_load_all((ROOT / rel).read_text(encoding="utf-8")))
-            deployments = [d for d in docs if d and d.get("kind") == "Deployment"]
-            self.assertEqual(len(deployments), 1, rel)
-            container = deployments[0]["spec"]["template"]["spec"]["containers"][0]
-            self.assertIs(container["securityContext"].get("readOnlyRootFilesystem"), True, rel)
+            docs = [d for d in yaml.safe_load_all((ROOT / rel).read_text(encoding="utf-8")) if d]
+            deployments = [d for d in docs if d.get("kind") == "Deployment"]
+            self.assertTrue(deployments, rel)
+            for dep in deployments:
+                pod = dep["spec"]["template"]["spec"]
+                for container in pod["containers"] + pod.get("initContainers", []):
+                    label = f"{rel}:{dep['metadata']['name']}/{container['name']}"
+                    self.assertIs(container["securityContext"].get("readOnlyRootFilesystem"), True, label)
+                    self.assertFalse(container["image"].endswith(":latest"), label)
+                    self.assertIs(container["securityContext"].get("runAsNonRoot"), True, label)
+                    self.assertIs(container["securityContext"].get("allowPrivilegeEscalation"), False, label)
+                    self.assertEqual(container["securityContext"].get("capabilities", {}).get("drop"), ["ALL"], label)
+        ext_docs = [
+            d for d in yaml.safe_load_all(
+                (ROOT / "ops/deploy/apps/overlays/kind-mesh/ext-authz.yaml").read_text(encoding="utf-8")
+            )
+            if d and d.get("kind") == "Deployment"
+        ]
+        ext_env = {e["name"]: e.get("value") for e in ext_docs[0]["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertTrue(ext_env.get("EXT_AUTHZ_PLATFORM_ISSUER"), "EXT_AUTHZ_PLATFORM_ISSUER must be configured")
+
+        kustomization = yaml.safe_load(
+            (ROOT / "ops/deploy/apps/overlays/kind-mesh/kustomization.yaml").read_text(encoding="utf-8")
+        )
+        cm_files = [f for gen in kustomization.get("configMapGenerator", []) for f in gen.get("files", [])]
+        self.assertFalse(any(".pem" in f for f in cm_files), "private keys must not be in ConfigMaps")
+        sec_files = [f for gen in kustomization.get("secretGenerator", []) for f in gen.get("files", [])]
+        self.assertTrue(any("test-platform.pem" in f for f in sec_files))
+
+        nps = [
+            d for d in yaml.safe_load_all(
+                (ROOT / "ops/deploy/apps/overlays/kind-mesh/networkpolicy.yaml").read_text(encoding="utf-8")
+            )
+            if d and d.get("kind") == "NetworkPolicy"
+        ]
+        self.assertNotIn("allow-mesh-e2e-apk", {np["metadata"]["name"] for np in nps})
+        gw_np = next(np for np in nps if np["metadata"]["name"] == "allow-mesh-gateway")
+        platform_rule = next(
+            r for r in gw_np["spec"]["egress"]
+            if any(
+                t.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
+                == "aiforall-platform"
+                for t in r.get("to", [])
+            )
+        )
+        self.assertNotIn(8080, {p["port"] for p in platform_rule["ports"]})
 
 if __name__ == "__main__":
     unittest.main()

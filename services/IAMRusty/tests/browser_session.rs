@@ -757,3 +757,76 @@ async fn b14_password_recovery_revokes_the_prior_browser_session() -> anyhow::Re
     )
     .await
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b15_step_up_refreshes_session_with_password_and_totp() -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let email = "browser-step-up@example.invalid";
+            let owner = fixtures::DbFixtures::create_user_with_email_password(
+                &db,
+                email,
+                PASSWORD,
+                Some("browserstepup"),
+            )
+            .await?;
+            let mut browser = BrowserSession::new(client.clone(), &base)?;
+            let login = browser
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD}))
+                .send()
+                .await?;
+            check_status(&login, StatusCode::OK, "B15 sign-in prerequisite")?;
+            browser.remember_cookies(&login)?;
+
+            let wrong_pw = browser
+                .signed(Method::POST, "step-up")
+                .await?
+                .json(&json!({"email": email, "password": "WrongPassword123!"}))
+                .send()
+                .await?;
+            error(wrong_pw, StatusCode::UNAUTHORIZED, "invalid_credentials").await?;
+
+            let pw_ok = browser
+                .signed(Method::POST, "step-up")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD}))
+                .send()
+                .await?;
+            check_status(&pw_ok, StatusCode::OK, "B15 non-TOTP password step-up")?;
+            no_store(&pw_ok)?;
+            let pw_body = safe_json(pw_ok).await?;
+            ensure!(pw_body["max_age_secs"] == 300 && pw_body["step_up_verified_at"].is_string());
+
+            let (seed, activation_step, _) = enroll_local_factor(db.clone(), owner.model()).await?;
+            let pw_blocked = browser
+                .signed(Method::POST, "step-up")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD}))
+                .send()
+                .await?;
+            error(pw_blocked, StatusCode::BAD_REQUEST, "invalid_code").await?;
+
+            let next_step = usable_step(Some(activation_step)).await?;
+            let totp_ok = browser
+                .signed(Method::POST, "step-up")
+                .await?
+                .json(&json!({"code": code(&seed, next_step)}))
+                .send()
+                .await?;
+            check_status(&totp_ok, StatusCode::OK, "B15 TOTP step-up")?;
+            no_store(&totp_ok)?;
+            let totp_body = safe_json(totp_ok).await?;
+            ensure!(
+                totp_body["max_age_secs"] == 300 && totp_body["step_up_verified_at"].is_string()
+            );
+            Ok(())
+        }),
+    )
+    .await
+}

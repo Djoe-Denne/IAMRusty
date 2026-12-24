@@ -179,10 +179,21 @@ pub async fn get_project_detail(
 pub async fn update_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthUser,
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<UpdateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, HttpError> {
+    if request
+        .visibility
+        .as_deref()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("public"))
+    {
+        crate::error::require_step_up(
+            &headers,
+            browser_session_proof::step_up::HighBlastRadiusAction::MakeProjectPublic,
+        )?;
+    }
     tracing::info!("Updating project: {}", project_id);
 
     let command = UpdateProjectCommand::new(project_id.id(), request, actor.principal);
@@ -270,9 +281,14 @@ pub async fn list_projects(
 pub async fn publish_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthUser,
     actor: AuthPrincipal,
 ) -> Result<Json<ProjectResponse>, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::MakeProjectPublic,
+    )?;
     tracing::info!("Publishing project: {}", project_id);
 
     let command = PublishProjectCommand::new(project_id.id(), actor.principal);

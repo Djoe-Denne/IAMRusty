@@ -84,9 +84,14 @@ pub async fn session_checkpoint(
     let Some(checkpoint) = checkpoint else {
         return StatusCode::FORBIDDEN;
     };
-    let presented = headers
-        .get("x-iam-checkpoint-token")
-        .map_or(&[][..], |value| value.as_bytes());
+    let mut values = headers.get_all("x-iam-checkpoint-token").iter();
+    let Some(first) = values.next() else {
+        return StatusCode::FORBIDDEN;
+    };
+    if values.next().is_some() {
+        return StatusCode::FORBIDDEN;
+    }
+    let presented = first.as_bytes();
     if !constant_time_token_eq(presented, checkpoint.token.as_bytes()) {
         return StatusCode::FORBIDDEN;
     }
@@ -172,5 +177,31 @@ mod tests {
             !called.load(Ordering::SeqCst),
             "capacity rejection never starts a write"
         );
+    }
+
+    #[tokio::test]
+    async fn duplicate_checkpoint_token_headers_are_rejected() {
+        let checkpoint = Arc::new(
+            SessionCheckpoint::new(FIXTURE_CAPABILITY.into(), "", |_| ready(true))
+                .expect("checkpoint fixture"),
+        );
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-iam-checkpoint-token",
+            HeaderValue::from_static(FIXTURE_CAPABILITY),
+        );
+        headers.append(
+            "x-iam-checkpoint-token",
+            HeaderValue::from_static(FIXTURE_CAPABILITY),
+        );
+        let result = session_checkpoint(
+            Extension(Some(checkpoint)),
+            headers,
+            Ok(Json(CheckpointRequest {
+                challenge: Uuid::new_v4(),
+            })),
+        )
+        .await;
+        assert_eq!(result, StatusCode::FORBIDDEN);
     }
 }

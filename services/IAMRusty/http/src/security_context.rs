@@ -13,10 +13,102 @@ use crate::{
     rate_limit::AuthRateLimiter,
 };
 
+/// Exact TLS 1.3 peer DNS SAN allowlists for internal IAM S2S routes.
+#[derive(Clone, Debug)]
+pub struct InternalPeerSans {
+    pub hive: Vec<String>,
+    pub ext_authz: Vec<String>,
+    pub telegraph: Vec<String>,
+}
+
+impl InternalPeerSans {
+    fn from_config(config: &iam_configuration::AppConfig) -> Result<Option<Self>, &'static str> {
+        let tls_mtls_ready =
+            config.server.tls_enabled && !config.server.tls_client_ca_path.trim().is_empty();
+        if !tls_mtls_ready {
+            if config.security.mode == iam_configuration::security::SecurityMode::Verified {
+                return Err(
+                    "Verified security mode requires TLS client CA verification for internal IAM routes",
+                );
+            }
+            return Ok(None);
+        }
+        let gateway = config.auth.mesh.trusted_gateway_san.trim();
+        let mut hive = parse_peer_sans(
+            std::env::var("IAM_INTERNAL_HIVE_SAN").ok().as_deref(),
+            &["hive-service", "hive"],
+            gateway,
+        )?;
+        if let Some(work_san) = config
+            .work_administration_hive_san
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            validate_internal_san(work_san, gateway)?;
+            if !hive.iter().any(|s| s.eq_ignore_ascii_case(work_san)) {
+                hive.push(work_san.to_owned());
+            }
+        }
+        let ext_authz = parse_peer_sans(
+            std::env::var("IAM_INTERNAL_EXT_AUTHZ_SAN").ok().as_deref(),
+            &["ext-authz", "browser-check"],
+            gateway,
+        )?;
+        let telegraph = parse_peer_sans(
+            std::env::var("IAM_INTERNAL_TELEGRAPH_SAN").ok().as_deref(),
+            &["telegraph-service", "telegraph"],
+            gateway,
+        )?;
+        Ok(Some(Self {
+            hive,
+            ext_authz,
+            telegraph,
+        }))
+    }
+}
+
+fn validate_internal_san(name: &str, gateway_san: &str) -> Result<(), &'static str> {
+    if !crate::directory_enrollment::valid_dns_name(name)
+        || name.eq_ignore_ascii_case("envoy-mesh")
+        || (!gateway_san.is_empty() && name.eq_ignore_ascii_case(gateway_san))
+    {
+        return Err("Internal IAM peer SAN must be a valid non-gateway DNS name");
+    }
+    Ok(())
+}
+
+fn parse_peer_sans(
+    override_env: Option<&str>,
+    defaults: &[&str],
+    gateway_san: &str,
+) -> Result<Vec<String>, &'static str> {
+    let mut names: Vec<String> = defaults.iter().map(|s| (*s).to_owned()).collect();
+    if let Some(raw) = override_env
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            validate_internal_san(part, gateway_san)?;
+            if !names
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(part))
+            {
+                names.push(part.to_owned());
+            }
+        }
+    }
+    for name in &names {
+        validate_internal_san(name, gateway_san)?;
+    }
+    Ok(names)
+}
+
 /// Validated dependencies shared by every router of one IAM application.
 pub struct IamHttpSecurityContext {
     pub(crate) verified_address: Option<crate::verified_address::AddressCheck>,
     hive_peer: Option<Arc<crate::handlers::work_administration::HivePeer>>,
+    internal_peer_sans: Option<InternalPeerSans>,
     pub(crate) directory_enrollment: Option<crate::directory_enrollment::DirectoryEnrollment>,
     platform_issuer: PlatformIssuer,
     rate_limiter: Arc<AuthRateLimiter>,
@@ -41,6 +133,7 @@ impl IamHttpSecurityContext {
         Self {
             verified_address: None,
             hive_peer: None,
+            internal_peer_sans: None,
             directory_enrollment: None,
             platform_issuer,
             rate_limiter,
@@ -88,6 +181,23 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn hive_peer(&self) -> Option<Arc<crate::handlers::work_administration::HivePeer>> {
         self.hive_peer.clone()
+    }
+
+    /// Derive mTLS peer SAN guards for internal IAM S2S routes.
+    ///
+    /// # Errors
+    /// Fails closed in verified security mode without TLS client CA auth or on invalid SANs.
+    pub fn with_internal_peer_sans(
+        mut self,
+        config: &iam_configuration::AppConfig,
+    ) -> Result<Self, &'static str> {
+        self.internal_peer_sans = InternalPeerSans::from_config(config)?;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub const fn internal_peer_sans(&self) -> Option<&InternalPeerSans> {
+        self.internal_peer_sans.as_ref()
     }
 
     /// # Errors
@@ -206,5 +316,66 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn totp(&self) -> Arc<dyn LoginUseCase> {
         self.totp.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_peer_sans, validate_internal_san, InternalPeerSans};
+
+    #[test]
+    fn internal_peer_sans_fail_closed_in_verified_mode_and_accept_tls_mtls() {
+        let mut cfg = iam_configuration::AppConfig::default();
+        cfg.server.tls_enabled = false;
+        cfg.server.tls_client_ca_path = String::new();
+        cfg.security.mode = iam_configuration::security::SecurityMode::IsolatedTest;
+        assert!(InternalPeerSans::from_config(&cfg)
+            .expect("isolated ok")
+            .is_none());
+
+        cfg.security.mode = iam_configuration::security::SecurityMode::Verified;
+        assert!(InternalPeerSans::from_config(&cfg).is_err());
+
+        cfg.server.tls_enabled = true;
+        cfg.server.tls_client_ca_path = "/app/certs/ca.crt".into();
+        cfg.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
+        cfg.work_administration_hive_san = Some("hive-mesh.internal".into());
+        let peers = InternalPeerSans::from_config(&cfg)
+            .expect("mtls ok")
+            .expect("some peers");
+        assert!(peers.hive.iter().any(|s| s == "hive-mesh.internal"));
+        assert!(peers.ext_authz.iter().any(|s| s == "ext-authz"));
+        assert!(peers.telegraph.iter().any(|s| s == "telegraph"));
+
+        cfg.work_administration_hive_san = Some("envoy-mesh".into());
+        assert!(InternalPeerSans::from_config(&cfg).is_err());
+
+        cfg.work_administration_hive_san = None;
+        for colliding_gateway in ["hive", "ext-authz", "telegraph"] {
+            cfg.auth.mesh.trusted_gateway_san = colliding_gateway.into();
+            assert!(InternalPeerSans::from_config(&cfg).is_err());
+        }
+    }
+
+    #[test]
+    fn parse_peer_sans_validates_overrides_and_rejects_gateway_and_invalid_dns() {
+        let parsed = parse_peer_sans(
+            Some("peer-a.internal, PEER-A.internal, peer-b.internal"),
+            &["default-peer"],
+            "custom-gw",
+        )
+        .expect("valid overrides");
+        assert_eq!(
+            parsed,
+            vec![
+                "default-peer".to_owned(),
+                "peer-a.internal".to_owned(),
+                "peer-b.internal".to_owned()
+            ]
+        );
+        assert!(validate_internal_san("envoy-mesh", "custom-gw").is_err());
+        assert!(validate_internal_san("custom-gw", "custom-gw").is_err());
+        assert!(validate_internal_san("-bad..label", "custom-gw").is_err());
+        assert!(parse_peer_sans(Some("envoy-mesh"), &["default-peer"], "gw").is_err());
     }
 }

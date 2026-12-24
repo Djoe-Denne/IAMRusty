@@ -40,6 +40,7 @@ struct StateRow {
     auth_epoch: Option<String>,
     expires_at: DateTime<Utc>,
     idle_expires_at: DateTime<Utc>,
+    step_up_verified_at: Option<DateTime<Utc>>,
     terminated: bool,
     guided_existing: bool,
     work_bound: bool,
@@ -229,6 +230,7 @@ impl PostgresBrowserSessionStore {
                 | BrowserOperation::Authenticator
                 | BrowserOperation::Renew
                 | BrowserOperation::Logout
+                | BrowserOperation::StepUp
                 | BrowserOperation::GithubLinkStart
                 | BrowserOperation::GithubLinkComplete
                 | BrowserOperation::GithubLinkConfirm
@@ -280,6 +282,7 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::Authenticator
             | BrowserOperation::Renew
             | BrowserOperation::Logout
+            | BrowserOperation::StepUp
             | BrowserOperation::GithubLinkStart
             | BrowserOperation::GithubLinkComplete
             | BrowserOperation::GithubLinkConfirm
@@ -919,6 +922,104 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
             .await
     }
 
+    async fn complete_step_up_totp(
+        &self,
+        reference: &str,
+        proof: &str,
+        code: &str,
+        replicated: bool,
+    ) -> Result<DateTime<Utc>, BrowserSessionError> {
+        let (grant, deadline) = self.authorize_step_up(reference, proof, replicated).await?;
+        let user_id = grant
+            .user_id
+            .ok_or(BrowserSessionError::SessionUnavailable)?;
+        let tx = self.transaction().await?;
+        let row = self.lock_session(&tx, &grant.reference_hash).await?;
+        if row.user_id != Some(user_id) {
+            return Err(BrowserSessionError::SessionUnavailable);
+        }
+        let totp_row = self
+            .totp
+            .charge_active_login_attempt(tx, user_id, true)
+            .await
+            .map_err(|err| iam_application::usecase::browser_session::map_factor_error(&err))?;
+        let now = Utc::now();
+        let verified = self
+            .totp
+            .verify_totp_step(user_id, &totp_row, code, now)
+            .map_err(|err| iam_application::usecase::browser_session::map_factor_error(&err))?;
+        let tx = self.transaction().await?;
+        let row = self.lock_session(&tx, &grant.reference_hash).await?;
+        if row.user_id != Some(user_id) || deadline.is_some_and(|until| Utc::now() >= until) {
+            return Err(BrowserSessionError::SessionUnavailable);
+        }
+        crate::repository::totp::consume_totp_step(&tx, user_id, verified, now)
+            .await
+            .map_err(|err| iam_application::usecase::browser_session::map_factor_error(&err))?;
+        update_step_up_timestamp(&tx, &row.reference_hash, now).await?;
+        self.check_state(&row, BrowserOperation::StepUp)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(now)
+    }
+
+    async fn authorize_step_up(
+        &self,
+        reference: &str,
+        proof: &str,
+        replicated: bool,
+    ) -> Result<(BrowserGrant, Option<DateTime<Utc>>), BrowserSessionError> {
+        match (replicated, &self.established) {
+            (true, Some(edge)) => {
+                let (grant, until) = edge
+                    .authorize(self, BrowserOperation::StepUp, reference, proof)
+                    .await?;
+                Ok((grant, Some(until)))
+            }
+            (true, None) => Err(BrowserSessionError::Unavailable),
+            (false, _) => Ok((
+                self.consume(BrowserOperation::StepUp, reference, proof)
+                    .await?,
+                None,
+            )),
+        }
+    }
+
+    async fn commit_step_up_password(
+        &self,
+        grant: &BrowserGrant,
+        snapshot: &PreparedPasswordAuthentication,
+        deadline: Option<DateTime<Utc>>,
+    ) -> Result<DateTime<Utc>, BrowserSessionError> {
+        if grant.operation != BrowserOperation::StepUp || grant.user_id != Some(snapshot.user_id) {
+            return Err(BrowserSessionError::SessionUnavailable);
+        }
+        let tx = self.transaction().await?;
+        let user = lock_user(&tx, snapshot.user_id)
+            .await
+            .map_err(unavailable)?;
+        let row = self.lock_session(&tx, &grant.reference_hash).await?;
+        if row.user_id != Some(snapshot.user_id)
+            || deadline.is_some_and(|until| Utc::now() >= until)
+        {
+            return Err(BrowserSessionError::SessionUnavailable);
+        }
+        let has_totp = totp_credentials::Entity::find_by_id(user.id)
+            .filter(totp_credentials::Column::LastUsedStep.is_not_null())
+            .one(&tx)
+            .await
+            .map_err(unavailable)?
+            .is_some();
+        if has_totp {
+            return Err(BrowserSessionError::InvalidCode);
+        }
+        check_password_snapshot(&tx, &user, snapshot).await?;
+        let now = Utc::now();
+        update_step_up_timestamp(&tx, &row.reference_hash, now).await?;
+        self.check_state(&row, BrowserOperation::StepUp)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(now)
+    }
+
     async fn start_github(
         &self,
         grant: &BrowserGrant,
@@ -1143,8 +1244,8 @@ impl PostgresBrowserSessionStore {
         tx.execute_raw(statement(
             "INSERT INTO iam_browser_states
              (reference_hash,issuer,kind,public_jwk,user_id,auth_epoch,return_to,
-               created_at,expires_at,idle_expires_at,guided_existing,local_factor_enrollment_id)
-              VALUES ($1,$2,'session',$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+               created_at,expires_at,idle_expires_at,step_up_verified_at,guided_existing,local_factor_enrollment_id)
+              VALUES ($1,$2,'session',$3,$4,$5,$6,$7,$8,$9,$7,$10,$11)",
             vec![
                 hash(&reference).into(),
                 self.issuer.clone().into(),
@@ -1170,6 +1271,26 @@ impl PostgresBrowserSessionStore {
         .map_err(unavailable)?;
         Ok((reference, now + Duration::hours(12)))
     }
+}
+
+async fn update_step_up_timestamp(
+    tx: &DatabaseTransaction,
+    reference_hash: &str,
+    now: DateTime<Utc>,
+) -> Result<(), BrowserSessionError> {
+    let changed = tx
+        .execute_raw(statement(
+            "UPDATE iam_browser_states SET step_up_verified_at=$2
+             WHERE reference_hash=$1 AND kind='session' AND NOT terminated
+               AND expires_at>$2 AND idle_expires_at>$2",
+            vec![reference_hash.into(), now.into()],
+        ))
+        .await
+        .map_err(unavailable)?;
+    if changed.rows_affected() != 1 {
+        return Err(BrowserSessionError::SessionUnavailable);
+    }
+    Ok(())
 }
 
 async fn reset_password_failures(

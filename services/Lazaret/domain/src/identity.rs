@@ -268,6 +268,22 @@ pub trait WorkloadAttestor: Send + Sync {
     ) -> Result<AttestedWorkload, IdentityError>;
 }
 
+/// Port registering single-use operator enrollment nonces before workload `/enroll`.
+pub trait EnrollmentNonceRegistrar: Send + Sync {
+    /// Register a single-use enrollment nonce bound to `(binding, generation, pod_uid)`.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] when parameters are invalid or store capacity is full.
+    fn issue_nonce(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+        ttl: std::time::Duration,
+    ) -> Result<(), IdentityError>;
+}
+
 /// Enrollment registry (fingerprint → identity). Durable or in-memory.
 #[async_trait]
 pub trait EnrollmentStore: Send + Sync {

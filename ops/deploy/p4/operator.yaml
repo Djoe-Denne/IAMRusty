@@ -19,6 +19,21 @@ stringData:
   reader-user: reader
   reader-password: apparatus-reader-pull
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: apparatus-admission-store
+  namespace: aiforall-apparatus
+  labels:
+    app.kubernetes.io/name: apparatus-operator
+    app.kubernetes.io/part-of: aiforall
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Mi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,6 +45,8 @@ metadata:
     app.kubernetes.io/component: operator
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: apparatus-operator
@@ -54,24 +71,6 @@ spec:
         - ip: "192.168.65.254"
           hostnames:
             - host.docker.internal
-      initContainers:
-        - name: fix-store-perms
-          image: aiforall-apparatus-controller:j2
-          resources:
-            requests: {cpu: 10m, memory: 16Mi}
-            limits: {cpu: 100m, memory: 64Mi}
-          imagePullPolicy: Never
-          command: ["/bin/sh", "-c", "mkdir -p /var/lib/apparatus && chown -R 65534:65534 /var/lib/apparatus"]
-          securityContext:
-            runAsUser: 0
-            runAsNonRoot: false
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-              add: ["CHOWN", "FOWNER"]
-          volumeMounts:
-            - name: admission-store
-              mountPath: /var/lib/apparatus
       containers:
         - name: operator
           image: aiforall-apparatus-controller:j2
@@ -88,7 +87,7 @@ spec:
             - name: APPARATUS_ADMISSION_STORE_PATH
               value: /var/lib/apparatus/admission.json
             - name: APPARATUS_PLUGIN_ENROLL_URL
-              value: http://oodhive-monolith.aiforall-gateway.svc.cluster.local:8080/lazaret/enroll
+              value: https://oodhive-monolith.aiforall-gateway.svc.cluster.local:8443/lazaret/enroll
             # Re-verify Cosign au schedule (fail-closed). Même pin / Transit / zot que Adm-A.
             # Ne signe pas (pas d'appel cosign sign) — SA reste controller.
             - name: APPARATUS_COSIGN_BIN
@@ -100,9 +99,9 @@ spec:
             - name: APPARATUS_DOCKER_NETWORK
               value: unused-host-bins
             - name: APPARATUS_VAULT_ADDR
-              value: http://host.docker.internal:8200
+              value: https://host.docker.internal:8200
             - name: APPARATUS_VAULT_ADDR_NETWORK
-              value: http://host.docker.internal:8200
+              value: https://host.docker.internal:8200
             - name: APPARATUS_VAULT_AUTH
               value: kubernetes
             - name: APPARATUS_VAULT_K8S_ROLE
@@ -129,8 +128,11 @@ spec:
           volumeMounts:
             - name: admission-store
               mountPath: /var/lib/apparatus
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -139,12 +141,14 @@ spec:
             seccompProfile:
               type: RuntimeDefault
       volumes:
-        # Partagé avec Job apparatus-admit-gold (JSON VALID + pin CRI + envelopeReference).
-        # hostPath Kind single-node ; emptyDir ne survit pas entre Job et Deployment.
+        # Shared with Job apparatus-admit-gold via PVC (PSS restricted, no hostPath).
         - name: admission-store
-          hostPath:
-            path: /var/lib/apparatus-admission
-            type: DirectoryOrCreate
+          persistentVolumeClaim:
+            claimName: apparatus-admission-store
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
 ---
 apiVersion: v1
 kind: Service

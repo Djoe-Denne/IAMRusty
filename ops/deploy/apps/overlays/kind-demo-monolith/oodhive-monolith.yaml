@@ -27,6 +27,13 @@ spec:
     spec:
       serviceAccountName: gateway
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
       dnsPolicy: ClusterFirst
       dnsConfig:
         options:
@@ -41,6 +48,9 @@ spec:
         - name: oodhive-monolith
           image: aiforall-oodhive-monolith:j3
           imagePullPolicy: Never
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1Gi}
           ports:
             - name: http
               containerPort: 8080
@@ -148,6 +158,8 @@ spec:
           volumeMounts:
             - name: tls-certs
               mountPath: /app/certs
+            - name: tmp
+              mountPath: /tmp
           readinessProbe:
             httpGet:
               path: /health
@@ -163,6 +175,7 @@ spec:
             failureThreshold: 36
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -173,6 +186,10 @@ spec:
       volumes:
         - name: tls-certs
           emptyDir: {}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
 ---
 apiVersion: v1
 kind: Service

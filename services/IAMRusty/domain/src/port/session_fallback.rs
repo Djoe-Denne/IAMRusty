@@ -39,6 +39,7 @@ pub struct BrowserSessionView {
     pub public_jwk: String,
     pub expires_at: DateTime<Utc>,
     pub idle_expires_at: DateTime<Utc>,
+    pub step_up_verified_at: Option<DateTime<Utc>>,
 }
 
 #[async_trait]

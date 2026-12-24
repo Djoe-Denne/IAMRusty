@@ -35,11 +35,21 @@ function Get-WorkloadWindow([string]$Name, [string]$Cert, [string]$Key, [string]
     Assert-KeyPair $Key $Cert $Name
     $san = @(Invoke-OpenSsl x509 -in $Cert -noout -ext subjectAltName)
     $eku = @(Invoke-OpenSsl x509 -in $Cert -noout -ext extendedKeyUsage)
-    $expected = 'DNS:hive-address'
-    $usage = 'TLS Web Client Authentication'
-    if ($Name -eq 'envoy-mesh') {
-        $expected = 'DNS:envoy-mesh, DNS:envoy-mesh.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
-        $usage = "TLS Web Server Authentication, $usage"
+    $expectedByRole = @{
+        'hive-address'      = 'DNS:hive-address'
+        'envoy-mesh'        = 'DNS:envoy-mesh, DNS:envoy-mesh.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
+        'ext-authz'         = 'DNS:ext-authz, DNS:ext-authz.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
+        'iam-service'       = 'DNS:iam-service, DNS:iam, DNS:iam.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
+        'hive-service'      = 'DNS:hive-service, DNS:hive, DNS:hive.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
+        'telegraph-service' = 'DNS:telegraph-service, DNS:telegraph, DNS:telegraph.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
+        'manifesto-service' = 'DNS:manifesto-service, DNS:manifesto, DNS:manifesto.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1'
+    }
+    if (-not $expectedByRole.ContainsKey($Name)) { throw "Unsupported workload role: $Name." }
+    $expected = $expectedByRole[$Name]
+    $usage = if ($Name -eq 'hive-address') {
+        'TLS Web Client Authentication'
+    } else {
+        'TLS Web Server Authentication, TLS Web Client Authentication'
     }
     if ($san.Count -ne 2 -or $san[1].Trim() -cne $expected -or $eku.Count -ne 2 -or $eku[1].Trim() -cne $usage) {
         throw "Unexpected workload SAN or purpose: $Name."
@@ -58,7 +68,7 @@ function Get-WorkloadWindow([string]$Name, [string]$Cert, [string]$Key, [string]
     $at = if ($now -ge $after) { $before } else { $now }
     $verify = @('verify', '-CAfile', "$Ca.crt", '-no-CApath', '-no-CAstore', '-attime', $at, '-verify_hostname', $Name)
     Invoke-OpenSsl @verify -purpose sslclient $Cert | Out-Null
-    if ($Name -eq 'envoy-mesh') { Invoke-OpenSsl @verify -purpose sslserver $Cert | Out-Null }
+    if ($Name -ne 'hive-address') { Invoke-OpenSsl @verify -purpose sslserver $Cert | Out-Null }
     return @{
         Start = $before
         Duration = $duration
@@ -87,7 +97,7 @@ subjectAltName = DNS:hive-address
 keyUsage = critical,digitalSignature
 extendedKeyUsage = clientAuth
 '@ | Set-Content -LiteralPath $issuer -Encoding Ascii
-    $extension = if ($Name -eq 'envoy-mesh') { $configuration } else { $issuer }
+    $extension = if ($Name -eq 'hive-address') { $issuer } else { $configuration }
     Push-Location -LiteralPath $Stage
     try {
         [IO.File]::WriteAllText((Join-Path $Stage 'index'), '')
@@ -152,7 +162,9 @@ function Prepare-WorkloadPair([string]$Name, [string]$Base) {
 
 function Prepare-Pair([string]$Folder, [string]$Name, [string]$Section, [string]$Authority = '', [switch]$Client) {
     $base = Join-Path (Join-Path $Directory $Folder) $Name
-    if ($Folder -eq 'mesh' -and $Name -in @('envoy-mesh', 'hive-address')) {
+    $shortLivedWorkloads = @('envoy-mesh', 'hive-address', 'iam-service', 'hive-service',
+                             'telegraph-service', 'manifesto-service', 'ext-authz')
+    if ($Folder -eq 'mesh' -and $Name -in $shortLivedWorkloads) {
         Prepare-WorkloadPair $Name $base
         return
     }
@@ -177,7 +189,8 @@ function Prepare-Pair([string]$Folder, [string]$Name, [string]$Section, [string]
     Assert-KeyPair $key $cert "$Folder/$Name"
     if ($Authority -eq 'mesh') {
         $san = @(Invoke-OpenSsl x509 -in $cert -noout -ext subjectAltName) -join ','
-        foreach ($reserved in @('envoy-mesh', 'envoy-mesh.aiforall-local-full.svc.cluster.local', 'hive-address')) {
+        foreach ($reserved in @('envoy-mesh', 'envoy-mesh.aiforall-local-full.svc.cluster.local', 'hive-address',
+                                'iam-service', 'hive-service', 'telegraph-service', 'manifesto-service', 'ext-authz')) {
             if ($san -imatch "(^|[,\s])DNS:$([regex]::Escape($reserved))([,\s]|$)") {
                 throw "Reserved workload SAN in ${Folder}/${Name}: $reserved."
             }

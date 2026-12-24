@@ -23,6 +23,7 @@ pub(super) enum ChallengeRequest {
     Account,
     Renew,
     Logout,
+    StepUp,
     Authenticator,
     GithubLinkStart,
     GithubLinkComplete,
@@ -73,6 +74,7 @@ impl ChallengeRequest {
             ("account", None, None) => Ok(Self::Account),
             ("renew", None, None) => Ok(Self::Renew),
             ("logout", None, None) => Ok(Self::Logout),
+            ("step_up", None, None) => Ok(Self::StepUp),
             ("authenticator", None, None) => Ok(Self::Authenticator),
             ("github_link_start", None, None) => Ok(Self::GithubLinkStart),
             ("github_link_complete", None, None) => Ok(Self::GithubLinkComplete),
@@ -99,6 +101,11 @@ impl ChallengeRequest {
                 operation: "logout",
                 method: "POST",
                 path_and_query: "/iam/api/browser/logout",
+            },
+            Self::StepUp => Target {
+                operation: "step_up",
+                method: "POST",
+                path_and_query: "/iam/api/browser/step-up",
             },
             Self::Authenticator => Target {
                 operation: "authenticator",

@@ -1,6 +1,6 @@
-﻿# Job Adm-A in-cluster (SA admit-sign). Env surcharge par prove-gold.
-# automount token au Pod (SA reste automount=false — prod-ISO 0008).
-# Store JSON partage avec apparatus-operator via hostPath Kind.
+﻿# Job Adm-A in-cluster (SA admit-sign). Env overridden by prove-gold.
+# automount token at Pod level (SA stays automount=false — prod-ISO 0008).
+# JSON store shared with apparatus-operator via PVC (PSS restricted, no hostPath).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -30,25 +30,7 @@ spec:
         runAsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
-      initContainers:
-        - name: fix-store-perms
-          image: aiforall-apparatus-admit:gold
-          imagePullPolicy: Never
-          resources:
-            requests: {cpu: 10m, memory: 16Mi}
-            limits: {cpu: 100m, memory: 64Mi}
-          command: ["/bin/sh", "-c", "mkdir -p /var/lib/apparatus && chown -R 65534:65534 /var/lib/apparatus"]
-          securityContext:
-            runAsUser: 0
-            runAsNonRoot: false
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-              add: ["CHOWN", "FOWNER"]
-          volumeMounts:
-            - name: admission-store
-              mountPath: /var/lib/apparatus
-      # OpenBao Compose hote (Transit Cosign). Dette D-TRANSIT-TCB : meme -dev que KV.
+      # OpenBao Compose host (Transit Cosign).
       hostAliases:
         - ip: "192.168.65.254"
           hostnames:
@@ -76,9 +58,9 @@ spec:
             - name: APPARATUS_DOCKER_NETWORK
               value: unused-host-bins
             - name: APPARATUS_VAULT_ADDR
-              value: http://host.docker.internal:8200
+              value: https://host.docker.internal:8200
             - name: APPARATUS_VAULT_ADDR_NETWORK
-              value: http://host.docker.internal:8200
+              value: https://host.docker.internal:8200
             - name: APPARATUS_VAULT_AUTH
               value: kubernetes
             - name: APPARATUS_VAULT_K8S_ROLE
@@ -109,8 +91,11 @@ spec:
           volumeMounts:
             - name: admission-store
               mountPath: /var/lib/apparatus
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true
@@ -120,6 +105,9 @@ spec:
               type: RuntimeDefault
       volumes:
         - name: admission-store
-          hostPath:
-            path: /var/lib/apparatus-admission
-            type: DirectoryOrCreate
+          persistentVolumeClaim:
+            claimName: apparatus-admission-store
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

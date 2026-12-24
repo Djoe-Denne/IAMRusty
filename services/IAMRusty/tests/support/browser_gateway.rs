@@ -200,6 +200,16 @@ impl BrowserGateway {
                 .header("x-forwarded-for", "192.0.2.10")
                 .header("x-principal-iss", &account.issuer)
                 .header("x-principal-sub", account.subject.to_string());
+            let has_explicit_step_up = headers.iter().any(|(name, _)| {
+                name.as_str()
+                    .eq_ignore_ascii_case("x-principal-step-up-verified-at")
+            });
+            if !has_explicit_step_up {
+                req = req.header(
+                    "x-principal-step-up-verified-at",
+                    chrono::Utc::now().timestamp().to_string(),
+                );
+            }
         }
         for (name, value) in &headers {
             req = req.header(name, value);

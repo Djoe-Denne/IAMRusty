@@ -49,6 +49,23 @@ pub(super) struct BrowserRejection(pub StatusCode, pub &'static str);
 
 impl IntoResponse for BrowserRejection {
     fn into_response(self) -> Response {
+        if self.0 == StatusCode::FORBIDDEN
+            && browser_session_proof::step_up::HighBlastRadiusAction::ALL
+                .iter()
+                .any(|action| action.as_str() == self.1)
+        {
+            let mut response = (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error_code": browser_session_proof::step_up::STEP_UP_REQUIRED_CODE,
+                    "action": self.1,
+                    "max_age_secs": browser_session_proof::step_up::STEP_UP_MAX_AGE_SECS,
+                })),
+            )
+                .into_response();
+            no_store(&mut response);
+            return response;
+        }
         let message = if self.1 == "invalid_credentials" {
             "The email address or password is incorrect."
         } else {
@@ -113,6 +130,7 @@ impl From<BrowserSessionError> for BrowserRejection {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "authentication_unavailable",
             ),
+            E::StepUpRequired(action) => Self(StatusCode::FORBIDDEN, action),
         }
     }
 }
@@ -187,7 +205,8 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
         .route("/api/browser/mfa", any(dispatch))
         .route("/api/browser/authenticator", any(dispatch))
         .route("/api/browser/renew", any(dispatch))
-        .route("/api/browser/logout", any(dispatch));
+        .route("/api/browser/logout", any(dispatch))
+        .route("/api/browser/step-up", any(dispatch));
     if !context
         .as_ref()
         .is_some_and(|browser| browser.replicated_account())
@@ -362,6 +381,7 @@ async fn dispatch(
         "authenticator" => {
             authenticator::change(context, &headers, &body, BrowserOperation::Authenticator).await
         }
+        "step-up" => step_up(context, &headers, &body).await,
         "renew" | "logout" => lifecycle(context, &headers, &body, &operation).await,
         _ => Err(invalid_request()),
     }
@@ -393,6 +413,7 @@ async fn admitted_challenge(
         "authenticator" => BrowserOperation::Authenticator,
         "renew" => BrowserOperation::Renew,
         "logout" => BrowserOperation::Logout,
+        "step_up" => BrowserOperation::StepUp,
         "github_start" => BrowserOperation::GithubStart,
         "enterprise_start" if context.enterprise_sign_in() => BrowserOperation::EnterpriseStart,
         "complete" => BrowserOperation::Complete,
@@ -734,6 +755,58 @@ async fn lifecycle(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepUpBody {
+    code: Option<String>,
+    email: Option<String>,
+    password: Option<String>,
+}
+
+async fn step_up(
+    context: &BrowserHttpContext,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<Response, BrowserRejection> {
+    if context.replicated_account() && headers.contains_key(header::AUTHORIZATION) {
+        return Err(invalid_request());
+    }
+    let body: StepUpBody = object_body(body)?;
+    let (reference, proof) = request_proof(headers, BrowserOperation::StepUp)?;
+    let verified_at = match (body.code, body.email, body.password) {
+        (Some(code), None, None)
+            if code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            context
+                .service
+                .step_up_totp(&reference, proof, &code, context.replicated_account())
+                .await?
+        }
+        (None, Some(email), Some(password))
+            if !email.trim().is_empty()
+                && !password.trim().is_empty()
+                && password.len() <= 4096 =>
+        {
+            context
+                .service
+                .step_up_password(
+                    &reference,
+                    proof,
+                    &email,
+                    &password,
+                    context.replicated_account(),
+                )
+                .await?
+        }
+        _ => return Err(invalid_request()),
+    };
+    Ok(Json(json!({
+        "step_up_verified_at": verified_at.to_rfc3339(),
+        "max_age_secs": browser_session_proof::step_up::STEP_UP_MAX_AGE_SECS,
+    }))
+    .into_response())
+}
+
 async fn account(
     service: &BrowserSessionUseCase,
     state: &AppState,
@@ -929,3 +1002,7 @@ mod tests {
         assert!(public.headers().get(header::CACHE_CONTROL).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "tests/step_up_stub.rs"]
+mod step_up_tests;

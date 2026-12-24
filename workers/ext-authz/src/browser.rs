@@ -399,6 +399,7 @@ mod tests {
                         public_jwk: self.public_jwk.clone(),
                         expires_at: now + TimeDelta::hours(12),
                         idle_expires_at: now + TimeDelta::minutes(30),
+                        step_up_verified_at: Some(now),
                     },
                     false,
                 )),

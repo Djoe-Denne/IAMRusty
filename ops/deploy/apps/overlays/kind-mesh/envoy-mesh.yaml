@@ -184,7 +184,7 @@ data:
                               match:
                                 safe_regex:
                                   google_re2: {}
-                                  regex: '^/iam/api/browser/(renew|logout|authenticator|github/link/(start|complete|confirm))$'
+                                  regex: '^/iam/api/browser/(renew|logout|step-up|authenticator|github/link/(start|complete|confirm))$'
                                 headers:
                                   - {name: ':method', string_match: {exact: POST}}
                               route: {cluster: iam}
@@ -327,6 +327,7 @@ data:
                                   - exact: x-principal-iss
                                   - exact: x-principal-sub
                                   - exact: x-principal-browser-session
+                                  - exact: x-principal-step-up-verified-at
                       - name: envoy.filters.http.router
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router

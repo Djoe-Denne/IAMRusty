@@ -22,17 +22,17 @@ metadata:
 data:
   redis.conf: |
     bind 0.0.0.0
-    # Explicit no-auth lab, reached by Lazaret in another Pod. In Redis 7.2.7
-    # protected-mode yes denies every non-loopback NOPASS client, including TLS.
-    # Server-auth TLS does not authenticate clients; scope access with the mesh.
-    protected-mode no
+    protected-mode yes
     port 0
     tls-port 6379
     tls-cert-file /tls/tls.crt
     tls-key-file /tls/tls.key
     tls-ca-cert-file /tls/ca.crt
-    tls-protocols "TLSv1.2 TLSv1.3"
+    tls-protocols "TLSv1.3"
     tls-auth-clients no
+    maxmemory 128mb
+    maxmemory-policy noeviction
+    aclfile /etc/redis-acl/users.acl
     dir /data
     appendonly yes
     appendfsync always
@@ -90,6 +90,12 @@ spec:
           image: {{ .Values.redis.image | quote }}
           imagePullPolicy: IfNotPresent
           command: [redis-server, /etc/redis/redis.conf]
+          env:
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.aclSecret }}
+                  key: probe-password
           ports:
             - name: redis-tls
               containerPort: 6379
@@ -101,7 +107,7 @@ spec:
                 # redis-cli 7.2.7 verifies CA, sends SNI, and checks PONG here.
                 # SNI alone is NOT hostname verification. Lazaret's Rustls
                 # client verifies the DNS SAN; do not claim the probe does so.
-                - test "$(redis-cli --tls --cacert /tls/ca.crt --sni redis.{{ .Release.Namespace }}.svc.cluster.local -h 127.0.0.1 -p 6379 --raw PING)" = PONG
+                - test "$(redis-cli --tls --cacert /tls/ca.crt --sni redis.{{ .Release.Namespace }}.svc.cluster.local -h 127.0.0.1 -p 6379 --user probe --raw PING)" = PONG
             periodSeconds: 5
             timeoutSeconds: 5
           resources:
@@ -122,6 +128,9 @@ spec:
             - name: config
               mountPath: /etc/redis
               readOnly: true
+            - name: acl
+              mountPath: /etc/redis-acl
+              readOnly: true
             - name: tls
               mountPath: /tls
               readOnly: true
@@ -132,6 +141,13 @@ spec:
         - name: config
           configMap:
             name: kind-local-redis-tls
+        - name: acl
+          secret:
+            secretName: {{ .Values.redis.aclSecret }}
+            defaultMode: 0440
+            items:
+              - key: users.acl
+                path: users.acl
         - name: tls
           projected:
             defaultMode: 0440

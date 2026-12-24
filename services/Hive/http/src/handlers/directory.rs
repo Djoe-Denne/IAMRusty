@@ -55,6 +55,12 @@ async fn dispatch(
     let budget_operation = if parts.method == Method::GET {
         BudgetOperation::Read
     } else {
+        if let Some(resp) = crate::error::step_up_denial(
+            &parts.headers,
+            browser_session_proof::step_up::HighBlastRadiusAction::EnterpriseDirectoryMutation,
+        ) {
+            return Ok(resp);
+        }
         BudgetOperation::Write
     };
     let command = DirectoryCommand::new(org, actor.principal, operation, budget_operation);

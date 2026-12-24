@@ -30,6 +30,9 @@ use crate::admission::{
     AdmissionStore, PersistentAdmissionStore,
 };
 use crate::digest::ReleaseDigest;
+use crate::enrollment_nonce::{
+    generate_enrollment_nonce, inject_enrollment_attestation, EnrollmentNonceClient,
+};
 
 /// Namespace des identités operator / CR d'admission.
 pub const SYSTEM_NAMESPACE: &str = "apparatus-system";
@@ -359,7 +362,7 @@ impl WorkloadReconciler {
                 return Err(ControllerError::new(format!("get AdmissionRecord: {err}")));
             }
         };
-        self.reconcile_object(&obj).await
+        Box::pin(self.reconcile_object(&obj)).await
     }
 
     fn product_line(
@@ -451,6 +454,8 @@ impl WorkloadReconciler {
         if let Some(ca) = workload_ca {
             ca.inject(&mut spec)?;
         }
+        let (nonce_client, pending_nonce) =
+            prepare_enrollment_attestation(&mut spec, &isolation, obj.metadata.generation)?;
         let pod = Pod {
             metadata: ObjectMeta {
                 name: Some(pod_name.clone()),
@@ -461,14 +466,56 @@ impl WorkloadReconciler {
             spec: Some(spec),
             ..Pod::default()
         };
-        match pods.create(&PostParams::default(), &pod).await {
-            Ok(_) => {
-                self.ensure_plugin_service(&pod_name, labels).await?;
-                Ok(ReconcileOutcome::Scheduled { pod_name })
+        self.create_and_register_plugin_pod(
+            &pods,
+            &pod,
+            &pod_name,
+            labels,
+            nonce_client.as_ref(),
+            pending_nonce,
+        )
+        .await
+    }
+
+    async fn create_and_register_plugin_pod(
+        &self,
+        pods: &Api<Pod>,
+        pod: &Pod,
+        pod_name: &str,
+        labels: BTreeMap<String, String>,
+        nonce_client: Option<&EnrollmentNonceClient>,
+        pending_nonce: Option<(String, uuid::Uuid, i64)>,
+    ) -> Result<ReconcileOutcome, ControllerError> {
+        match pods.create(&PostParams::default(), pod).await {
+            Ok(created) => {
+                if let (Some(client), Some((nonce, binding, generation))) =
+                    (nonce_client, pending_nonce)
+                {
+                    let pod_uid = created
+                        .metadata
+                        .uid
+                        .as_deref()
+                        .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+                        .ok_or_else(|| ControllerError::new("created plugin Pod missing UID"));
+                    let registration = match pod_uid {
+                        Ok(uid) => client.register(&nonce, binding, generation, uid).await,
+                        Err(err) => Err(err),
+                    };
+                    if let Err(err) = registration {
+                        let _ = self.delete_plugin_pod(pod_name).await;
+                        return Err(err);
+                    }
+                }
+                self.ensure_plugin_service(pod_name, labels).await?;
+                Ok(ReconcileOutcome::Scheduled {
+                    pod_name: pod_name.to_owned(),
+                })
             }
             Err(err) if is_already_exists(&err) => {
-                self.ensure_plugin_service(&pod_name, labels).await?;
-                Ok(ReconcileOutcome::Scheduled { pod_name })
+                self.ensure_plugin_service(pod_name, labels).await?;
+                Ok(ReconcileOutcome::Scheduled {
+                    pod_name: pod_name.to_owned(),
+                })
             }
             Err(err) => Err(ControllerError::new(format!("create Pod: {err}"))),
         }
@@ -655,7 +702,7 @@ impl WorkloadReconciler {
         while let Some(item) = stream.next().await {
             match item {
                 Ok(obj) => {
-                    if let Err(err) = self.reconcile_object(&obj).await {
+                    if let Err(err) = Box::pin(self.reconcile_object(&obj)).await {
                         eprintln!("apparatus-controller reconcile: {err}");
                     }
                 }
@@ -1017,6 +1064,35 @@ impl PluginWorkloadCa {
                         .is_some_and(|mounts| mounts.contains(&Self::mount()))
             })
     }
+}
+
+type PendingEnrollmentNonce = (String, uuid::Uuid, i64);
+
+fn prepare_enrollment_attestation(
+    spec: &mut PodSpec,
+    isolation: &IsolationLabels,
+    generation: Option<i64>,
+) -> Result<
+    (
+        Option<EnrollmentNonceClient>,
+        Option<PendingEnrollmentNonce>,
+    ),
+    ControllerError,
+> {
+    let nonce_client = EnrollmentNonceClient::from_env()?;
+    let pending = if nonce_client.is_some() {
+        let binding_id = uuid::Uuid::parse_str(&isolation.binding).map_err(|_| {
+            ControllerError::new(
+                "binding label must be a valid UUID when enrollment nonces are enabled",
+            )
+        })?;
+        let nonce = generate_enrollment_nonce();
+        inject_enrollment_attestation(spec, &nonce)?;
+        Some((nonce, binding_id, generation.unwrap_or(1)))
+    } else {
+        None
+    };
+    Ok((nonce_client, pending))
 }
 
 fn inject_plugin_workload_env(

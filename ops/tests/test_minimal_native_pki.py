@@ -76,6 +76,11 @@ function Invoke-OpenSsl {
         if ($env:FAIL -eq 'san') { 'DNS:envoy-mesh-other' }
         elseif ($env:ROLE -eq 'mesh-client') { 'DNS:mesh-client, DNS:ENVOY-MESH' }
         elseif ($env:ROLE -eq 'hive-address') { 'DNS:hive-address' }
+        elseif ($env:ROLE -eq 'ext-authz') { 'DNS:ext-authz, DNS:ext-authz.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1' }
+        elseif ($env:ROLE -eq 'iam-service') { 'DNS:iam-service, DNS:iam, DNS:iam.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1' }
+        elseif ($env:ROLE -eq 'hive-service') { 'DNS:hive-service, DNS:hive, DNS:hive.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1' }
+        elseif ($env:ROLE -eq 'telegraph-service') { 'DNS:telegraph-service, DNS:telegraph, DNS:telegraph.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1' }
+        elseif ($env:ROLE -eq 'manifesto-service') { 'DNS:manifesto-service, DNS:manifesto, DNS:manifesto.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1' }
         else { 'DNS:envoy-mesh, DNS:envoy-mesh.aiforall-local-full.svc.cluster.local, DNS:localhost, IP Address:127.0.0.1' }
     }
     if ($args -contains 'extendedKeyUsage') {
@@ -99,7 +104,8 @@ Prepare-Pair mesh $env:ROLE "mesh/$env:ROLE" mesh -Client
         return result
 
     def test_gateway_and_dedicated_client_have_hour_windows_and_correct_purposes(self):
-        for role in ("envoy-mesh", "hive-address"):
+        for role in ("envoy-mesh", "hive-address", "iam-service", "hive-service",
+                     "telegraph-service", "manifesto-service", "ext-authz"):
             with self.subTest(role=role):
                 result = self.prepare(role)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -111,7 +117,7 @@ Prepare-Pair mesh $env:ROLE "mesh/$env:ROLE" mesh -Client
                 self.assertIn("-rand_serial", issued)
                 self.assertIn("-notext", issued)
                 purposes = {args[args.index("-purpose") + 1] for args in self.calls if "-purpose" in args}
-                self.assertEqual(purposes, {"sslclient", "sslserver"} if role == "envoy-mesh" else {"sslclient"})
+                self.assertEqual(purposes, {"sslclient"} if role == "hive-address" else {"sslclient", "sslserver"})
 
     def test_reuse_and_explicit_renewal_do_not_replace_the_key(self):
         for age, lifetime, due in ((5, 3600, False), (10, 365 * 86400, True),
@@ -207,7 +213,8 @@ $paths = @((Get-Item -LiteralPath $root)) + @(Get-ChildItem -LiteralPath $root -
             self.assertEqual(again.returncode, 0, again.stderr)
             self.check_private_acls(directory)
             self.assertEqual(before, {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
-            for name in ("envoy-mesh", "hive-address"):
+            for name in ("envoy-mesh", "hive-address", "iam-service", "hive-service",
+                         "telegraph-service", "manifesto-service", "ext-authz"):
                 leaf = str(directory / "mesh" / (name + ".crt"))
                 dates = subprocess.check_output([openssl, "x509", "-in", leaf, "-noout",
                                                  "-dateopt", "iso_8601", "-dates"], text=True, timeout=10)
@@ -219,7 +226,7 @@ $paths = @((Get-Item -LiteralPath $root)) + @(Get-ChildItem -LiteralPath $root -
                 self.assertEqual(subprocess.run(command, capture_output=True, timeout=10).returncode, 0)
                 command[-2] = "sslserver"
                 server = subprocess.run(command, capture_output=True, timeout=10)
-                self.assertEqual(server.returncode == 0, name == "envoy-mesh")
+                self.assertEqual(server.returncode == 0, name != "hive-address")
             for name in ("postgres", "redis", "openfga", "localstack"):
                 command = [openssl, "verify", "-CAfile", str(directory / "mesh/ca.crt"),
                            "-verify_hostname", name, "-purpose", "sslserver",

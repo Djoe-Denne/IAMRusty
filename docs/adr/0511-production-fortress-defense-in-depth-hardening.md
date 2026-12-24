@@ -1,7 +1,7 @@
 # ADR 0511: Harden production trust boundaries with SAN-bound S2S mTLS, step-up proofs, formally verified tenant bulkheads, kernel-isolated plugins, client code transparency, and four-layer runtime intrusion detection
 
 - **Status:** Proposed
-- **Reality:** Partial (baseline `350f3b33` establishes browser-only DPoP session admission, OpenFGA viewer-floor isolation, transactional Hive RBAC, constant-time internal header comparison, Envoy path normalization, formal Web-backend wire contract proofs, and local PKI/TLS profiles; the eight production fortress pillars below remain unimplemented)
+- **Reality:** Partial (baseline `350f3b33` establishes browser-only DPoP session admission, OpenFGA viewer-floor isolation, transactional Hive RBAC, constant-time internal header comparison, Envoy path normalization, formal Web-backend wire contract proofs, and local PKI/TLS profiles; PR #183 at `8312e0c9` and the 2026-12-24 core/Kind security hardening wave further enforce mTLS `PeerSanGuard` on internal IAM/Manifesto/Lazaret S2S routes, 1 h Kind workload PKI, fail-closed `ext-authz` issuer validation, `< 300 s` `step_up_verified_at` propagation and enforcement via `POST /iam/api/browser/step-up` across all six destructive actions, fail-closed Lazaret enrollment with mTLS operator nonce registration, legacy path-token invite removal, and PSS `restricted` / TLSv1.3 / Redis ACL hardening across Kind manifests; cloud KMS auto-unseal, live Kata/Tetragon/WORM IDS monitoring, and full production rollout remain open)
 - **Decision owner:** oodhive repository owner
 - **Date:** 2026-12-20
 - **Source baseline:** `350f3b33` (PR #160 full-stack security audit remediation)

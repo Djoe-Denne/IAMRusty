@@ -10,14 +10,12 @@ resources:
   - networkpolicy.yaml
   - ext-authz.yaml
   - envoy-mesh.yaml
-# Content hashes change PodTemplate ConfigMap references, including subPath mounts.
+# Content hashes change PodTemplate ConfigMap/Secret references, including subPath mounts.
 configMapGenerator:
   - name: iam-dev-config
     namespace: aiforall-platform
     files:
       - development.toml=../../../../../services/IAMRusty/config/development.toml
-      - test-platform.pem=../../../../../services/IAMRusty/config/keys/test-platform.pem
-      - test-platform.pub=../../../../../services/IAMRusty/config/keys/test-platform.pub
   - name: hive-dev-config
     namespace: aiforall-platform
     files:
@@ -30,3 +28,9 @@ configMapGenerator:
     namespace: aiforall-platform
     files:
       - development.toml=../../../../../services/Manifesto/config/development.toml
+secretGenerator:
+  - name: iam-dev-signing-key
+    namespace: aiforall-platform
+    files:
+      - test-platform.pem=../../../../../services/IAMRusty/config/keys/test-platform.pem
+      - test-platform.pub=../../../../../services/IAMRusty/config/keys/test-platform.pub

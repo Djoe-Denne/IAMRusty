@@ -52,6 +52,12 @@ async fn dispatch(
         if parsed == Action::Report {
             return Err(StatusCode::BAD_REQUEST);
         }
+        if let Some(resp) = crate::error::step_up_denial(
+            &parts.headers,
+            browser_session_proof::step_up::HighBlastRadiusAction::OrganizationCustodyChange,
+        ) {
+            return Ok(resp);
+        }
         parsed
     } else {
         return Err(StatusCode::BAD_REQUEST);

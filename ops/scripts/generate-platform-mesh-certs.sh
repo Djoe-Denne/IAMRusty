@@ -66,7 +66,7 @@ issue_leaf() {
   if [ -f "$crt" ] || [ -f "$key" ]; then
     check_pair "$CERTS/${name}"
     existing_san=$(extension_value "$crt" subjectAltName 2>/dev/null || true)
-    if printf ',%s,' "$existing_san" | grep -qiE ',DNS:(envoy-mesh|envoy-mesh\.aiforall-local-full\.svc\.cluster\.local|hive-address),'; then
+    if printf ',%s,' "$existing_san" | grep -qiE ',DNS:(envoy-mesh|envoy-mesh\.aiforall-local-full\.svc\.cluster\.local|hive-address|iam-service|hive-service|telegraph-service|manifesto-service|ext-authz),'; then
       refuse "reserved workload SAN in ${name}"
     fi
   fi
@@ -125,28 +125,37 @@ validate_workload() {
   if [ "$now" -ge "$after" ]; then at=$before; fi
   set -- -CAfile "$CERTS/ca.crt" -no-CApath -no-CAstore -attime "$at" -verify_hostname "$name"
   openssl verify "$@" -purpose sslclient "$cert" >/dev/null
-  if [ "$name" = envoy-mesh ]; then
-    openssl verify "$@" -purpose sslserver "$cert" >/dev/null
-  fi
+  case "$usage" in
+    *serverAuth*) openssl verify "$@" -purpose sslserver "$cert" >/dev/null ;;
+  esac
 }
 
 issue_workload() (
   name=$1
-  base="$2/$name"
+  out_dir=$2
+  extra_sans=${3:-}
+  base="$out_dir/$name"
   san="DNS:$name"
   usage=clientAuth
   eku="TLS Web Client Authentication"
   group=1000
-  if [ "$name" = envoy-mesh ]; then
+  if [ "$name" != hive-address ]; then
     san="$san,DNS:localhost,IP:127.0.0.1"
+    if [ -n "$extra_sans" ]; then
+      san="$san,$extra_sans"
+    fi
     usage="serverAuth,$usage"
     eku="TLS Web Server Authentication,$eku"
+  fi
+  if [ "$name" = envoy-mesh ]; then
     group=101
+  elif [ "$name" = ext-authz ]; then
+    group=65534
   fi
 
   # One writer per pair. Work on the same filesystem so a checked renewal
   # replaces only the certificate, never the existing key or the authority.
-  stage="$2/.$name.issuer"
+  stage="$out_dir/.$name.issuer"
   mkdir "$stage" || refuse "workload issuer already reserved"
   trap 'rm -f "$stage"/*; rmdir "$stage"' EXIT
   check_pair "$base"
@@ -205,16 +214,16 @@ EOF
   mv "$stage/leaf.crt" "$base.crt"
 )
 
-issue_leaf "iam-service" "DNS:iam.aiforall-platform.svc.cluster.local"
-issue_leaf "hive-service" "DNS:hive.aiforall-platform.svc.cluster.local"
-issue_leaf "telegraph-service" "DNS:telegraph.aiforall-platform.svc.cluster.local"
-issue_leaf "manifesto-service" "DNS:manifesto.aiforall-platform.svc.cluster.local"
+issue_workload "iam-service" "$CERTS" "DNS:iam.aiforall-platform.svc.cluster.local"
+issue_workload "hive-service" "$CERTS" "DNS:hive.aiforall-platform.svc.cluster.local"
+issue_workload "telegraph-service" "$CERTS" "DNS:telegraph.aiforall-platform.svc.cluster.local"
+issue_workload "manifesto-service" "$CERTS" "DNS:manifesto.aiforall-platform.svc.cluster.local"
 issue_leaf "oauth-connect-service"
 issue_workload "envoy-mesh" "$CERTS"
 if [ -n "${HIVE_VERIFIED_ADDRESS_DIR:-}" ]; then
   issue_workload "hive-address" "$HIVE_VERIFIED_ADDRESS_DIR"
 fi
-issue_leaf "ext-authz" "DNS:ext-authz.aiforall-gateway.svc.cluster.local"
+issue_workload "ext-authz" "$CERTS" "DNS:ext-authz.aiforall-gateway.svc.cluster.local"
 issue_leaf "mesh-client"
 
 # This volume is separate from the platform mesh directory, which other

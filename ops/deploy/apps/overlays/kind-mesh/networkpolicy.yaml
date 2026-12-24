@@ -128,8 +128,6 @@ spec:
       ports:
         - port: 5432
           protocol: TCP
-        - port: 8080
-          protocol: TCP
         - port: 8443
           protocol: TCP
     - to:
@@ -150,24 +148,4 @@ spec:
         - port: 8090
           protocol: TCP
         - port: 10000
-          protocol: TCP
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-mesh-e2e-apk
-  namespace: aiforall-gateway
-  labels:
-    app.kubernetes.io/part-of: aiforall
-    app.kubernetes.io/component: mesh-authn
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: mesh-authn-e2e
-  policyTypes: ["Egress"]
-  egress:
-    - ports:
-        - port: 80
-          protocol: TCP
-        - port: 443
           protocol: TCP

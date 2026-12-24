@@ -56,8 +56,13 @@ Do not introduce a wildcard browser route.
   distinct tagged recovery actions never finalize a session.
 - `POST /iam/api/browser/authenticator`: established browser operation for
   planned replacement. See [account protection](browser-account-protection.md).
+- `POST /iam/api/browser/step-up`: established browser operation refreshing
+  `step_up_verified_at` for high-blast-radius mutations (`< 300 s` freshness
+  window). Requires an active TOTP code when TOTP is enrolled, or current
+  email/password fallback strictly when no active TOTP factor is enrolled.
 - `GET /iam/api/browser/account`: no query; protected account read plus proof.
-- `POST /iam/api/browser/renew`: JSON `{}` plus proof.
+- `POST /iam/api/browser/renew`: JSON `{}` plus proof. Extends the idle deadline
+  only and never refreshes `step_up_verified_at`.
 - `POST /iam/api/browser/logout`: JSON `{}` plus proof; current-session termination.
 
 Successful finalization returns `200 {state:"authenticated",user,return_to}` and
@@ -123,8 +128,13 @@ the existing platform access-JWT issuer/audience/expiry validation configuration
 
 Pending sign-in challenge request JSON is `{operation,public_jwk?}`. Sign-in
 operations are `password`, `github_start`, `complete` and `mfa`. Established
-sessions use `session-challenge` for `account`, `renew`, `logout` and
-`authenticator`. The latter authorizes planned replacement; lost-app
+sessions use `session-challenge` for `account`, `renew`, `logout`,
+`authenticator` and `step_up`. The `authenticator` operation authorizes planned
+replacement; `step_up` authorizes interactive re-verification to refresh
+`step_up_verified_at` (required `< 300 s` before the six high-blast-radius
+mutations across IAM, Hive and Manifesto; missing or stale proof returns
+`403` with `Cache-Control: no-store` and
+`{error_code:"step_up_required",action,max_age_secs:300}`); lost-app
 recovery instead uses `mfa` on the pending sign-in.
 They map to the exact method/path pairs in section 2, not arbitrary supplied URLs.
 `password`/`github_start` create a pending flow if necessary and require a public
