@@ -774,7 +774,7 @@ async fn roll_back_fixture_migrations(
                 DELETE FROM public.iam_authenticator_changes;
                 DELETE FROM public.iam_totp_recovery;
                 DELETE FROM public.iam_totp_notices;
-                DELETE FROM public.iam_browser_challenges WHERE operation='authenticator';
+                DELETE FROM public.iam_browser_challenges WHERE operation IN ('authenticator','step_up');
             END IF;
             IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'auth_epoch')

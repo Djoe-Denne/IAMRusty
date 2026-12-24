@@ -44,7 +44,7 @@ pub fn create_router(
 }
 
 /// Create the Manifesto router with an optional mTLS peer DNS SAN allowlist on
-/// `GET /api/projects/{project_id}/bindings/{component_id}` (`Lazaret` caller).
+/// `GET /api/projects/{project_id}/bindings/{component_id}` (runtime grant-snapshot caller).
 pub fn create_router_with_snapshot_peers(
     state: AppState,
     grant_snapshot_auth: Arc<UserIdExtractor>,

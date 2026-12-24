@@ -2,7 +2,7 @@
   "rules": [
     {"path":"services/Manifesto/application/src/usecase/runtime_control.rs","identifiers":["Lease","RuntimeWriterLeaseRequestV1","RuntimeWriterLeaseV1","writer_lease"]},
     {"path":"services/Manifesto/application/src/command/runtime_maintenance_command.rs","identifiers":["BlockRelease","release","RuntimeAdmissionActionV1","RuntimeAdmissionChallengeV1","RuntimeAdmissionClosureAck"]},
-    {"path":"services/Manifesto/http/src/lib.rs","identifiers":["runtime_writer_lease"],"fragments":["\"/internal/apparatus/runtime/bindings/{binding_id}/writer-lease\""]},
+    {"path":"services/Manifesto/http/src/lib.rs","identifiers":["runtime_writer_lease"],"fragments":["\"/internal/apparatus/runtime/bindings/{binding_id}/writer-lease\"","\"lazaret-service\"","\"lazaret\""]},
     {"path":"services/Manifesto/http/src/handlers/runtime_control.rs","identifiers":["Lease","RuntimeWriterLeaseRequestV1","runtime_writer_lease"]},
     {"path":"services/Manifesto/http/src/runtime_service_origin.rs","fragments":["RuntimeServiceRoleV1::Lazaret","\"/writer-lease\"","\"/bindings/{binding_id}/writer-lease\"","/// Explicit composition dependency, not a per-handler verifier factory."]},
     {"path":"services/Manifesto/infra/src/binding_grant_snapshot.rs","fragments":["// mutations and begin-effect. Consent cannot acknowledge before fencing."]},
@@ -62,6 +62,8 @@
     {"path":"services/Manifesto/tests/another_test.rs","line":"RuntimeCapabilityInvokeV1,","needle":"invoke","forbidden":true},
     {"path":"services/Lazaret/setup/src/app.rs","line":"const DEFAULT_ATTESTATION_API_VERSION: &str = \"authentication.k8s.io/v1\";","needle":"k8s","forbidden":false},
     {"path":"services/Lazaret/setup/src/app.rs","line":"const DEFAULT_ATTESTATION_POD_UID_KEY: &str = \"authentication.kubernetes.io/pod-uid\";","needle":"kubernetes","forbidden":false},
-    {"path":"services/Lazaret/setup/src/app.rs","line":"const DEFAULT_ATTESTATION_API_VERSION: &str = \"authentication.k8s.io/v1\"; k8s::Client::new();","needle":"k8s","forbidden":true}
+    {"path":"services/Lazaret/setup/src/app.rs","line":"const DEFAULT_ATTESTATION_API_VERSION: &str = \"authentication.k8s.io/v1\"; k8s::Client::new();","needle":"k8s","forbidden":true},
+    {"path":"services/Manifesto/http/src/lib.rs","line":"let mut sans: Vec<String> = vec![\"lazaret-service\".into(), \"lazaret\".into()];","needle":"lazaret","forbidden":false},
+    {"path":"services/Manifesto/http/src/lib.rs","line":"let _ = lazaret_http::router();","needle":"lazaret","forbidden":true}
   ]
 }

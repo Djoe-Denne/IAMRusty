@@ -44,13 +44,14 @@ async fn assert_columns(db: &impl ConnectionTrait) {
         "expires_at",
         "idle_expires_at",
         "terminated",
+        "step_up_verified_at",
     ]
     .into_iter()
     .map(str::to_owned)
     .collect();
     assert!(
         actual == expected,
-        "public.iam_browser_session_admission must expose exactly the eight admission fields"
+        "public.iam_browser_session_admission must expose exactly the nine admission fields"
     );
 }
 
