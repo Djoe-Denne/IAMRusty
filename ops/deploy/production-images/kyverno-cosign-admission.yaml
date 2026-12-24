@@ -31,7 +31,7 @@ spec:
                 - aiforall-secrets
       verifyImages:
         - imageReferences:
-            - "ghcr.io/djoe-denne/oodhive-*"
+            - "ghcr.io/djoe-denne/*"
           required: true
           mutateDigest: true
           verifyDigest: true
@@ -98,6 +98,22 @@ spec:
                   capabilities:
                     drop:
                       - ALL
+            =(initContainers):
+              - securityContext:
+                  runAsNonRoot: true
+                  readOnlyRootFilesystem: true
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                      - ALL
+            =(ephemeralContainers):
+              - securityContext:
+                  runAsNonRoot: true
+                  readOnlyRootFilesystem: true
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                      - ALL
     - name: deny-unapproved-image-registries
       match:
         any:
@@ -110,9 +126,15 @@ spec:
                 - aiforall-apparatus
                 - aiforall-plugins
                 - apparatus-plugins
+                - aiforall-data
+                - aiforall-secrets
       validate:
-        message: "All pod images must come from approved registries (ghcr.io/djoe-denne/*, envoyproxy/envoy:*, or registry.k8s.io/pause:*) so Cosign verification cannot be bypassed."
+        message: "All pod, init, and ephemeral container images must come from approved digest-pinned registries (ghcr.io/djoe-denne/*, envoyproxy/envoy:*@sha256:*, or registry.k8s.io/pause:*@sha256:*) so Cosign verification cannot be bypassed."
         pattern:
           spec:
             containers:
-              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:* | registry.k8s.io/pause:*"
+              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
+            =(initContainers):
+              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
+            =(ephemeralContainers):
+              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"

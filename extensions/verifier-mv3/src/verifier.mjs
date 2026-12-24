@@ -73,14 +73,29 @@ export function canonicalRekorCheckpointBytes(treeSize, rootHashHex) {
   return encoder.encode(`oodhive-rekor-checkpoint/v1\n${String(treeSize)}\n${rootHashHex}\n`);
 }
 
+const FORBIDDEN_RESOURCE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 export function canonicalManifestBytes(manifest) {
-  if (!manifest || typeof manifest.resources !== "object" || manifest.resources === null) {
+  if (
+    !manifest ||
+    typeof manifest.resources !== "object" ||
+    manifest.resources === null ||
+    Array.isArray(manifest.resources)
+  ) {
     throw new TypeError("manifest.resources must be an object");
   }
   const sortedPaths = Object.keys(manifest.resources).sort(compareUtf8Bytes);
-  const resources = {};
+  const resources = Object.create(null);
   for (const path of sortedPaths) {
-    resources[path] = manifest.resources[path];
+    if (FORBIDDEN_RESOURCE_KEYS.has(path)) {
+      throw new Error("forbidden_resource_key");
+    }
+    Object.defineProperty(resources, path, {
+      value: manifest.resources[path],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return encoder.encode(
     `${JSON.stringify({
@@ -132,6 +147,7 @@ export async function verifyRekorProofWebCrypto(leafBytes, proof, pinnedRekorPub
   let current = await merkleHash(0x00, leafBytes);
 
   for (const siblingHex of proof.hashes) {
+    if (sn === 0n) return { ok: false, reason: "excess_rekor_audit_path" };
     const sibling = fromHex(siblingHex);
     if (!sibling) return { ok: false, reason: "invalid_rekor_hash" };
     if ((fn & 1n) === 1n || fn === sn) {
@@ -178,7 +194,17 @@ export async function verifyPreExecutionBundle({
   if (!Number.isSafeInteger(envelope.release_sequence) || envelope.release_sequence < minSequence) {
     return { status: "tampered", reason: "sequence_rollback_detected" };
   }
-  const canonical = canonicalManifestBytes(envelope);
+  let canonical;
+  try {
+    canonical = canonicalManifestBytes(envelope);
+  } catch (err) {
+    return {
+      status: "tampered",
+      reason: err instanceof Error && err.message === "forbidden_resource_key"
+        ? "forbidden_resource_key"
+        : "unsupported_manifest_schema",
+    };
+  }
   const sigBytes = fromBase64(envelope.signature_base64);
   if (!sigBytes) {
     return { status: "tampered", reason: "invalid_offline_root_signature" };

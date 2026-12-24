@@ -47,6 +47,7 @@ static_resources:
                         - x-iam-session-fallback-token
                         - x-iam-checkpoint-token
                         - x-iam-reset-delivery-token
+                        - x-iam-internal-token
                         - x-oodhive-client-asn
                         - x-oodhive-client-ja4
                       response_headers_to_add:
@@ -209,6 +210,21 @@ static_resources:
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
                         - match: {prefix: /hive/internal/directory/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /iam/internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /iam/_internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /hive/internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /manifesto/internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /telegraph/internal/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
                         - match: {prefix: /iam/}

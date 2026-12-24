@@ -13,7 +13,7 @@ section of this guide before acting in its scope.
   permissions allow; use targeted patches for small changes, configuration,
   docs, generated files, or worktrees the shared index cannot see.
 - Start Rust behavior, reuse, debugging and impact questions with Rust Code
-  MCP. With no entry point, use hybrid `search` (`local-qwen3-8b`), then
+  MCP. With no entry point, use hybrid `search` (`local-qwen3-4b`), then
   inspect the best 3–5 candidates. With a known symbol, start from the
   relevant HIR edge: `who_calls` upstream, `calls_from` downstream,
   `who_uses` for consumers or `who_imports` for imports. Follow only the
@@ -31,7 +31,7 @@ section of this guide before acting in its scope.
 - After a batch of canonical Rust, `Cargo.toml`, or `Cargo.lock` edits, call
   `build_hypergraph` with `force_rebuild: false` before graph use or handoff.
   Before hybrid search of changed code, refresh separately with
-  `index_codebase`, `embedding_profile: "local-qwen3-8b"` and
+  `index_codebase`, `embedding_profile: "local-qwen3-4b"` and
   `force_reindex: false`. Do not overlap refreshes or count failed ones as
   fresh. A refresh cannot add an excluded worktree to the canonical graph.
 - Check scope, pagination, exclusions, freshness, features, macros, and tests
@@ -58,8 +58,8 @@ section of this guide before acting in its scope.
 - Shared 1MCP is on port `3062` with canonical root
   `C:/Users/djden/source/repos/AIForAll`; `.tmp` and `.worktrees` are excluded.
   Project policy denies GrepAI MCP and its skills. Do not restart its watcher or alter its PID/index as
-  a fallback. Preserve Qwen3-Embedding-8B Candle/CUDA/4096 residency; do not
-  clear runtime/cache, alter the shared backend, or fall back to CPU, 4B, or a
+  a fallback. Preserve Qwen3-Embedding-4B Candle/CUDA/2560 residency; do not
+  clear runtime/cache, alter the shared backend, or fall back to 8B, CPU, or a
   paid service. Manual VRAM control: `aiforall-mcp-vram free|warm|status`.
   An active request may delay `free`; the next use or `warm` reloads the
   backend. Do not add a daemon. See the

@@ -158,15 +158,25 @@ fn http_post_json(base: &str, path: &str, body: &str) -> Result<(u16, String), A
     )
 }
 
-fn http_post_json_with_ca(
+fn is_local_dev_openbao_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case("host.docker.internal")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn validate_openbao_origin(
     base: &str,
-    path: &str,
-    body: &str,
-    ca: Option<String>,
-) -> Result<(u16, String), AdmitError> {
+    allow_insecure: bool,
+    ca: Option<&str>,
+) -> Result<reqwest::Url, AdmitError> {
     let url = reqwest::Url::parse(base).map_err(|_| AdmitError::new("invalid OpenBao origin"))?;
+    let Some(host) = url.host_str() else {
+        return Err(AdmitError::new("OpenBao address must be an HTTP(S) origin"));
+    };
     if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -175,11 +185,26 @@ fn http_post_json_with_ca(
     {
         return Err(AdmitError::new("OpenBao address must be an HTTP(S) origin"));
     }
-    if url.scheme() == "https" && ca.as_ref().is_none_or(String::is_empty) {
+    if url.scheme() == "http" && (!allow_insecure || !is_local_dev_openbao_host(host)) {
+        return Err(AdmitError::new(
+            "plaintext HTTP OpenBao is forbidden outside local development loopback",
+        ));
+    }
+    if url.scheme() == "https" && ca.is_none_or(str::is_empty) {
         return Err(AdmitError::new(
             "HTTPS OpenBao requires APPARATUS_VAULT_CA_CERT",
         ));
     }
+    Ok(url)
+}
+
+fn http_post_json_with_ca(
+    base: &str,
+    path: &str,
+    body: &str,
+    ca: Option<String>,
+) -> Result<(u16, String), AdmitError> {
+    let url = validate_openbao_origin(base, allow_insecure_local_registry(), ca.as_deref())?;
     let endpoint = url
         .join(path)
         .map_err(|_| AdmitError::new("invalid OpenBao path"))?;
@@ -275,7 +300,7 @@ pub struct AdmitError {
 }
 
 impl AdmitError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }
@@ -295,6 +320,8 @@ impl std::error::Error for AdmitError {}
 struct EnvelopeDocument {
     descriptor_digest: String,
     cri_image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_signatures: Option<Vec<crate::pq_envelope::PqAttachedSignature>>,
 }
 
 /// Re-verify the actual signed OCI manifest and its sole envelope blob.
@@ -328,16 +355,9 @@ pub fn verify_materialization_envelope(
         return Err(AdmitError::new("envelope repository is not approved"));
     }
     verify_cosign_signature(target, reference)?;
-    let mut args = vec![
-        "manifest".to_owned(),
-        "fetch".to_owned(),
-        "--plain-http".to_owned(),
-        "--username".to_owned(),
-        target.auth.username.clone(),
-        "--password-stdin".to_owned(),
-        reference.to_owned(),
-    ];
-    let manifest = invoke_oras(target, &args, None)?;
+    let allow_insecure = allow_insecure_local_registry();
+    let manifest_args = oras_fetch_args(&target.auth.username, reference, false, allow_insecure);
+    let manifest = invoke_oras(target, &manifest_args, None)?;
     if !manifest.status.success()
         || manifest.stdout.len() > 65_536
         || format!("sha256:{}", hex::encode(Sha256::digest(&manifest.stdout))) != manifest_digest
@@ -364,18 +384,9 @@ pub fn verify_materialization_envelope(
     {
         return Err(AdmitError::new("invalid envelope layer"));
     }
-    args = vec![
-        "blob".to_owned(),
-        "fetch".to_owned(),
-        "--plain-http".to_owned(),
-        "--username".to_owned(),
-        target.auth.username.clone(),
-        "--password-stdin".to_owned(),
-        "--output".to_owned(),
-        "-".to_owned(),
-        format!("{repository}@{digest}"),
-    ];
-    let blob = invoke_oras(target, &args, None)?;
+    let blob_ref = format!("{repository}@{digest}");
+    let blob_args = oras_blob_fetch_args(&target.auth.username, &blob_ref, allow_insecure);
+    let blob = invoke_oras(target, &blob_args, None)?;
     if !blob.status.success()
         || blob.stdout.len() > 65_536
         || layer["size"].as_u64() != Some(blob.stdout.len() as u64)
@@ -388,6 +399,11 @@ pub fn verify_materialization_envelope(
     if envelope.descriptor_digest != descriptor.as_str() || envelope.cri_image != cri_image {
         return Err(AdmitError::new("envelope descriptor/CRI binding mismatch"));
     }
+    crate::pq_envelope::verify_envelope_pq_if_configured(
+        &envelope.descriptor_digest,
+        &envelope.cri_image,
+        envelope.pq_signatures.as_deref(),
+    )?;
     Ok(())
 }
 
@@ -414,6 +430,7 @@ pub async fn push_and_sign_envelope(
     let document = EnvelopeDocument {
         descriptor_digest: envelope.descriptor_digest.as_str().to_owned(),
         cri_image: envelope.cri_image.clone(),
+        pq_signatures: None,
     };
     let json = serde_json::to_string(&document)
         .map_err(|err| AdmitError::new(format!("serialize envelope: {err}")))?;
@@ -459,16 +476,34 @@ pub async fn push_and_sign_envelope(
 
 fn allow_insecure_local_registry() -> bool {
     let run_env = std::env::var("RUN_ENV").ok();
-    allow_insecure_for_env(run_env.as_deref())
+    let in_k8s = std::env::var_os("KUBERNETES_SERVICE_HOST").is_some();
+    allow_insecure_for_env(run_env.as_deref(), in_k8s)
 }
 
-fn allow_insecure_for_env(run_env: Option<&str>) -> bool {
-    !run_env.is_some_and(|env| {
+fn allow_insecure_for_env(run_env: Option<&str>, in_kubernetes: bool) -> bool {
+    run_env.map_or(!in_kubernetes, |env| {
         let trimmed = env.trim();
-        trimmed.eq_ignore_ascii_case("production")
-            || trimmed.eq_ignore_ascii_case("prod")
-            || trimmed.eq_ignore_ascii_case("staging")
+        trimmed.eq_ignore_ascii_case("development")
+            || trimmed.eq_ignore_ascii_case("dev")
+            || trimmed.eq_ignore_ascii_case("test")
+            || trimmed.eq_ignore_ascii_case("local")
     })
+}
+
+fn oras_blob_fetch_args(username: &str, reference: &str, allow_insecure: bool) -> Vec<String> {
+    let mut args = vec!["blob".to_owned(), "fetch".to_owned()];
+    if allow_insecure {
+        args.push("--plain-http".to_owned());
+    }
+    args.extend([
+        "--username".to_owned(),
+        username.to_owned(),
+        "--password-stdin".to_owned(),
+        "--output".to_owned(),
+        "-".to_owned(),
+        reference.to_owned(),
+    ]);
+    args
 }
 
 fn oras_push_args(username: &str, tagged: &str, allow_insecure: bool) -> Vec<String> {
@@ -545,26 +580,53 @@ pub async fn inspect_transit_key(
     token: &str,
     key: &str,
 ) -> Result<(), AdmitError> {
-    let url = format!("{}/v1/transit/keys/{key}", vault_addr.trim_end_matches('/'));
-    let response = reqwest::Client::builder()
+    let ca = std::env::var("APPARATUS_VAULT_CA_CERT").ok();
+    let base = validate_openbao_origin(vault_addr, allow_insecure_local_registry(), ca.as_deref())?;
+    let endpoint = base
+        .join(&format!("v1/transit/keys/{key}"))
+        .map_err(|_| AdmitError::new("invalid Transit key path"))?;
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(10));
+    if let Some(path) = ca.filter(|p| !p.is_empty()) {
+        let pem = tokio::task::spawn_blocking(move || fs::read(path))
+            .await
+            .map_err(|_| AdmitError::new("OpenBao CA task failed"))?
+            .map_err(|_| AdmitError::new("OpenBao CA unreadable"))?;
+        let certs = reqwest::Certificate::from_pem_bundle(&pem)
+            .map_err(|_| AdmitError::new("OpenBao CA invalid"))?;
+        if certs.is_empty() {
+            return Err(AdmitError::new("OpenBao CA empty"));
+        }
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    let mut response = builder
         .build()
         .map_err(|err| AdmitError::new(format!("reqwest client: {err}")))?
-        .get(&url)
+        .get(endpoint.clone())
         .header("X-Vault-Token", token)
         .send()
         .await
-        .map_err(|err| AdmitError::new(format!("Transit GET {url}: {err}")))?;
+        .map_err(|err| AdmitError::new(format!("Transit GET {endpoint}: {err}")))?;
     let status = response.status();
-    let body = response
-        .text()
+    let mut raw = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|err| AdmitError::new(format!("Transit body: {err}")))?;
+        .map_err(|err| AdmitError::new(format!("Transit body: {err}")))?
+    {
+        if raw.len().saturating_add(chunk.len()) > 65_536 {
+            return Err(AdmitError::new("Transit response too large"));
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8(raw).map_err(|_| AdmitError::new("Transit body invalid UTF-8"))?;
     if !status.is_success() {
         return Err(AdmitError::new(format!(
-            "Transit GET {url} failed: {status} {}",
+            "Transit GET {endpoint} failed: {status} {}",
             redact(&body, token)
         )));
     }
@@ -852,21 +914,28 @@ fn redact(text: &str, token: &str) -> String {
 #[cfg(test)]
 mod security_args_tests {
     use super::{
-        allow_insecure_for_env, cosign_sign_args, cosign_verify_args, oras_fetch_args,
-        oras_push_args,
+        allow_insecure_for_env, cosign_sign_args, cosign_verify_args, oras_blob_fetch_args,
+        oras_fetch_args, oras_push_args, validate_openbao_origin,
     };
 
     #[test]
     fn hardened_runtime_strips_all_insecure_cosign_and_oras_flags() {
-        assert!(!allow_insecure_for_env(Some("production")));
-        assert!(!allow_insecure_for_env(Some("staging")));
-        assert!(allow_insecure_for_env(Some("development")));
-        assert!(allow_insecure_for_env(None));
+        for env in ["production", "prod", "staging", "preprod", ""] {
+            assert!(!allow_insecure_for_env(Some(env), false), "{env:?}");
+            assert!(!allow_insecure_for_env(Some(env), true), "{env:?}");
+        }
+        assert!(!allow_insecure_for_env(None, true));
+        assert!(allow_insecure_for_env(None, false));
+        for local in ["development", "dev", "test", "local"] {
+            assert!(allow_insecure_for_env(Some(local), true), "{local:?}");
+            assert!(allow_insecure_for_env(Some(local), false), "{local:?}");
+        }
 
         let sign = cosign_sign_args("signer", "hashivault://k", "reg/repo@sha256:abc", false);
         let verify = cosign_verify_args("reader", "hashivault://k", "reg/repo@sha256:abc", false);
         let push = oras_push_args("signer", "reg/repo:tag", false);
         let fetch = oras_fetch_args("reader", "reg/repo:tag", true, false);
+        let blob = oras_blob_fetch_args("reader", "reg/repo@sha256:abc", false);
         for flag in [
             "--insecure-ignore-tlog",
             "--allow-insecure-registry",
@@ -881,6 +950,24 @@ mod security_args_tests {
             );
             assert!(!push.iter().any(|arg| arg == flag), "push leaked {flag}");
             assert!(!fetch.iter().any(|arg| arg == flag), "fetch leaked {flag}");
+            assert!(!blob.iter().any(|arg| arg == flag), "blob leaked {flag}");
         }
+    }
+
+    #[test]
+    fn openbao_origin_rejects_plaintext_in_hardened_runtime_and_remote_hosts() {
+        assert!(validate_openbao_origin("http://127.0.0.1:8200", false, None).is_err());
+        assert!(validate_openbao_origin("http://openbao.prod.internal:8200", true, None).is_err());
+        assert!(validate_openbao_origin("http://127.0.0.1:8200", true, None).is_ok());
+        assert!(validate_openbao_origin("http://host.docker.internal:8200", true, None).is_ok());
+        assert!(
+            validate_openbao_origin("https://openbao.prod.internal:8200", false, None).is_err()
+        );
+        assert!(validate_openbao_origin(
+            "https://openbao.prod.internal:8200",
+            false,
+            Some("/run/openbao-ca/ca.crt"),
+        )
+        .is_ok());
     }
 }

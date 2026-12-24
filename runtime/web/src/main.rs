@@ -61,7 +61,6 @@ fn routes(dist: &Path) -> Router {
         "/work-connections/test/complete",
         "/signup",
         "/signup/complete",
-        "/verify-email",
     ] {
         pages = pages.route(path, get_service(index.clone()));
     }
@@ -72,7 +71,8 @@ fn routes(dist: &Path) -> Router {
         ))
         .merge(
             Router::new()
-                .route("/reset-password", get_service(index))
+                .route("/reset-password", get_service(index.clone()))
+                .route("/verify-email", get_service(index))
                 .layer(SetResponseHeaderLayer::overriding(
                     header::CACHE_CONTROL,
                     HeaderValue::from_static("no-store"),
@@ -247,7 +247,7 @@ mod tests {
             ("/work-connections/test/other", StatusCode::NOT_FOUND, None),
             ("/signup", StatusCode::OK, Some("no-cache")),
             ("/signup/complete", StatusCode::OK, Some("no-cache")),
-            ("/verify-email", StatusCode::OK, Some("no-cache")),
+            ("/verify-email", StatusCode::OK, Some("no-store")),
             (
                 "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc",
                 StatusCode::OK,

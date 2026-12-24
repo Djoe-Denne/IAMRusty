@@ -88,7 +88,7 @@ impl SecretResolver for VaultHttpSecretResolver {
         let mut headers = HeaderMap::new();
         let token = HeaderValue::from_str(&self.token).map_err(|_| SecretError::ResolveFailed)?;
         headers.insert("X-Vault-Token", token);
-        let response = self
+        let mut response = self
             .client
             .get(url)
             .headers(headers)
@@ -104,12 +104,16 @@ impl SecretResolver for VaultHttpSecretResolver {
                 return Err(SecretError::ResolveFailed);
             }
         }
-        let bytes = response
-            .bytes()
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|_| SecretError::ResolveFailed)?;
-        if bytes.len() > MAX_PAYLOAD_BYTES {
-            return Err(SecretError::ResolveFailed);
+            .map_err(|_| SecretError::ResolveFailed)?
+        {
+            if bytes.len().saturating_add(chunk.len()) > MAX_PAYLOAD_BYTES {
+                return Err(SecretError::ResolveFailed);
+            }
+            bytes.extend_from_slice(&chunk);
         }
         let body: VaultReadBody =
             serde_json::from_slice(&bytes).map_err(|_| SecretError::ResolveFailed)?;

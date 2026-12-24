@@ -181,6 +181,11 @@ impl IdentityService {
         if snapshot.component_id != command.identity.binding {
             return Err(IdentityError::InvalidIdentity);
         }
+        if let Some(expected_digest) = snapshot.digest.as_deref() {
+            if command.identity.release != expected_digest {
+                return Err(IdentityError::InvalidIdentity);
+            }
+        }
         if let Some(attestor) = &self.attestor {
             let attestation = attestation.ok_or_else(|| {
                 IdentityError::AttestationRejected("missing workload enrollment attestation".into())
@@ -376,7 +381,10 @@ mod attestation_tests {
         }
     }
 
-    struct StubSnapshots(Uuid);
+    struct StubSnapshots {
+        binding: Uuid,
+        digest: Option<String>,
+    }
     #[async_trait]
     impl BindingGrantSnapshotPort for StubSnapshots {
         async fn fetch(
@@ -387,11 +395,11 @@ mod attestation_tests {
         ) -> Result<BindingGrantSnapshot, GrantFetchError> {
             Ok(BindingGrantSnapshot {
                 project_id,
-                component_id: self.0,
+                component_id: self.binding,
                 project_status: "active".into(),
                 component_status: "active".into(),
                 source: "managed".into(),
-                digest: None,
+                digest: self.digest.clone(),
                 desired_generation: 2,
                 observed_generation: 2,
                 grant_revision: 1,
@@ -431,7 +439,10 @@ mod attestation_tests {
             Arc::new(StubCa),
             Arc::new(StubSigner),
             store.clone(),
-            Arc::new(StubSnapshots(binding)),
+            Arc::new(StubSnapshots {
+                binding,
+                digest: None,
+            }),
             5,
             1,
         )
@@ -459,7 +470,10 @@ mod attestation_tests {
             Arc::new(StubCa),
             Arc::new(StubSigner),
             store,
-            Arc::new(StubSnapshots(binding)),
+            Arc::new(StubSnapshots {
+                binding,
+                digest: None,
+            }),
             5,
             1,
         )
@@ -477,7 +491,10 @@ mod attestation_tests {
             Arc::new(StubCa),
             Arc::new(StubSigner),
             Arc::new(StubStore::default()),
-            Arc::new(StubSnapshots(binding)),
+            Arc::new(StubSnapshots {
+                binding,
+                digest: None,
+            }),
             5,
             1,
         );
@@ -486,5 +503,41 @@ mod attestation_tests {
             svc.install_attestor(Arc::new(StubAttestor(true))),
             Err(IdentityError::InvalidIdentity)
         ));
+    }
+
+    #[tokio::test]
+    async fn enrollment_rejects_forged_release_digest_mismatch() {
+        let binding = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let expected = "sha256:98ba747fc572de29d76dfd08f92537782bf0353b652adcace10200020ee560cf";
+        let forged = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+        let svc = IdentityService::new(
+            Arc::new(StubCa),
+            Arc::new(StubSigner),
+            Arc::new(StubStore::default()),
+            Arc::new(StubSnapshots {
+                binding,
+                digest: Some(expected.into()),
+            }),
+            5,
+            1,
+        );
+        let bad_cmd = EnrollCommand {
+            csr_pem: "CSR".into(),
+            identity: WorkloadIdentity::try_new(Uuid::new_v4(), binding, forged.into(), 2, 1)
+                .expect("forged id"),
+            project_id: project,
+        };
+        assert!(matches!(
+            svc.enroll(bad_cmd).await,
+            Err(IdentityError::InvalidIdentity)
+        ));
+        let ok_cmd = EnrollCommand {
+            csr_pem: "CSR".into(),
+            identity: WorkloadIdentity::try_new(Uuid::new_v4(), binding, expected.into(), 2, 1)
+                .expect("expected id"),
+            project_id: project,
+        };
+        assert!(svc.enroll(ok_cmd).await.is_ok());
     }
 }

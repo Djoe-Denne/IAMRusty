@@ -66,6 +66,7 @@ data:
                             - x-iam-session-fallback-token
                             - x-iam-checkpoint-token
                             - x-iam-reset-delivery-token
+                            - x-iam-internal-token
                             - x-oodhive-client-asn
                             - x-oodhive-client-ja4
                           response_headers_to_add:
@@ -236,6 +237,26 @@ data:
                               typed_per_filter_config: *anonymous_optional_authz
                             - name: private_manifesto_authorization
                               match: {prefix: /manifesto/internal/authorization/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_iam_internal_catchall
+                              match: {prefix: /iam/internal/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_iam_underscore_internal_catchall
+                              match: {prefix: /iam/_internal/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_hive_internal_catchall
+                              match: {prefix: /hive/internal/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_manifesto_internal_catchall
+                              match: {prefix: /manifesto/internal/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_telegraph_internal_catchall
+                              match: {prefix: /telegraph/internal/}
                               direct_response: {status: 404}
                               typed_per_filter_config: *anonymous_optional_authz
                             - match:
@@ -556,6 +577,7 @@ spec:
               readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true

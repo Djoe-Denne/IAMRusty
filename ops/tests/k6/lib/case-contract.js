@@ -6,6 +6,7 @@ import { completed, project, started } from './summary.js';
 const catalogue = JSON.parse(open('../scenarios/catalog.json'));
 const executions = new Counter('case_check_executions');
 const identifier = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_TRANSIENT_CHALLENGE_RETRIES = 6;
 
 export function scenarioContract(id) {
   if (catalogue.version !== 1 || !Array.isArray(catalogue.cases)) {
@@ -28,7 +29,10 @@ export function scenarioContract(id) {
     case_started: ['count==1'],
     case_completed: ['count==1'],
     iterations: ['count==1'],
-    http_reqs: [`count==${requests}`],
+    http_reqs: requests === 0
+      ? ['count==0']
+      : [`count>=${requests}`, `count<=${requests + MAX_TRANSIENT_CHALLENGE_RETRIES}`],
+    'http_reqs{transient_retry:true}': [`count<=${MAX_TRANSIENT_CHALLENGE_RETRIES}`],
   };
   for (const name of names) thresholds[`case_check_executions{assertion:${name}}`] = ['count==1'];
 

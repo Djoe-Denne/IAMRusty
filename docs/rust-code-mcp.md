@@ -13,8 +13,11 @@ méthode : `.agents/skills/aiforall-mcp-workflow/SKILL.md`.
 - Sources/build/binaire/rollback hors application sous
   `%LOCALAPPDATA%/rust-code-mcp/`. Base upstream épinglée
   `dfa9486e4d558cff7739658f645ae4c0f9d37e46`, overlay local exporté et testé.
-- Qwen3-Embedding-8B local, Candle/CUDA/F16, 4096 dimensions ; shards vérifiés.
-  Pas d'API d'embeddings payante ni de fallback CPU/4B silencieux.
+- Active model (since 2026-12-23): local `Qwen3-Embedding-4B`, Candle/CUDA/F16,
+  `2560` dimensions (`local-qwen3-4b`, collection `code_chunks_55cdd149_ab39531e`,
+  `~11.3 GiB` resident VRAM on RTX 3090). No paid embedding API and no silent
+  8B/CPU fallback. Historical `8B` (`4096` dims) collections remain on disk for
+  rollback.
 - Batch 1 / budget 1024 tokens, chunks 768/1024 conservés. Le premier run a
   mesuré 97 % d'utilisation GPU globale médiane ; ne pas augmenter les batches
   sans marge VRAM et mesure de débit. Cargo Windows : 3 jobs, un seul slot.
@@ -76,7 +79,7 @@ The shared server indexes the canonical checkout at
 that checkout before either refresh can see it.
 
 - **Hybrid search:** call `index_codebase` with `embedding_profile:
-  "local-qwen3-8b"` and `force_reindex: false`. Merkle change detection reuses
+  "local-qwen3-4b"` and `force_reindex: false`. Merkle change detection reuses
   unchanged entries. Check a recently added symbol or behavior after the call.
 - **Rust HIR graph:** after saving Rust sources or Cargo manifests or lockfile,
   call `build_hypergraph` with `force_rebuild: false`. This reuses the saved

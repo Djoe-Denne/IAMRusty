@@ -227,6 +227,10 @@ pub struct ConnectorEntry {
     pub name: String,
     /// Admitted base URL.
     pub url: String,
+    /// Optional operator-admitted `OpenBao` secret paths/prefixes (segment-matched).
+    /// When empty, only binding-scoped secrets (`bindings/{binding_id}/...`) are allowed.
+    #[serde(default)]
+    pub allowed_secret_prefixes: Vec<String>,
 }
 
 /// Main application configuration.

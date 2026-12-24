@@ -74,6 +74,17 @@ describe("emailVerificationLoader and EmailVerificationPage", () => {
         });
         expect(container.textContent).toContain(expectedText);
       }
+
+      window.history.replaceState(null, "", "/verify-email?email=alice%40example.test&token=secret-token");
+      const router = createMemoryRouter(
+        [{ path: "/verify-email", loader: () => ({ kind: "confirmed" as const }), element: <EmailVerificationPage /> }],
+        { initialEntries: ["/verify-email"] },
+      );
+      await flush(() => {
+        root?.render(<UiAppearanceProvider><RouterProvider router={router} /></UiAppearanceProvider>);
+      });
+      expect(window.location.search).toBe("");
+      expect(window.location.pathname).toBe("/verify-email");
     } finally {
       await flush(() => { root?.unmount(); });
     }

@@ -127,6 +127,7 @@ class UpstreamServerIdentityTests(unittest.TestCase):
             "x-iam-session-fallback-token",
             "x-iam-checkpoint-token",
             "x-iam-reset-delivery-token",
+            "x-iam-internal-token",
             "x-oodhive-client-asn",
             "x-oodhive-client-ja4",
         }
@@ -134,6 +135,11 @@ class UpstreamServerIdentityTests(unittest.TestCase):
             "/iam/internal/auth/",
             "/iam/internal/organizations/",
             "/iam/internal/reset-delivery/",
+            "/iam/internal/",
+            "/iam/_internal/",
+            "/hive/internal/",
+            "/manifesto/internal/",
+            "/telegraph/internal/",
             "/iam/mesh/",
         }
         companion_denied_prefixes = {
@@ -187,6 +193,17 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                         expected_denied <= denied_prefixes,
                         f"{label} missing 404 prefixes {expected_denied - denied_prefixes}",
                     )
+
+    def test_kind_mesh_deployments_enforce_readonly_root_filesystem(self):
+        for rel in (
+            "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml",
+            "ops/deploy/apps/overlays/kind-mesh/ext-authz.yaml",
+        ):
+            docs = list(yaml.safe_load_all((ROOT / rel).read_text(encoding="utf-8")))
+            deployments = [d for d in docs if d and d.get("kind") == "Deployment"]
+            self.assertEqual(len(deployments), 1, rel)
+            container = deployments[0]["spec"]["template"]["spec"]["containers"][0]
+            self.assertIs(container["securityContext"].get("readOnlyRootFilesystem"), True, rel)
 
 if __name__ == "__main__":
     unittest.main()

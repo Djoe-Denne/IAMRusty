@@ -19,6 +19,9 @@ pub mod digest;
 pub mod admit;
 
 #[cfg(feature = "admit")]
+pub mod pq_envelope;
+
+#[cfg(feature = "admit")]
 pub mod admission_materialization;
 
 #[cfg(feature = "controller")]

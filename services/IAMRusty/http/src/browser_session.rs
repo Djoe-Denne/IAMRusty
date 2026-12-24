@@ -144,18 +144,18 @@ fn no_store(response: &mut Response) {
 
 pub(crate) async fn response_policy(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let browser = path.starts_with("/api/browser/")
-        || path.starts_with("/iam/api/browser/")
-        || path
-            .strip_prefix("/iam")
-            .unwrap_or(path)
+    let normalized = path.strip_prefix("/iam").unwrap_or(path);
+    let sensitive_auth = normalized.starts_with("/api/browser/")
+        || normalized == "/api/auth/verify"
+        || normalized.starts_with("/api/auth/password/")
+        || normalized
             .strip_prefix("/api/auth/")
             .and_then(|route| route.split_once('/'))
             .is_some_and(|(_, action)| {
                 matches!(action, "callback" | "signup-callback" | "test-callback")
             });
     let mut response = next.run(request).await;
-    if browser {
+    if sensitive_auth {
         no_store(&mut response);
     }
     response
@@ -874,5 +874,58 @@ mod tests {
         assert!(super::enforce_mutating_dpop_payload_hash(unsigned_post)
             .await
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn response_policy_enforces_no_store_on_verify_and_password_routes() {
+        use axum::{middleware, routing::get, Router};
+        use tower::ServiceExt as _;
+
+        let app = Router::new()
+            .route("/api/auth/verify", get(|| async { "ok" }))
+            .route("/iam/api/auth/verify", get(|| async { "ok" }))
+            .route("/api/auth/password/reset-confirm", get(|| async { "ok" }))
+            .route(
+                "/iam/api/auth/password/reset-request",
+                get(|| async { "ok" }),
+            )
+            .route("/api/public/status", get(|| async { "ok" }))
+            .layer(middleware::from_fn(super::response_policy));
+
+        for protected in [
+            "/api/auth/verify",
+            "/iam/api/auth/verify",
+            "/api/auth/password/reset-confirm",
+            "/iam/api/auth/password/reset-request",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::extract::Request::get(protected)
+                        .body(axum::body::Body::empty())
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(
+                resp.headers()[header::CACHE_CONTROL],
+                "no-store",
+                "{protected}"
+            );
+            assert_eq!(
+                resp.headers()[header::REFERRER_POLICY],
+                "no-referrer",
+                "{protected}"
+            );
+        }
+        let public = app
+            .oneshot(
+                axum::extract::Request::get("/api/public/status")
+                    .body(axum::body::Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert!(public.headers().get(header::CACHE_CONTROL).is_none());
     }
 }

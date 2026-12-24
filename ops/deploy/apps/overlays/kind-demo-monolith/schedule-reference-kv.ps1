@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # HORS GOLD 0605 / 0008 — dette 0604 (schedule manuel + Job enroll).
 # Nominal = just prove-gold. Ne plus utiliser comme étape nominale.
 <#
@@ -411,13 +411,13 @@ Write-Host "6/7 wait plugin pod" -ForegroundColor Cyan
 Wait-PluginPod -PodName $podName -ExpectedImage $criImage
 
 Write-Host "7/7 enroll Job" -ForegroundColor Cyan
-# Gateway default-deny n'autorise que aiforall-plugins — autoriser apparatus-plugins.
+# Gateway allow-plugins-to-lazaret n'autorise que aiforall-plugins — autoriser apparatus-plugins.
 Invoke-Kubectl @('apply', '-f', 'ops/deploy/apps/overlays/kind-demo-monolith/allow-apparatus-plugins-np.yaml')
 $gwPatch = Join-Path $env:TEMP 'gw-np-apparatus-plugins.json'
 [System.IO.File]::WriteAllText($gwPatch, '[{"op":"add","path":"/spec/ingress/0/from/-","value":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"apparatus-plugins"}}}}]')
 $prev = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& kubectl --context $KindContext patch networkpolicy default-deny -n aiforall-gateway --type=json --patch-file $gwPatch 2>$null | Out-Null
+& kubectl --context $KindContext patch networkpolicy allow-plugins-to-lazaret -n aiforall-gateway --type=json --patch-file $gwPatch 2>$null | Out-Null
 $ErrorActionPreference = $prev
 New-EnrollIdentityConfigMap -ProjectId $binding.ProjectId -Binding $binding.Binding
 Invoke-Kubectl @('apply', '-f', 'ops/deploy/apps/overlays/kind-demo-monolith/enroll-job.yaml')

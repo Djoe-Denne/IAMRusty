@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use apparatus_contracts::{Capability, InvokeRequest, InvokeResponse, INVOKE_PATH};
+use apparatus_contracts::{
+    Capability, InvokeRequest, InvokeResponse, INVOKE_PATH, MAX_PAYLOAD_BYTES,
+};
 use async_trait::async_trait;
 use lazaret_domain::{
     AsyncKvStore, CallOrigin, ConnectorError, ConnectorProxy, GrantAuthorizationRequest,
@@ -394,20 +396,7 @@ impl InvokeService {
         endpoint: &str,
         request: InvokeRequest,
     ) -> Result<InvokeResponse, InvokeError> {
-        let url = plugin_invoke_url(endpoint);
-        let response = self
-            .http
-            .post(&url)
-            .json(&request)
-            .send()
-            .await
-            .map_err(|_| InvokeError::Failed)?;
-        if !response.status().is_success() {
-            return Err(InvokeError::Failed);
-        }
-        let body: InvokeResponse = response.json().await.map_err(|_| InvokeError::Failed)?;
-        body.validate().map_err(map_contract_error)?;
-        Ok(body)
+        forward_invoke_with_client(&self.http, endpoint, request).await
     }
 
     async fn dispatch(&self, request: &InvokeRequest) -> Result<serde_json::Value, InvokeError> {
@@ -466,6 +455,12 @@ impl InvokeService {
                     .get("secret")
                     .and_then(serde_json::Value::as_str)
                 {
+                    let (secret_path, _) = lazaret_domain::parse_secret_reference(reference)?;
+                    self.connectors.authorize_secret(
+                        name,
+                        request.binding_id.as_str(),
+                        secret_path,
+                    )?;
                     Some(self.secrets.resolve(reference).await?)
                 } else {
                     None
@@ -568,6 +563,42 @@ fn plugin_invoke_url(endpoint: &str) -> String {
     format!("{}{INVOKE_PATH}", endpoint.trim_end_matches('/'))
 }
 
+async fn forward_invoke_with_client(
+    http: &reqwest::Client,
+    endpoint: &str,
+    request: InvokeRequest,
+) -> Result<InvokeResponse, InvokeError> {
+    let url = plugin_invoke_url(endpoint);
+    let mut response = http
+        .post(&url)
+        .json(&request)
+        .send()
+        .await
+        .map_err(|_| InvokeError::Failed)?;
+    if !response.status().is_success() {
+        return Err(InvokeError::Failed);
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| usize::try_from(len).is_ok_and(|n| n > MAX_PAYLOAD_BYTES))
+    {
+        return Err(InvokeError::PayloadTooLarge);
+    }
+    let mut raw = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| InvokeError::Failed)? {
+        if raw.len().saturating_add(chunk.len()) > MAX_PAYLOAD_BYTES {
+            return Err(InvokeError::PayloadTooLarge);
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    let body: InvokeResponse = serde_json::from_slice(&raw).map_err(|_| InvokeError::Failed)?;
+    body.validate().map_err(map_contract_error)?;
+    if body.binding_id != request.binding_id || body.operation_id != request.operation_id {
+        return Err(InvokeError::Failed);
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod plugin_dns_tests {
     use super::{
@@ -616,5 +647,81 @@ mod plugin_dns_tests {
     #[test]
     fn hardened_invoke_http_client_builds() {
         assert!(super::build_invoke_http_client().is_ok());
+    }
+
+    async fn serve_once(body: Vec<u8>, omit_content_length: bool) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0_u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let header = if omit_content_length {
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+                    .to_owned()
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+            };
+            let _ = sock.write_all(header.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+            let _ = sock.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn forward_invoke_rejects_oversized_and_mismatched_plugin_responses() {
+        use super::{build_invoke_http_client, forward_invoke_with_client, InvokeError};
+        use apparatus_contracts::{
+            new_operation_id, BindingId, InvokeRequest, InvokeResponse, MAX_PAYLOAD_BYTES,
+        };
+        use uuid::Uuid;
+
+        let http = build_invoke_http_client().expect("http client");
+        let binding_a: BindingId = Uuid::new_v4().to_string().parse().expect("binding a");
+        let binding_b: BindingId = Uuid::new_v4().to_string().parse().expect("binding b");
+        let req = InvokeRequest {
+            binding_id: binding_a.clone(),
+            operation_id: new_operation_id(),
+            operation: "kv.get".into(),
+            params: serde_json::json!({"key": "k"}),
+        };
+
+        let huge_ep = serve_once(vec![b'x'; MAX_PAYLOAD_BYTES + 1], false).await;
+        assert!(matches!(
+            forward_invoke_with_client(&http, &huge_ep, req.clone()).await,
+            Err(InvokeError::PayloadTooLarge)
+        ));
+
+        let streamed_huge_ep = serve_once(vec![b'x'; MAX_PAYLOAD_BYTES + 1], true).await;
+        assert!(matches!(
+            forward_invoke_with_client(&http, &streamed_huge_ep, req.clone()).await,
+            Err(InvokeError::PayloadTooLarge)
+        ));
+
+        let forged = InvokeResponse {
+            binding_id: binding_b,
+            operation_id: req.operation_id,
+            result: serde_json::json!({"found": false}),
+        };
+        let forged_ep = serve_once(serde_json::to_vec(&forged).expect("json"), false).await;
+        assert!(matches!(
+            forward_invoke_with_client(&http, &forged_ep, req.clone()).await,
+            Err(InvokeError::Failed)
+        ));
+
+        let valid = InvokeResponse {
+            binding_id: binding_a,
+            operation_id: req.operation_id,
+            result: serde_json::json!({"found": false}),
+        };
+        let ok_ep = serve_once(serde_json::to_vec(&valid).expect("json"), false).await;
+        assert!(forward_invoke_with_client(&http, &ok_ep, req).await.is_ok());
     }
 }

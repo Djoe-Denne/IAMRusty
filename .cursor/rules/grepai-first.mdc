@@ -13,9 +13,10 @@ impact analysis, or symbolic editing. If the skill is unavailable, read
 Route Rust exploration to `rust-code-mcp`, compiler-resolved TypeScript
 relationships in `web/` to `ttsc-graph`, symbolic navigation and edits to Serena,
 and knowledge or notes to QMD/Obsidian.
-Garder le **8B résident** après les tâches, sans nettoyage automatique du cache
-Rust ni arrêt backend pour la VRAM. Préserver index/graphe et réglages globaux.
-Les replis sont ceux du contrat, pas une permission d'éluder un refus d'accès.
+Keep **4B (`local-qwen3-4b`) resident** after tasks, with no automatic Rust
+cache cleanup or backend stop for VRAM. Preserve indexes, graphs, and global
+settings. Fallbacks are strictly those in the contract, never permission to
+bypass an access denial.
 
 Ce fichier n'est pas un second canon. Son nom est historique ; OpenCode ne
 charge pas automatiquement les MDC et utilise directement `AGENTS.md`.

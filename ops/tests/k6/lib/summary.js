@@ -18,13 +18,20 @@ export function project(data, phase, caseId, expectedRequests) {
     for (const child of group.groups ?? []) visit(child);
   }
   visit(data.root_group);
+  const rawRequests = count('http_reqs');
+  const transientRetries = count('http_reqs{transient_retry:true}') ?? 0;
+  const nominalRequests = rawRequests === null
+    ? (phase === 'HTTP' && expectedRequests !== 0 ? null : 0)
+    : rawRequests - transientRetries;
   const value = {
     version: 1, run_id: __ENV.K6_RUN_ID, phase,
     cases: [caseId], expected: 1,
     started: count('case_started'), completed: count('case_completed'),
     iterations: count('iterations'),
     // No HTTP samples are normal for a browser-only or explicitly zero-request case.
-    requests: count('http_reqs') ?? (phase === 'HTTP' && expectedRequests !== 0 ? null : 0),
+    // Subtract bounded transient 503 challenge retries so evidence.py still
+    // enforces exact nominal request cardinality.
+    requests: nominalRequests,
     checks,
   };
   if (__ENV.K6_INTERNAL_NEGATIVE === 'false-check') value.negative_baseline = count('selftest_baseline');

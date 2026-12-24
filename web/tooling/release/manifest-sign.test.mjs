@@ -189,4 +189,36 @@ test("STORY-041.01 offline manifest signing, signed Rekor Merkle inclusion, tamp
     ),
     { ok: true },
   );
+
+  // 9. Excess trailing Rekor audit path hashes MUST fail closed (RFC 6962).
+  const singleLeafRoot = merkleLeafHash(leaf).toString("hex");
+  const trailingHash = "a".repeat(64);
+  assert.deepEqual(
+    verifyRekorInclusionProof(
+      leaf,
+      {
+        logIndex: 0,
+        treeSize: 1,
+        hashes: [trailingHash],
+        rootHashHex: singleLeafRoot,
+        checkpointSignatureBase64: signRekorCheckpoint(1, singleLeafRoot, rekorPrivPem),
+      },
+      { pinnedRekorPublicKeyPem: rekorPubPem },
+    ),
+    { ok: false, reason: "excess_rekor_audit_path" },
+  );
+
+  // 10. Prototype-polluting resource keys MUST fail closed.
+  const pollutedResources = JSON.parse(`{"__proto__":"${"0".repeat(64)}","assets/app.js":"${resources["assets/app.js"]}"}`);
+  assert.deepEqual(
+    verifySignedManifest(
+      { ...signed, resources: pollutedResources },
+      {
+        pinnedPublicKeyPem: pubPem,
+        pinnedRekorPublicKeyPem: rekorPubPem,
+        minSequence: 42,
+      },
+    ),
+    { ok: false, reason: "forbidden_resource_key" },
+  );
 });
