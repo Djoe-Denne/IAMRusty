@@ -164,6 +164,26 @@ class PreflightUnitTests(unittest.TestCase):
             subprocess.run(["git", "add", "src/lib.rs"], cwd=root, env=env, check=True)
             self.assertEqual(preflight.check_staged_rustfmt(root), [])
 
+    def test_k6_protocol_guards_trigger_selectively_on_auth_and_k6_changes(self):
+        for triggering in (
+            ["ops/tests/k6/lib/browser-session.js"],
+            ["workers/ext-authz/src/browser.rs"],
+            ["crates/browser-session-proof/src/lib.rs"],
+            ["services/IAMRusty/http/src/handlers/browser.rs"],
+        ):
+            with self.subTest(paths=triggering):
+                self.assertTrue(preflight.should_run_k6_protocol_guards(triggering))
+        for unrelated in (
+            ["services/Hive/domain/src/lib.rs"],
+            ["services/Manifesto/http/src/lib.rs"],
+            ["docs/README.md"],
+        ):
+            with self.subTest(paths=unrelated):
+                self.assertFalse(preflight.should_run_k6_protocol_guards(unrelated))
+        node_tests = preflight.discover_k6_node_tests(ROOT)
+        self.assertTrue(any(p.endswith("browser-link.test.mjs") for p in node_tests))
+        self.assertTrue(any(p.endswith("browser-oauth.test.mjs") for p in node_tests))
+
 
 if __name__ == "__main__":
     unittest.main()

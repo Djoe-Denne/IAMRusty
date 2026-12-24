@@ -84,12 +84,14 @@ jobs:
           --output "$RUNNER_TEMP/k6-e2e-private/images"
 
       - name: Acquire this CI attempt's non-instrumented build bundles
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && env.K6_PR_MODE != 'true') }}
         env:
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_SHA: ${{ github.event.pull_request.head.sha }}
         run: >-
           python3 -B ops/tests/k6/ci/artifacts.py
           --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --source-sha "$GITHUB_SHA"
+          --artifact-sha "$ARTIFACT_SHA"
           --output "$RUNNER_TEMP/k6-e2e-private/acquired"
 
       - name: Resolve the authorized PR and acquire its exact saved CI binaries
@@ -124,7 +126,7 @@ jobs:
 
       - name: Package current CI binaries without Cargo or another application build
         id: package
-        if: ${{ github.event_name == 'push' || steps.pr.outputs.target_sha != '' }}
+        if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || steps.pr.outputs.target_sha != '' }}
         env:
           APP_SOURCE: ${{ steps.pr.outputs.target_sha != '' && '.k6-pr-source' || '.' }}
         run: >-

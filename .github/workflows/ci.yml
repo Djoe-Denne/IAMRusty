@@ -599,7 +599,18 @@ jobs:
   k6-e2e:
     name: E2E health / OAuth browser / TLS SAN
     needs: [build-iam, build-oauth, build-ext-authz, build-monolith, web]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    if: >-
+      ${{
+        (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.base.ref == 'master' &&
+         github.event.pull_request.head.repo.id == github.repository_id &&
+         needs.build-iam.result == 'success' &&
+         needs.build-oauth.result == 'success' &&
+         needs.build-ext-authz.result == 'success' &&
+         needs.build-monolith.result == 'success' &&
+         needs.web.result == 'success')
+      }}
     permissions:
       contents: read
       actions: read
