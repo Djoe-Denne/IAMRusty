@@ -39,10 +39,12 @@ def _decode_jwt_claims(token: str) -> dict:
 
 
 class _LoopbackVerifier:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_first_challenge_503: bool = False) -> None:
         self.failures: list[str] = []
         self.verified = 0
         self.nonce_seq = 0
+        self.challenge_hits = 0
+        self.fail_first_challenge_503 = fail_first_challenge_503
         self.active_nonce = ""
         self.lock = threading.Lock()
         verifier = self
@@ -106,6 +108,10 @@ class _LoopbackVerifier:
                 if self.path == "/iam/api/browser/session-challenge":
                     self._read_body()
                     with verifier.lock:
+                        verifier.challenge_hits += 1
+                        if verifier.fail_first_challenge_503 and verifier.challenge_hits == 1:
+                            self._send_json(503, {"error": "replica_not_visible"})
+                            return
                         verifier.nonce_seq += 1
                         verifier.active_nonce = f"nonce-{verifier.nonce_seq}"
                         nonce = verifier.active_nonce
@@ -182,6 +188,88 @@ export default async function () {{
             self.assertEqual(proc.returncode, 0, f"k6 failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
             self.assertEqual(verifier.failures, [])
             self.assertEqual(verifier.verified, 10)
+
+    @unittest.skipUnless(_k6_binary(), "k6 binary not installed on PATH or AIFORALL_K6")
+    def test_transient_503_session_challenge_retry_preserves_nominal_request_contract(self) -> None:
+        k6_bin = _k6_binary()
+        assert k6_bin is not None
+        with _LoopbackVerifier(fail_first_challenge_503=True) as verifier, tempfile.TemporaryDirectory(
+            prefix="k6-goja-503-retry-"
+        ) as tmp:
+            root = Path(tmp)
+            (root / "lib").mkdir()
+            (root / "scenarios").mkdir()
+            for name in ("browser-session.js", "browser-key.js", "campaign-target.js", "case-contract.js", "summary.js"):
+                shutil.copyfile(K6_ROOT / "lib" / name, root / "lib" / name)
+            catalogue = {
+                "version": 1,
+                "cases": [
+                    {
+                        "id": "retry-probe",
+                        "script": "retry-probe.js",
+                        "phase": "HTTP",
+                        "lifecycle": "standard",
+                        "timeout_seconds": 30,
+                        "requests": 2,
+                        "checks": {"verified": "functional"},
+                    }
+                ],
+            }
+            (root / "scenarios/catalog.json").write_text(json.dumps(catalogue), encoding="utf-8")
+            script = """
+import { browserSession, record } from '../lib/browser-session.js';
+import { scenarioContract } from '../lib/case-contract.js';
+
+const contract = scenarioContract('retry-probe');
+
+export const options = {
+  scenarios: { 'retry-probe': { executor: 'per-vu-iterations', vus: 1, iterations: 1 } },
+  thresholds: contract.thresholds,
+  systemTags: ['name', 'check', 'scenario', 'group'],
+};
+
+export default async function () {
+  contract.start();
+  const client = await browserSession(__ENV.ORIGIN);
+  const res = await client.resource('GET', '/verify', undefined, 'read');
+  record(contract, 'verified', res.status === 200, true);
+  contract.finish();
+}
+
+export function handleSummary(data) {
+  return contract.summary(data);
+}
+"""
+            script_path = root / "scenarios/retry-probe.js"
+            script_path.write_text(script, encoding="utf-8")
+            summary_path = root / "summary.json"
+            proc = subprocess.run(
+                [
+                    k6_bin,
+                    "run",
+                    "--quiet",
+                    "--no-usage-report",
+                    "-e",
+                    f"ORIGIN=http://127.0.0.1:{verifier.port}",
+                    "-e",
+                    "K6_RUN_ID=" + "0" * 32,
+                    "-e",
+                    f"K6_SUMMARY_PATH={summary_path}",
+                    str(script_path),
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"k6 failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            self.assertEqual(verifier.challenge_hits, 2)
+            self.assertEqual(verifier.verified, 1)
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["requests"], 2)
+            self.assertEqual(summary["checks"], {"verified": {"passes": 1, "fails": 0}})
 
 
 if __name__ == "__main__":

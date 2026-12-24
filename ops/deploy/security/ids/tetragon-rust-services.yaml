@@ -19,6 +19,7 @@ spec:
           - platform
           - gateway
           - mesh-authn
+          - operator
   kprobes:
     - call: "sys_execve"
       syscall: true
@@ -61,8 +62,23 @@ spec:
               operator: "Prefix"
               values:
                 - "/var/run/secrets/kubernetes.io/serviceaccount/"
+                - "/run/secrets/kubernetes.io/serviceaccount/"
                 - "/proc/self/mem"
+                - "/proc/self/environ"
+                - "/proc/self/maps"
                 - "/proc/1/environ"
+          matchActions:
+            - action: Sigkill
+            - action: Post
+        - matchArgs:
+            - index: 0
+              operator: "Prefix"
+              values:
+                - "/proc/"
+            - index: 0
+              operator: "Postfix"
+              values:
+                - "/mem"
           matchActions:
             - action: Sigkill
             - action: Post
@@ -86,6 +102,7 @@ spec:
           - platform
           - gateway
           - mesh-authn
+          - operator
   kprobes:
     - call: "tcp_connect"
       syscall: false
@@ -115,6 +132,26 @@ spec:
                 - "10000"  # Envoy mesh gateway
                 - "4317"   # OTLP telemetry
                 - "443"    # Explicit external OIDC/KMS connectors
+          matchActions:
+            - action: Sigkill
+            - action: Post
+    - call: "udp_sendmsg"
+      syscall: false
+      args:
+        - index: 0
+          type: "sock"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - index: 0
+              operator: "NotDPort"
+              values:
+                - "0"      # Unconnected socket dport placeholder
+                - "53"     # Cluster DNS UDP
           matchActions:
             - action: Sigkill
             - action: Post

@@ -414,12 +414,18 @@ fn build_secret_resolver(config: &AppConfig) -> Result<Arc<dyn SecretResolver>, 
 }
 
 fn build_named_connectors(config: &AppConfig) -> Result<Arc<NamedConnectorProxy>, Error> {
-    let entries: Vec<(String, String)> = config
+    let entries: Vec<(String, String, Vec<String>)> = config
         .connectors
         .iter()
-        .map(|entry| (entry.name.clone(), entry.url.clone()))
+        .map(|entry| {
+            (
+                entry.name.clone(),
+                entry.url.clone(),
+                entry.allowed_secret_prefixes.clone(),
+            )
+        })
         .collect();
-    NamedConnectorProxy::new(ConnectorRegistry::from_entries(&entries))
+    NamedConnectorProxy::new(ConnectorRegistry::from_scoped_entries(&entries))
         .map(Arc::new)
         .map_err(|e| anyhow::anyhow!("Connector proxy: {e}"))
 }
@@ -571,9 +577,10 @@ async fn run_http_with_background(
 fn is_hardened_runtime(run_env: Option<&str>) -> bool {
     run_env.is_some_and(|env| {
         let trimmed = env.trim();
-        trimmed.eq_ignore_ascii_case("production")
-            || trimmed.eq_ignore_ascii_case("prod")
-            || trimmed.eq_ignore_ascii_case("staging")
+        !(trimmed.eq_ignore_ascii_case("development")
+            || trimmed.eq_ignore_ascii_case("dev")
+            || trimmed.eq_ignore_ascii_case("test")
+            || trimmed.eq_ignore_ascii_case("local"))
     })
 }
 
@@ -586,6 +593,9 @@ fn resolve_workload_attestor_from_env() -> Result<AttestorBundle, Error> {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "apparatus-plugins".to_owned());
+    let expected_sa = std::env::var("LAZARET_ATTESTATION_SERVICE_ACCOUNT")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
     let bearer_token = resolve_attestation_bearer(
         std::env::var("LAZARET_ATTESTATION_BEARER_TOKEN_FILE")
             .ok()
@@ -601,6 +611,7 @@ fn resolve_workload_attestor_from_env() -> Result<AttestorBundle, Error> {
         run_env.as_deref(),
         review_url.as_deref(),
         &namespace,
+        expected_sa.as_deref(),
         bearer_token.as_deref(),
         ca_file.as_deref(),
     )
@@ -622,6 +633,7 @@ fn build_workload_attestor(
     run_env: Option<&str>,
     review_url: Option<&str>,
     namespace: &str,
+    expected_service_account: Option<&str>,
     bearer_token: Option<&str>,
     ca_file: Option<&str>,
 ) -> Result<AttestorBundle, Error> {
@@ -666,11 +678,12 @@ fn build_workload_attestor(
             .map_err(|e| anyhow::anyhow!("Invalid Lazaret TokenReview client config: {e}"))?,
     );
     let nonces = Arc::new(OperatorNonceStore::new());
-    let attestor: Arc<dyn WorkloadAttestor> = Arc::new(ClusterWorkloadAttestor::new(
-        namespace.to_owned(),
-        reviewer,
-        nonces.clone(),
-    ));
+    let mut cluster_attestor =
+        ClusterWorkloadAttestor::new(namespace.to_owned(), reviewer, nonces.clone());
+    if let Some(sa) = expected_service_account {
+        cluster_attestor = cluster_attestor.with_expected_service_account(sa);
+    }
+    let attestor: Arc<dyn WorkloadAttestor> = Arc::new(cluster_attestor);
     Ok(Some((attestor, nonces)))
 }
 
@@ -728,16 +741,15 @@ mod resolve_binding_grant_tests {
 
     #[test]
     fn workload_attestor_fails_closed_in_production_and_wires_https_reviewer() {
+        for env in ["production", "staging", "preprod", "prod-eu", ""] {
+            assert!(
+                build_workload_attestor(Some(env), None, "apparatus-plugins", None, None, None,)
+                    .is_err(),
+                "non-local RUN_ENV={env:?} must fail closed"
+            );
+        }
         assert!(
-            build_workload_attestor(Some("production"), None, "apparatus-plugins", None, None)
-                .is_err()
-        );
-        assert!(
-            build_workload_attestor(Some("staging"), None, "apparatus-plugins", None, None)
-                .is_err()
-        );
-        assert!(
-            build_workload_attestor(Some("test"), None, "apparatus-plugins", None, None)
+            build_workload_attestor(Some("test"), None, "apparatus-plugins", None, None, None,)
                 .expect("test allows omitted attestor")
                 .is_none()
         );
@@ -745,6 +757,7 @@ mod resolve_binding_grant_tests {
             Some("production"),
             Some("http://insecure.local/tokenreviews"),
             "apparatus-plugins",
+            None,
             Some("cluster-review-token-fixture"),
             None,
         )
@@ -753,6 +766,7 @@ mod resolve_binding_grant_tests {
             Some("production"),
             Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
+            Some("plugin-runner"),
             Some("cluster-review-token-fixture"),
             None,
         )
@@ -764,12 +778,14 @@ mod resolve_binding_grant_tests {
             "apparatus-plugins",
             None,
             None,
+            None,
         )
         .is_err());
         assert!(build_workload_attestor(
             Some("production"),
             Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
+            None,
             Some("cluster-review-token-fixture"),
             Some("/nonexistent/lazaret-ca-bundle.pem"),
         )
@@ -798,6 +814,7 @@ mod resolve_binding_grant_tests {
             Some("production"),
             Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
+            None,
             Some("cluster-review-token-fixture"),
             bad_ca.to_str(),
         )
@@ -812,6 +829,7 @@ mod resolve_binding_grant_tests {
             Some("production"),
             Some("https://apiserver.cluster.local/apis/authentication/v1/tokenreviews"),
             "apparatus-plugins",
+            Some("plugin-runner"),
             Some("cluster-review-token-fixture"),
             valid_ca.to_str(),
         )
@@ -821,5 +839,24 @@ mod resolve_binding_grant_tests {
             .expect("default env")
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_named_connectors_wires_operator_secret_allowlists() {
+        let mut config = minimal_config();
+        config.connectors = vec![lazaret_configuration::ConnectorEntry {
+            name: "docs".to_owned(),
+            url: "https://docs.example.test".to_owned(),
+            allowed_secret_prefixes: vec!["ops/docs/".to_owned()],
+        }];
+        let proxy = build_named_connectors(&config).expect("connector proxy");
+        assert!(proxy
+            .registry()
+            .authorize_secret("docs", "bind-1", "ops/docs/api")
+            .is_ok());
+        assert!(proxy
+            .registry()
+            .authorize_secret("docs", "bind-1", "ops/other/api")
+            .is_err());
     }
 }

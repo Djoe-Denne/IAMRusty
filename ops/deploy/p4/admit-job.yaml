@@ -34,6 +34,9 @@ spec:
         - name: fix-store-perms
           image: aiforall-apparatus-admit:gold
           imagePullPolicy: Never
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
           command: ["/bin/sh", "-c", "mkdir -p /var/lib/apparatus && chown -R 65534:65534 /var/lib/apparatus"]
           securityContext:
             runAsUser: 0
@@ -54,7 +57,12 @@ spec:
         - name: admit
           image: aiforall-apparatus-admit:gold
           imagePullPolicy: Never
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
           env:
+            - name: RUN_ENV
+              value: development
             - name: APPARATUS_ADMISSION_STORE_PATH
               value: /var/lib/apparatus/admission.json
             - name: APPARATUS_COSIGN_BIN

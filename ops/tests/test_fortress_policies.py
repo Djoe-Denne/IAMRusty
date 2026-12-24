@@ -36,6 +36,7 @@ class FortressPolicyContractTests(unittest.TestCase):
         self.assertEqual(cosign_pol["spec"]["validationFailureAction"], "Enforce")
         self.assertEqual(cosign_pol["spec"]["failurePolicy"], "Fail")
         verify_img = cosign_pol["spec"]["rules"][0]["verifyImages"][0]
+        self.assertIn("ghcr.io/djoe-denne/*", verify_img["imageReferences"])
         self.assertTrue(verify_img["verifyDigest"])
         self.assertEqual(
             verify_img["attestors"][0]["entries"][0]["keyless"]["issuer"],
@@ -45,11 +46,17 @@ class FortressPolicyContractTests(unittest.TestCase):
 
         pattern = pod_pol["spec"]["rules"][0]["validate"]["pattern"]["spec"]
         self.assertIs(pattern["automountServiceAccountToken"], False)
-        c_sec = pattern["containers"][0]["securityContext"]
-        self.assertIs(c_sec["readOnlyRootFilesystem"], True)
-        self.assertIs(c_sec["runAsNonRoot"], True)
-        self.assertIs(c_sec["allowPrivilegeEscalation"], False)
-        self.assertEqual(c_sec["capabilities"]["drop"], ["ALL"])
+        for container_group in ("containers", "=(initContainers)", "=(ephemeralContainers)"):
+            self.assertIn(container_group, pattern)
+            c_sec = pattern[container_group][0]["securityContext"]
+            self.assertIs(c_sec["readOnlyRootFilesystem"], True)
+            self.assertIs(c_sec["runAsNonRoot"], True)
+            self.assertIs(c_sec["allowPrivilegeEscalation"], False)
+            self.assertEqual(c_sec["capabilities"]["drop"], ["ALL"])
+        img_pattern = pod_pol["spec"]["rules"][1]["validate"]["pattern"]["spec"]
+        for container_group in ("containers", "=(initContainers)", "=(ephemeralContainers)"):
+            self.assertIn(container_group, img_pattern)
+            self.assertIn("@sha256:*", img_pattern[container_group][0]["image"])
 
     def test_redis_acls_isolate_prefixes_and_block_dangerous_commands(self):
         acl = (ROOT / "ops/deploy/security/redis-acls.conf").read_text(encoding="utf-8")
@@ -159,6 +166,31 @@ class FortressPolicyContractTests(unittest.TestCase):
         for kp in tetragon[0]["spec"]["kprobes"]:
             actions = [a["action"] for sel in kp["selectors"] for a in sel["matchActions"]]
             self.assertIn("Sigkill", actions)
+        file_open = next(kp for kp in tetragon[0]["spec"]["kprobes"] if kp["call"] == "security_file_open")
+        blocked_prefixes = set(file_open["selectors"][0]["matchArgs"][0]["values"])
+        self.assertTrue(
+            {"/run/secrets/kubernetes.io/serviceaccount/", "/proc/self/environ"} <= blocked_prefixes
+        )
+        egress_calls = {kp["call"] for kp in tetragon[1]["spec"]["kprobes"]}
+        self.assertTrue({"tcp_connect", "udp_sendmsg"} <= egress_calls)
+        components = next(
+            e["values"] for e in tetragon[0]["spec"]["podSelector"]["matchExpressions"]
+            if e["key"] == "app.kubernetes.io/component"
+        )
+        self.assertIn("operator", components)
+
+        # Base gateway NetworkPolicy scopes plugin ingress strictly to lazaret pods.
+        base_nps = _load_yaml_docs("ops/deploy/apps/base/networkpolicies.yaml")
+        gw_deny = next(
+            d for d in base_nps
+            if d["metadata"]["namespace"] == "aiforall-gateway" and d["metadata"]["name"] == "default-deny"
+        )
+        self.assertNotIn("ingress", gw_deny["spec"])
+        gw_lazaret = next(
+            d for d in base_nps
+            if d["metadata"]["namespace"] == "aiforall-gateway" and d["metadata"]["name"] == "allow-plugins-to-lazaret"
+        )
+        self.assertEqual(gw_lazaret["spec"]["podSelector"], {"matchLabels": {"app.kubernetes.io/name": "lazaret"}})
 
         # Layer D: Honey-Tokens K8s Secrets + PrometheusRule + PostgreSQL trigger
         honey = _load_yaml_docs("ops/deploy/security/ids/honey-tokens.yaml")

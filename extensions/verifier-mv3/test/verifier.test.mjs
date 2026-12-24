@@ -224,4 +224,32 @@ test("MV3 Rekor Merkle verification supports > 2^31 log indices via BigInt witho
     rekorPair.publicKey,
   );
   assert.deepEqual(result, { ok: true });
+
+  // Excess trailing hashes on a single-entry tree MUST fail closed (RFC 6962).
+  const singleRoot = Buffer.from(await merkleLeaf(leafBytes)).toString("hex");
+  const excess = await verifyRekorProofWebCrypto(
+    leafBytes,
+    {
+      logIndex: 0,
+      treeSize: 1,
+      hashes: ["b".repeat(64)],
+      rootHashHex: singleRoot,
+      checkpointSignatureBase64: await signCheckpoint(rekorPair.privateKey, 1, singleRoot),
+    },
+    rekorPair.publicKey,
+  );
+  assert.deepEqual(excess, { ok: false, reason: "excess_rekor_audit_path" });
+
+  // Prototype-polluting keys inside manifest.resources MUST fail closed.
+  const polluted = JSON.parse(`{"schema_version":1,"release_sequence":10,"version":"2026.12.24","resources":{"__proto__":"${"0".repeat(64)}"}}`);
+  const protoRejected = await verifyPreExecutionBundle({
+    envelope: polluted,
+    pinnedPublicKey: rekorPair.publicKey,
+    pinnedRekorPublicKey: rekorPair.publicKey,
+    minSequence: 10,
+    assetPath: "assets/app.js",
+    assetBytes: leafBytes,
+  });
+  assert.equal(protoRejected.status, "tampered");
+  assert.equal(protoRejected.reason, "forbidden_resource_key");
 });

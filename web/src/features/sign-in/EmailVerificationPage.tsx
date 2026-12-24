@@ -1,4 +1,5 @@
 import { Alert, Button, Container, Paper, Stack, Typography } from "@mui/material";
+import { useEffect } from "react";
 import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { UiAppearanceSurface, useUiAppearance } from "../../shared/ui/UiAppearanceProvider";
 import { VerificationResend } from "./VerificationResend";
@@ -43,6 +44,11 @@ export async function emailVerificationLoader({ request }: LoaderFunctionArgs): 
 export function EmailVerificationPage() {
   const state = useLoaderData<typeof emailVerificationLoader>();
   const { appearance } = useUiAppearance();
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.location.search) {
+      window.history.replaceState(window.history.state, "", window.location.pathname);
+    }
+  }, []);
   return (
     <UiAppearanceSurface appearance={appearance}>
       <Container maxWidth="sm" sx={{ py: 4 }}>

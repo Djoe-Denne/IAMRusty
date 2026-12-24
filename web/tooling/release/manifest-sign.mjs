@@ -40,18 +40,36 @@ export function signRekorCheckpoint(treeSize, rootHashHex, rekorPrivateKeyPem) {
   return sign(null, canonicalRekorCheckpointPayload(treeSize, rootHashHex), rekorPrivateKeyPem).toString("base64");
 }
 
+const FORBIDDEN_RESOURCE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /**
  * Canonical bytes signed offline by the hardware release key (YubiKey 5 FIPS).
  * Covers schema version, monotonic release sequence, version tag, and exact
  * sorted `path -> sha256` resource map.
  */
 export function canonicalManifestPayload(manifest) {
+  if (
+    !manifest ||
+    typeof manifest.resources !== "object" ||
+    manifest.resources === null ||
+    Array.isArray(manifest.resources)
+  ) {
+    throw new TypeError("manifest.resources must be an object");
+  }
   const sortedPaths = Object.keys(manifest.resources).sort((a, b) =>
     Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
   );
-  const resources = {};
+  const resources = Object.create(null);
   for (const path of sortedPaths) {
-    resources[path] = manifest.resources[path];
+    if (FORBIDDEN_RESOURCE_KEYS.has(path)) {
+      throw new Error("forbidden_resource_key");
+    }
+    Object.defineProperty(resources, path, {
+      value: manifest.resources[path],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return Buffer.from(
     `${JSON.stringify({
@@ -136,6 +154,9 @@ export function verifyRekorInclusionProof(leafBytes, proof, { pinnedRekorPublicK
   let current = merkleLeafHash(leafBytes);
 
   for (const siblingHex of proof.hashes) {
+    if (sn === 0n) {
+      return { ok: false, reason: "excess_rekor_audit_path" };
+    }
     if (typeof siblingHex !== "string" || !/^[0-9a-f]{64}$/.test(siblingHex)) {
       return { ok: false, reason: "invalid_rekor_hash_hex" };
     }
@@ -183,7 +204,12 @@ export function verifySignedManifest(
   if (!Number.isSafeInteger(envelope.release_sequence) || envelope.release_sequence < minSequence) {
     return { ok: false, reason: "sequence_rollback_detected" };
   }
-  const payload = canonicalManifestPayload(envelope);
+  let payload;
+  try {
+    payload = canonicalManifestPayload(envelope);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error && err.message === "forbidden_resource_key" ? "forbidden_resource_key" : "unsupported_schema_version" };
+  }
   const sigBytes = Buffer.from(envelope.signature_base64 ?? "", "base64");
   let sigValid;
   try {

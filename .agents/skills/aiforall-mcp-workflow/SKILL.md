@@ -17,7 +17,7 @@ contract or review diff, use the smallest applicable query before widening
 file reads. Reuse an answer already verified for this question and revision.
 
 - **Where is the behavior?** Use hybrid `search` with a descriptive English
-  `keyword` and `embedding_profile: "local-qwen3-8b"`. Inspect the best 3–5
+  `keyword` and `embedding_profile: "local-qwen3-4b"`. Inspect the best 3–5
   candidates first. For reuse, compare `similar_to_item` candidates against
   the required contract before adding a new abstraction.
 - **What depends on a known item?** Use `who_uses` for consumers, `who_imports`
@@ -165,10 +165,10 @@ faire porter à l'utilisateur la reconstruction des logs techniques.
 
 ## 5. Ressources et restitution
 
-- Garder le **8B CUDA/4096 résident**, même à la fin d'une tâche ou sur échec.
-  Pas de `clear_runtime` automatique, `clear_cache`, arrêt backend pour la VRAM,
-  modèle plus petit/CPU/API payante ou fallback GrepAI implicite. Contrôle
-  manuel utilisateur : `aiforall-mcp-vram free|warm|status`.
+- Keep **4B CUDA/2560 resident** (`local-qwen3-4b`), even at task completion or
+  on failure. Do not run automatic `clear_runtime`, `clear_cache`, backend stops
+  for VRAM, silent 8B/CPU/paid-API fallbacks, or implicit GrepAI fallbacks.
+  Manual VRAM control: `aiforall-mcp-vram free|warm|status`.
 - Pas de changement aux MCP/skills globaux QMD, Obsidian, Serena ni aux autres
   projets. Préserver index/graphe et rollback ; pas de daemon ajouté.
 - Retour utile : **Localisation / Impact / Limites**, sources et validations

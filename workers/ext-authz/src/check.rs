@@ -370,7 +370,14 @@ async fn decide(
     if !state.cache.still_authorizes(&kid, &doc) {
         return deny("JWKS authorization changed during admission");
     }
-    allow(&principal.iss, &principal.sub.to_string())
+    let (status, mut headers) = allow(&principal.iss, &principal.sub.to_string());
+    if status == StatusCode::OK {
+        headers.insert(
+            "x-envoy-auth-headers-to-remove",
+            HeaderValue::from_static("authorization,cookie,dpop"),
+        );
+    }
+    (status, headers)
 }
 
 async fn authorized_key_document(state: &AuthzState, kid: &str) -> Result<String, String> {
@@ -767,11 +774,15 @@ mod tests {
         let token = create_rs256_jwt_token(user);
         let (server, jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
 
-        server
+        let first = server
             .post("/")
             .add_header("authorization", format!("Bearer {token}"))
-            .await
-            .assert_status(StatusCode::OK);
+            .await;
+        first.assert_status(StatusCode::OK);
+        assert_eq!(
+            first.header("x-envoy-auth-headers-to-remove"),
+            "authorization,cookie,dpop"
+        );
         server
             .post("/")
             .add_header("authorization", format!("Bearer {token}"))

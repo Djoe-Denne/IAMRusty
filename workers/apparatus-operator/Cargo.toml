@@ -8,8 +8,8 @@ license.workspace = true
 
 [features]
 default = []
-# T6 : ORAS/cosign CLI + Transit HTTP (reqwest). serde est non-optionnel (store M2).
-admit = ["dep:reqwest", "dep:tokio"]
+# T6 : ORAS/cosign CLI + Transit HTTP (reqwest) + PQ dual-signature verification.
+admit = ["dep:reqwest", "dep:tokio", "dep:transit-transport"]
 # T10 : client Kubernetes (kube + k8s-openapi v1_32). Jamais dans Manifesto/Lazaret.
 controller = [
     "admit",
@@ -73,6 +73,7 @@ required-features = ["admit", "controller"]
 
 [dependencies]
 apparatus-contracts = { path = "../../crates/apparatus-contracts" }
+transit-transport = { path = "../../crates/transit-transport", optional = true }
 hex = { workspace = true }
 sha2 = { workspace = true, features = ["oid"] }
 rsa = { workspace = true }

@@ -134,7 +134,7 @@ impl TokenReviewClient for HttpTokenReviewClient {
                 audiences: [audience],
             },
         };
-        let resp = self
+        let mut resp = self
             .client
             .post(&self.endpoint)
             .bearer_auth(&self.reviewer_bearer)
@@ -147,7 +147,18 @@ impl TokenReviewClient for HttpTokenReviewClient {
                 "TokenReview returned non-success status".into(),
             ));
         }
-        let body: TokenReviewResponse = resp.json().await.map_err(|_| {
+        let mut raw = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| {
+            IdentityError::AttestationRejected("TokenReview response read failed".into())
+        })? {
+            if raw.len().saturating_add(chunk.len()) > 65_536 {
+                return Err(IdentityError::AttestationRejected(
+                    "TokenReview response exceeded size limit".into(),
+                ));
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        let body: TokenReviewResponse = serde_json::from_slice(&raw).map_err(|_| {
             IdentityError::AttestationRejected("invalid TokenReview response".into())
         })?;
         let status = body.status.ok_or_else(|| {
@@ -288,6 +299,7 @@ impl OperatorNonceStore {
 /// Production ADR-0010 workload attestor pairing cluster `TokenReview` with operator nonces.
 pub struct ClusterWorkloadAttestor {
     expected_namespace: String,
+    expected_service_account: Option<String>,
     audience: String,
     reviewer: Arc<dyn TokenReviewClient>,
     nonces: Arc<OperatorNonceStore>,
@@ -302,10 +314,20 @@ impl ClusterWorkloadAttestor {
     ) -> Self {
         Self {
             expected_namespace: expected_namespace.into(),
+            expected_service_account: None,
             audience: LAZARET_ENROLL_AUDIENCE.to_owned(),
             reviewer,
             nonces,
         }
+    }
+
+    /// Pin enrollment attestation to one explicit workload `ServiceAccount` name.
+    #[must_use]
+    pub fn with_expected_service_account(mut self, service_account: impl Into<String>) -> Self {
+        let sa = service_account.into();
+        let trimmed = sa.trim();
+        self.expected_service_account = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self
     }
 }
 
@@ -329,9 +351,14 @@ impl WorkloadAttestor for ClusterWorkloadAttestor {
             .reviewer
             .review(&attestation.sa_token, &self.audience)
             .await?;
+        let sa_matches = self
+            .expected_service_account
+            .as_deref()
+            .is_none_or(|expected| review.service_account == expected);
         if !review.authenticated
             || review.namespace != self.expected_namespace
             || review.service_account.is_empty()
+            || !sa_matches
             || !review.audiences.iter().any(|a| a == &self.audience)
             || review.pod_uid != Some(attestation.pod_uid)
         {
@@ -533,5 +560,31 @@ mod tests {
                 Duration::from_secs(60),
             )
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn service_account_pinning_rejects_other_service_accounts_in_same_namespace() {
+        let pod_uid = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let nonces = Arc::new(OperatorNonceStore::new());
+        let nonce_val = "pinned-sa-nonce-0123456789abcdef";
+        nonces
+            .issue(nonce_val, binding, 1, pod_uid, Duration::from_secs(60))
+            .expect("issue nonce");
+        let reviewer = Arc::new(StubReviewer(TokenReviewOutcome {
+            authenticated: true,
+            namespace: "apparatus-plugins".into(),
+            service_account: "other-sa".into(),
+            pod_uid: Some(pod_uid),
+            audiences: vec![LAZARET_ENROLL_AUDIENCE.into()],
+        }));
+        let attestor = ClusterWorkloadAttestor::new("apparatus-plugins", reviewer, nonces)
+            .with_expected_service_account("plugin-runner");
+        let req = EnrollmentAttestation {
+            sa_token: "projected.jwt.fixture".into(),
+            operator_nonce: nonce_val.into(),
+            pod_uid,
+        };
+        assert!(attestor.verify_and_consume(binding, 1, &req).await.is_err());
     }
 }

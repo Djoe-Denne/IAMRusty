@@ -139,6 +139,64 @@ impl SignatureVerifier for PostQuantumVerifier {
     }
 }
 
+/// Deterministic NIST FIPS 204 (`ML-DSA-87`) signer returning `(public_key, signature)`.
+///
+/// Uses `purpose.as_bytes()` as the domain-separation context to match [`PostQuantumVerifier`].
+///
+/// # Errors
+/// Returns [`SigningAuthorityError::PurposeMismatch`] if `purpose` exceeds 255 bytes or
+/// [`SigningAuthorityError::ProviderUnavailable`] if signing fails.
+pub fn sign_mldsa87_deterministic(
+    seed: &[u8; 32],
+    purpose: &str,
+    content: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), SigningAuthorityError> {
+    use ml_dsa::{KeyExport as _, Keypair as _};
+    let ctx = purpose.as_bytes();
+    if ctx.len() > 255 {
+        return Err(SigningAuthorityError::PurposeMismatch);
+    }
+    let ml_seed: ml_dsa::Seed = (*seed).into();
+    let signer = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(&ml_seed);
+    let public_key = signer.verifying_key().to_bytes().to_vec();
+    let signature = signer
+        .expanded_key()
+        .sign_deterministic(content, ctx)
+        .map_err(|_| SigningAuthorityError::ProviderUnavailable)?
+        .encode()
+        .to_vec();
+    Ok((public_key, signature))
+}
+
+/// Deterministic NIST FIPS 205 (`SLH-DSA-SHAKE-256f`) signer returning `(public_key, signature)`.
+///
+/// Uses `purpose.as_bytes()` as the domain-separation context to match [`PostQuantumVerifier`].
+///
+/// # Errors
+/// Returns [`SigningAuthorityError::PurposeMismatch`] if `purpose` exceeds 255 bytes or
+/// [`SigningAuthorityError::ProviderUnavailable`] if signing fails.
+pub fn sign_slhdsa_cat5_deterministic(
+    sk_seed: &[u8; 32],
+    sk_prf: &[u8; 32],
+    pk_seed: &[u8; 32],
+    purpose: &str,
+    content: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), SigningAuthorityError> {
+    use ml_dsa::Keypair as _;
+    let ctx = purpose.as_bytes();
+    if ctx.len() > 255 {
+        return Err(SigningAuthorityError::PurposeMismatch);
+    }
+    let signer =
+        slh_dsa::SigningKey::<slh_dsa::Shake256f>::slh_keygen_internal(sk_seed, sk_prf, pk_seed);
+    let public_key = signer.verifying_key().to_bytes().to_vec();
+    let signature = signer
+        .try_sign_with_context(content, ctx, None)
+        .map_err(|_| SigningAuthorityError::ProviderUnavailable)?
+        .to_vec();
+    Ok((public_key, signature))
+}
+
 /// Operator-pinned trust store enforcing dual independent signatures and immediate retirement.
 pub struct DualSigningAuthority {
     keys: HashMap<String, TrustedSigningKey>,
@@ -446,32 +504,24 @@ mod tests {
 
     #[test]
     fn verifies_real_fips204_mldsa87_and_fips205_slhdsa_cat5_dual_signatures() {
-        use super::PostQuantumVerifier;
-        use ml_dsa::{KeyExport as _, Keypair as _};
+        use super::{
+            sign_mldsa87_deterministic, sign_slhdsa_cat5_deterministic, PostQuantumVerifier,
+        };
 
         let purpose = "oodhive-web-manifest-v1";
         let content = b"sha256:8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92";
 
-        let ml_seed: ml_dsa::Seed = [0x42_u8; 32].into();
-        let mldsa_signer = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(&ml_seed);
-        let mldsa_verifying_bytes = mldsa_signer.verifying_key().to_bytes().to_vec();
-        let mldsa_signature = mldsa_signer
-            .expanded_key()
-            .sign_deterministic(content, purpose.as_bytes())
-            .expect("ml-dsa-87 deterministic sign")
-            .encode()
-            .to_vec();
-
-        let slhdsa_signer = slh_dsa::SigningKey::<slh_dsa::Shake256f>::slh_keygen_internal(
+        let (mldsa_verifying_bytes, mldsa_signature) =
+            sign_mldsa87_deterministic(&[0x42_u8; 32], purpose, content)
+                .expect("ml-dsa-87 deterministic sign");
+        let (slhdsa_verifying_bytes, slhdsa_signature) = sign_slhdsa_cat5_deterministic(
             &[0x11_u8; 32],
             &[0x22_u8; 32],
             &[0x33_u8; 32],
-        );
-        let slhdsa_verifying_bytes = slhdsa_signer.verifying_key().to_bytes().to_vec();
-        let slhdsa_signature = slhdsa_signer
-            .try_sign_with_context(content, purpose.as_bytes(), None)
-            .expect("slh-dsa-shake-256f sign")
-            .to_vec();
+            purpose,
+            content,
+        )
+        .expect("slh-dsa-shake-256f sign");
 
         let authority = DualSigningAuthority::new(vec![
             TrustedSigningKey {
@@ -530,8 +580,24 @@ mod tests {
 
     #[test]
     fn rejects_malformed_pq_keys_signatures_and_oversized_purpose() {
-        use super::PostQuantumVerifier;
+        use super::{
+            sign_mldsa87_deterministic, sign_slhdsa_cat5_deterministic, PostQuantumVerifier,
+        };
         let long_purpose = "p".repeat(256);
+        assert_eq!(
+            sign_mldsa87_deterministic(&[0x01; 32], &long_purpose, b"body"),
+            Err(SigningAuthorityError::PurposeMismatch)
+        );
+        assert_eq!(
+            sign_slhdsa_cat5_deterministic(
+                &[0x01; 32],
+                &[0x02; 32],
+                &[0x03; 32],
+                &long_purpose,
+                b"body"
+            ),
+            Err(SigningAuthorityError::PurposeMismatch)
+        );
         assert_eq!(
             PostQuantumVerifier.verify(
                 SignatureAlgorithm::MlDsa87,

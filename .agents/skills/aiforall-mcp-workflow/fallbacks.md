@@ -6,9 +6,9 @@ permissions et la QA ; il ne vaut pas permission de réparer l'infrastructure.
 ## Mauvais appel ou script
 Consulter la signature réelle ; corriger argument, syntaxe ou échappement et
 réessayer de façon ciblée. Une erreur du script Context Mode n'est pas une panne
-du MCP. Respecter les délais connus : démarrage Serena potentiellement long,
-chargement froid 8B autour de 30 s dans les mesures précédentes. Ne pas dupliquer
-une requête encore en cours ni interpréter un chargement comme une panne.
+du MCP. known latencies: Serena startup can be slow, and cold 4B model load takes
+around 30 s in prior measurements. Do not duplicate an in-flight request or
+treat a cold load as an outage.
 Dans un appel groupé, une erreur peut masquer la réponse d'une autre lecture
 sans l'arrêter côté serveur. Préserver les résultats avec `allSettled` ou un
 traitement équivalent, vérifier chaque statut et attendre les appels lancés
@@ -73,7 +73,7 @@ ne pas poursuivre ainsi. Une autorisation ponctuelle ne devient pas globale.
 
 ## Limites communes
 Annoncer le repli une fois pour le périmètre concerné et consigner son impact.
-Pas de polling/restart automatique, GrepAI implicite, modèle CPU/4B/API payante,
-suppression de données, reset/reindex ou mutation de configuration globale.
-Garder le 8B résident ; ne pas tenter de résoudre une panne en libérant sa VRAM.
+No automatic polling/restart, implicit GrepAI, silent 8B/CPU/paid-API fallback,
+data deletion, reset/reindex, or global config mutation. Keep the 4B model
+resident; do not try to resolve an error by freeing its VRAM.
 Un refus de permission n'est pas une panne et ne peut pas être contourné.

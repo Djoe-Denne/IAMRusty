@@ -264,6 +264,16 @@ impl ConnectorProxy for NamedConnectorProxy {
     ) -> Result<Vec<u8>, ConnectorError> {
         Self::fetch(self, name, path, injected_bearer).await
     }
+
+    fn authorize_secret(
+        &self,
+        name: &str,
+        binding_id: &str,
+        secret_path: &str,
+    ) -> Result<(), ConnectorError> {
+        self.registry
+            .authorize_secret(name, binding_id, secret_path)
+    }
 }
 
 #[cfg(test)]
@@ -378,6 +388,22 @@ mod tests {
                 .await
                 .unwrap_err(),
             lazaret_domain::ConnectorError::Rejected
+        );
+        assert!(lazaret_domain::ConnectorProxy::authorize_secret(
+            &http_proxy,
+            "tls",
+            "bind-1",
+            "bindings/bind-1/token",
+        )
+        .is_ok());
+        assert_eq!(
+            lazaret_domain::ConnectorProxy::authorize_secret(
+                &http_proxy,
+                "tls",
+                "bind-1",
+                "other/token",
+            ),
+            Err(lazaret_domain::ConnectorError::Rejected)
         );
     }
 }

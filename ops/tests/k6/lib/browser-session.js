@@ -9,12 +9,15 @@ import { campaignTarget } from './campaign-target.js';
 // Challenge issuance and protected requests can both use the same reserved
 // IAM lane (25 ms minimum). Share the recovery scenario's 50 ms margin across
 // this VU's browsers, counting from the last response, even on a fast runner.
+// Newly minted sessions also wait 150 ms so logical replication lands on the
+// ext-authz subscriber replica before the first session-challenge.
 const CHECK_SPACING_MS = 50;
+const SESSION_VISIBILITY_MS = 150;
 let nextCheckAt = 0;
 
 function spacedCheck(request) {
   const remaining = nextCheckAt - Date.now();
-  if (remaining > 0) sleep(Math.min(remaining, CHECK_SPACING_MS) / 1000);
+  if (remaining > 0) sleep(Math.min(remaining, SESSION_VISIBILITY_MS) / 1000);
   const response = request();
   nextCheckAt = Date.now() + CHECK_SPACING_MS;
   return response;
@@ -142,14 +145,14 @@ export async function browserSession(origin, fixtureSessionCookie) {
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const jwk = await browserPublicJwk(keys.publicKey);
 
-  function send(method, path, body, name, proof, operationId, rawBody) {
+  function send(method, path, body, name, proof, operationId, rawBody, extraTags) {
     const longRequest = path === '/iam/api/browser/logout'
       || body?.action === 'confirm'
       || path.endsWith('/private-content');
     const serialized = rawBody !== undefined ? rawBody : (body === undefined ? null : JSON.stringify(body));
     return http.request(method, `${origin}${path}`, serialized, {
       jar, redirects: 0, timeout: longRequest ? '15s' : '5s',
-      responseType: 'text', tags: { name },
+      responseType: 'text', tags: extraTags ? { name, ...extraTags } : { name },
       headers: {
         Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
         ...(proof ? { DPoP: proof } : {}),
@@ -162,12 +165,20 @@ export async function browserSession(origin, fixtureSessionCookie) {
     const payload = operation === 'request' ? { operation, method, target: path }
       : { operation, ...(['password', 'signup'].includes(operation) ? { public_jwk: jwk } : {}) };
     const issuedBefore = Date.now();
-    const issue = () => send('POST', `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
-      payload, `${name}-challenge`);
+    const issue = (isRetry = false) => send(
+      'POST',
+      `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
+      payload,
+      `${name}-challenge`,
+      undefined,
+      undefined,
+      undefined,
+      isRetry ? { transient_retry: 'true' } : undefined,
+    );
     let response = pending ? issue() : spacedCheck(issue);
     for (let attempt = 0; !pending && response.status === 503 && attempt < 3; attempt += 1) {
       sleep(0.15);
-      response = spacedCheck(issue);
+      response = spacedCheck(() => issue(true));
     }
     const challenge = json(response);
     if (response.status !== 200 || !noStore(response) || !tokenless(response)
@@ -204,7 +215,11 @@ export async function browserSession(origin, fixtureSessionCookie) {
     const prepared = await prepare(operation, method, path, name, pending, body);
     const request = () => submit(prepared, body, name);
     // Explicitly staged proofs use submit directly at the scenario's own deadline.
-    return operation === 'account' || operation === 'request' ? spacedCheck(request) : request();
+    const response = operation === 'account' || operation === 'request' ? spacedCheck(request) : request();
+    if (pending && response.status === 200) {
+      nextCheckAt = Math.max(nextCheckAt, Date.now() + SESSION_VISIBILITY_MS);
+    }
+    return response;
   }
 
   return {

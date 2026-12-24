@@ -332,6 +332,7 @@ async fn t7_named_connector_rejects_raw_url_and_allows_admitted_name() {
         vec![ConnectorEntry {
             name: "docs".to_owned(),
             url: connector_mock.server().uri(),
+            allowed_secret_prefixes: Vec::new(),
         }],
     )
     .await;
@@ -505,6 +506,7 @@ async fn t7_secret_reference_and_named_connector() {
     config.connectors = vec![ConnectorEntry {
         name: "docs".to_owned(),
         url: connector_mock.server().uri(),
+        allowed_secret_prefixes: vec!["ops/token".to_owned()],
     }];
     config.vault.base_url = vault.base_url();
     config.vault.token = "test-token".to_owned();
@@ -529,6 +531,20 @@ async fn t7_secret_reference_and_named_connector() {
         ))
         .await;
     assert_eq!(ok.status_code(), 200, "{}", ok.text());
+    let cross_tenant = server
+        .post(&format!("/invoke?project_id={project_id}"))
+        .add_header("Authorization", format!("Bearer {token}"))
+        .json(&invoke_body(
+            binding,
+            "connector.fetch",
+            serde_json::json!({
+                "connector": "docs",
+                "path": "/hello",
+                "secret": "secret:other-tenant/master#token"
+            }),
+        ))
+        .await;
+    assert_eq!(cross_tenant.status_code(), 400);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -558,6 +574,7 @@ async fn t7_connector_body_too_large_is_413() {
         vec![ConnectorEntry {
             name: "docs".to_owned(),
             url: connector_mock.server().uri(),
+            allowed_secret_prefixes: Vec::new(),
         }],
     )
     .await;

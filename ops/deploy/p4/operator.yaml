@@ -83,6 +83,8 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: RUN_ENV
+              value: development
             - name: APPARATUS_ADMISSION_STORE_PATH
               value: /var/lib/apparatus/admission.json
             - name: APPARATUS_PLUGIN_ENROLL_URL
