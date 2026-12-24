@@ -44,6 +44,7 @@ class _LoopbackVerifier:
         self.verified = 0
         self.nonce_seq = 0
         self.challenge_hits = 0
+        self.pending_challenge_hits = 0
         self.fail_first_challenge_503 = fail_first_challenge_503
         self.active_nonce = ""
         self.lock = threading.Lock()
@@ -105,6 +106,18 @@ class _LoopbackVerifier:
                 self._handle_verify("GET")
 
             def do_POST(self) -> None:  # noqa: N802
+                if self.path == "/iam/api/browser/challenge":
+                    self._read_body()
+                    with verifier.lock:
+                        verifier.pending_challenge_hits += 1
+                        if verifier.fail_first_challenge_503 and verifier.pending_challenge_hits == 1:
+                            self._send_json(503, {"error": "authentication_unavailable"})
+                            return
+                        verifier.nonce_seq += 1
+                        verifier.active_nonce = f"nonce-{verifier.nonce_seq}"
+                        nonce = verifier.active_nonce
+                    self._send_json(200, {"nonce": nonce, "key_id": "k1", "expires_in": 60})
+                    return
                 if self.path == "/iam/api/browser/session-challenge":
                     self._read_body()
                     with verifier.lock:
@@ -210,8 +223,8 @@ export default async function () {{
                         "phase": "HTTP",
                         "lifecycle": "standard",
                         "timeout_seconds": 30,
-                        "requests": 2,
-                        "checks": {"verified": "functional"},
+                        "requests": 4,
+                        "checks": {"pending-verified": "functional", "verified": "functional"},
                     }
                 ],
             }
@@ -231,6 +244,8 @@ export const options = {
 export default async function () {
   contract.start();
   const client = await browserSession(__ENV.ORIGIN);
+  const login = await client.password({ email: 'probe@example.invalid', password: 'secret' }, 'login');
+  record(contract, 'pending-verified', login.status === 200, true);
   const res = await client.resource('GET', '/verify', undefined, 'read');
   record(contract, 'verified', res.status === 200, true);
   contract.finish();
@@ -265,11 +280,18 @@ export function handleSummary(data) {
                 timeout=30,
             )
             self.assertEqual(proc.returncode, 0, f"k6 failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            self.assertEqual(verifier.pending_challenge_hits, 2)
             self.assertEqual(verifier.challenge_hits, 2)
-            self.assertEqual(verifier.verified, 1)
+            self.assertEqual(verifier.verified, 2)
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
-            self.assertEqual(summary["requests"], 2)
-            self.assertEqual(summary["checks"], {"verified": {"passes": 1, "fails": 0}})
+            self.assertEqual(summary["requests"], 4)
+            self.assertEqual(
+                summary["checks"],
+                {
+                    "pending-verified": {"passes": 1, "fails": 0},
+                    "verified": {"passes": 1, "fails": 0},
+                },
+            )
 
 
 if __name__ == "__main__":

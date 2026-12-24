@@ -29,7 +29,7 @@ export function project(data, phase, caseId, expectedRequests) {
     started: count('case_started'), completed: count('case_completed'),
     iterations: count('iterations'),
     // No HTTP samples are normal for a browser-only or explicitly zero-request case.
-    // Subtract bounded transient 503 session-challenge retries so evidence.py still
+    // Subtract bounded transient 503 challenge retries so evidence.py still
     // enforces exact nominal request cardinality.
     requests: nominalRequests,
     checks,

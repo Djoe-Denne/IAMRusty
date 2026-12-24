@@ -151,7 +151,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
       || path.endsWith('/private-content');
     const serialized = rawBody !== undefined ? rawBody : (body === undefined ? null : JSON.stringify(body));
     return http.request(method, `${origin}${path}`, serialized, {
-      jar, redirects: 0, timeout: longRequest ? '15s' : '5s',
+      jar, redirects: 0, timeout: longRequest ? '15s' : '7s',
       responseType: 'text', tags: extraTags ? { name, ...extraTags } : { name },
       headers: {
         Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
@@ -176,9 +176,9 @@ export async function browserSession(origin, fixtureSessionCookie) {
       isRetry ? { transient_retry: 'true' } : undefined,
     );
     let response = pending ? issue() : spacedCheck(issue);
-    for (let attempt = 0; !pending && response.status === 503 && attempt < 3; attempt += 1) {
-      sleep(0.15);
-      response = spacedCheck(() => issue(true));
+    for (let attempt = 0; response.status === 503 && attempt < 3; attempt += 1) {
+      sleep(0.15 * (attempt + 1));
+      response = pending ? issue(true) : spacedCheck(() => issue(true));
     }
     const challenge = json(response);
     if (response.status !== 200 || !noStore(response) || !tokenless(response)
