@@ -1,0 +1,2543 @@
+{
+  "format": "leiden-modularity-fa2-linlog-v1",
+  "datasetId": "oud-hive-atlas-synthetic-500",
+  "semanticDigest": "e11e6c2ecd4395bcba1d32300af377c22fa73994cb704982eef680061127544b",
+  "communityGroups": {
+    "amas-oh-acces-soins-etude-03": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-accessibilite-web-jeu-de-donnees-01": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-acoustique-ouverte-etude-02": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-archives-accessibles-etude-03": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-bati-sobre-etude-03": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-cantines-etude-01": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-capteurs-citoyens-jeu-de-donnees-02": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-cartes-offline-jeu-de-donnees-01": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-compost-etude-03": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-contenants-etude-03": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-crues-rapides-etude-01": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-dunes-jeu-de-donnees-02": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-feux-paysages-etude-01": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-ilots-chaleur-etude-04": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-mares-etude-03": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-memoires-orales-etude-02": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01"
+  },
+  "galaxyClusters": {
+    "amas-oh-acces-soins-etude-03": "archipel-amas-oh-acces-soins-etude-03",
+    "amas-oh-accessibilite-web-jeu-de-donnees-01": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-acoustique-ouverte-etude-02": "archipel-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-archives-accessibles-etude-03": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-bati-sobre-etude-03": "archipel-amas-oh-acces-soins-etude-03",
+    "amas-oh-cantines-etude-01": "archipel-amas-oh-cantines-etude-01",
+    "amas-oh-capteurs-citoyens-jeu-de-donnees-02": "archipel-amas-oh-capteurs-citoyens-jeu-de-donnees-02",
+    "amas-oh-cartes-offline-jeu-de-donnees-01": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-compost-etude-03": "archipel-amas-oh-compost-etude-03",
+    "amas-oh-contenants-etude-03": "archipel-amas-oh-cantines-etude-01",
+    "amas-oh-crues-rapides-etude-01": "archipel-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-dunes-jeu-de-donnees-02": "archipel-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-feux-paysages-etude-01": "archipel-amas-oh-capteurs-citoyens-jeu-de-donnees-02",
+    "amas-oh-ilots-chaleur-etude-04": "archipel-amas-oh-acces-soins-etude-03",
+    "amas-oh-mares-etude-03": "archipel-amas-oh-compost-etude-03",
+    "amas-oh-memoires-orales-etude-02": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01"
+  },
+  "positions": {
+    "oh-acces-soins-etude-03": {
+      "x": 0.2826046,
+      "y": 0.15247905,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-jeu-de-donnees-01": {
+      "x": 0.27444992,
+      "y": 0.11790194,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-jeu-de-donnees-02": {
+      "x": 0.27407378,
+      "y": 0.12596262,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-jeu-de-donnees-03": {
+      "x": 0.28492982,
+      "y": 0.12352856,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-modele-01": {
+      "x": 0.26671039,
+      "y": 0.13178151,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-modele-02": {
+      "x": 0.26601867,
+      "y": 0.14010737,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-modele-04": {
+      "x": 0.2742265,
+      "y": 0.14481037,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-observatoire-01": {
+      "x": 0.28821273,
+      "y": 0.13562266,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-observatoire-03": {
+      "x": 0.28322818,
+      "y": 0.14422154,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-outil-01": {
+      "x": 0.26815692,
+      "y": 0.12043517,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-protocole-02": {
+      "x": 0.27986567,
+      "y": 0.13589431,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-protocole-04": {
+      "x": 0.29318327,
+      "y": 0.14732456,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-ressource-pedagogique-01": {
+      "x": 0.26949555,
+      "y": 0.11130756,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-acces-soins-ressource-pedagogique-04": {
+      "x": 0.27206162,
+      "y": 0.10955642,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-accessibilite-web-jeu-de-donnees-01": {
+      "x": 0.56008888,
+      "y": 0.42528195,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-accessibilite-web-observatoire-03": {
+      "x": 0.54307263,
+      "y": 0.44609371,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-accessibilite-web-observatoire-04": {
+      "x": 0.55279589,
+      "y": 0.44745241,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-accessibilite-web-outil-02": {
+      "x": 0.55441144,
+      "y": 0.44529023,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-accessibilite-web-outil-04": {
+      "x": 0.54148209,
+      "y": 0.45026414,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-accessibilite-web-protocole-03": {
+      "x": 0.55146055,
+      "y": 0.44204964,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-acoustique-ouverte-etude-02": {
+      "x": -0.44050714,
+      "y": -0.07475834,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-etude-03": {
+      "x": -0.44380305,
+      "y": -0.07130132,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-etude-04": {
+      "x": -0.44048986,
+      "y": -0.07766861,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-jeu-de-donnees-01": {
+      "x": -0.46395946,
+      "y": -0.09902354,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-jeu-de-donnees-02": {
+      "x": -0.45537914,
+      "y": -0.10060428,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-jeu-de-donnees-03": {
+      "x": -0.44453415,
+      "y": -0.09786063,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-modele-03": {
+      "x": -0.44452413,
+      "y": -0.07496749,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-observatoire-01": {
+      "x": -0.46026013,
+      "y": -0.08602333,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-outil-02": {
+      "x": -0.45608357,
+      "y": -0.10707617,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-outil-03": {
+      "x": -0.46077445,
+      "y": -0.10431004,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-protocole-03": {
+      "x": -0.44840838,
+      "y": -0.08104549,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-acoustique-ouverte-protocole-04": {
+      "x": -0.4453906,
+      "y": -0.09182936,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-aidants-etude-02": {
+      "x": 0.6365192,
+      "y": 0.37239438,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-etude-03": {
+      "x": 0.63565259,
+      "y": 0.38483291,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-etude-04": {
+      "x": 0.63557135,
+      "y": 0.36953802,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-jeu-de-donnees-01": {
+      "x": 0.65533986,
+      "y": 0.40194618,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-jeu-de-donnees-02": {
+      "x": 0.68042705,
+      "y": 0.39369138,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-jeu-de-donnees-03": {
+      "x": 0.64546177,
+      "y": 0.39833332,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-jeu-de-donnees-04": {
+      "x": 0.64954477,
+      "y": 0.40330878,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-modele-01": {
+      "x": 0.62185749,
+      "y": 0.36445523,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-modele-03": {
+      "x": 0.63351038,
+      "y": 0.38204881,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-modele-04": {
+      "x": 0.62135119,
+      "y": 0.37631642,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-observatoire-01": {
+      "x": 0.68379966,
+      "y": 0.39122272,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-observatoire-04": {
+      "x": 0.6578862,
+      "y": 0.3914822,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-outil-01": {
+      "x": 0.68817045,
+      "y": 0.37175841,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-outil-03": {
+      "x": 0.69156414,
+      "y": 0.37726691,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-outil-04": {
+      "x": 0.67666985,
+      "y": 0.37240195,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-protocole-02": {
+      "x": 0.66870406,
+      "y": 0.38888203,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-protocole-03": {
+      "x": 0.67700622,
+      "y": 0.38067255,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-protocole-04": {
+      "x": 0.66829484,
+      "y": 0.39943109,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-aidants-ressource-pedagogique-03": {
+      "x": 0.68208796,
+      "y": 0.40178815,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-archives-accessibles-etude-03": {
+      "x": -0.01224067,
+      "y": 0.48170882,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-etude-04": {
+      "x": -0.00447798,
+      "y": 0.48369993,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-jeu-de-donnees-01": {
+      "x": -0.00835202,
+      "y": 0.51603269,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-jeu-de-donnees-02": {
+      "x": -0.01913744,
+      "y": 0.47371051,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-jeu-de-donnees-03": {
+      "x": -0.02401639,
+      "y": 0.5175986,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-modele-04": {
+      "x": -0.00621623,
+      "y": 0.47922652,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-observatoire-01": {
+      "x": -0.05102659,
+      "y": 0.52147101,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-observatoire-02": {
+      "x": -0.04098058,
+      "y": 0.51369193,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-observatoire-03": {
+      "x": -0.04072681,
+      "y": 0.52208683,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-observatoire-04": {
+      "x": -0.04618811,
+      "y": 0.49825916,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-outil-02": {
+      "x": -0.01335169,
+      "y": 0.45988031,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-outil-03": {
+      "x": -0.02991601,
+      "y": 0.44824061,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-outil-04": {
+      "x": -0.02636495,
+      "y": 0.45993761,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-protocole-01": {
+      "x": -0.0018529,
+      "y": 0.50936649,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-protocole-02": {
+      "x": -0.02848631,
+      "y": 0.49316778,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-protocole-03": {
+      "x": -0.01448535,
+      "y": 0.49529535,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-protocole-04": {
+      "x": -0.02792502,
+      "y": 0.48531074,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-ressource-pedagogique-01": {
+      "x": -0.03747776,
+      "y": 0.47700257,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-archives-accessibles-ressource-pedagogique-03": {
+      "x": -0.03931246,
+      "y": 0.48043263,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-bati-sobre-etude-03": {
+      "x": 0.1692426,
+      "y": -0.2073018,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bati-sobre-jeu-de-donnees-04": {
+      "x": 0.16289344,
+      "y": -0.19871428,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bati-sobre-modele-04": {
+      "x": 0.15526878,
+      "y": -0.19095666,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bati-sobre-observatoire-02": {
+      "x": 0.16453538,
+      "y": -0.19917305,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bati-sobre-observatoire-04": {
+      "x": 0.1607851,
+      "y": -0.20109062,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bati-sobre-protocole-02": {
+      "x": 0.15859948,
+      "y": -0.20570674,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bati-sobre-ressource-pedagogique-03": {
+      "x": 0.16034493,
+      "y": -0.21440588,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bati-sobre-ressource-pedagogique-04": {
+      "x": 0.16520232,
+      "y": -0.20067884,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-jeu-de-donnees-01": {
+      "x": 0.19893618,
+      "y": -0.0783397,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-jeu-de-donnees-02": {
+      "x": 0.20998579,
+      "y": -0.09210723,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-observatoire-02": {
+      "x": 0.1985073,
+      "y": -0.09155711,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-observatoire-03": {
+      "x": 0.19527974,
+      "y": -0.09102113,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-observatoire-04": {
+      "x": 0.2068934,
+      "y": -0.08575093,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-outil-01": {
+      "x": 0.21052887,
+      "y": -0.09836917,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-outil-02": {
+      "x": 0.19857857,
+      "y": -0.09743386,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-protocole-04": {
+      "x": 0.19479888,
+      "y": -0.08469767,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-bornes-ressource-pedagogique-02": {
+      "x": 0.19362815,
+      "y": -0.07929629,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-cantines-etude-01": {
+      "x": 0.90273045,
+      "y": -0.40395701,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-etude-02": {
+      "x": 0.90329229,
+      "y": -0.40878766,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-etude-04": {
+      "x": 0.91122786,
+      "y": -0.40467241,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-jeu-de-donnees-01": {
+      "x": 0.94,
+      "y": -0.40932643,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-jeu-de-donnees-02": {
+      "x": 0.92840062,
+      "y": -0.39826877,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-jeu-de-donnees-03": {
+      "x": 0.93673403,
+      "y": -0.39769267,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-jeu-de-donnees-04": {
+      "x": 0.93462651,
+      "y": -0.40804388,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-modele-01": {
+      "x": 0.91289054,
+      "y": -0.39677992,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-observatoire-02": {
+      "x": 0.92103331,
+      "y": -0.45137617,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-observatoire-03": {
+      "x": 0.92530074,
+      "y": -0.43826025,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-observatoire-04": {
+      "x": 0.92350018,
+      "y": -0.44976472,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-outil-01": {
+      "x": 0.91552445,
+      "y": -0.44256094,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-outil-02": {
+      "x": 0.91415854,
+      "y": -0.42771156,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-outil-03": {
+      "x": 0.91848784,
+      "y": -0.43815141,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-outil-04": {
+      "x": 0.91374861,
+      "y": -0.43848455,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-protocole-01": {
+      "x": 0.93351711,
+      "y": -0.42008767,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-protocole-02": {
+      "x": 0.92338234,
+      "y": -0.42756534,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-protocole-03": {
+      "x": 0.91508312,
+      "y": -0.4166603,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-cantines-ressource-pedagogique-01": {
+      "x": 0.90629252,
+      "y": -0.4414056,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-capteurs-citoyens-jeu-de-donnees-02": {
+      "x": -0.15942542,
+      "y": -0.69611862,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-capteurs-citoyens-jeu-de-donnees-03": {
+      "x": -0.15548039,
+      "y": -0.7045714,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-capteurs-citoyens-observatoire-03": {
+      "x": -0.14928691,
+      "y": -0.68515235,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-capteurs-citoyens-observatoire-04": {
+      "x": -0.15628319,
+      "y": -0.69421096,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-capteurs-citoyens-outil-02": {
+      "x": -0.15284366,
+      "y": -0.69660915,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-capteurs-citoyens-protocole-01": {
+      "x": -0.16445988,
+      "y": -0.70566247,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-cartes-offline-jeu-de-donnees-01": {
+      "x": 0.3871091,
+      "y": 0.74246306,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-cartes-offline-jeu-de-donnees-04": {
+      "x": 0.39595619,
+      "y": 0.74737082,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-cartes-offline-modele-01": {
+      "x": 0.4028565,
+      "y": 0.73373307,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-cartes-offline-modele-02": {
+      "x": 0.39619309,
+      "y": 0.7421029,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-cartes-offline-observatoire-02": {
+      "x": 0.38867218,
+      "y": 0.74827849,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-cartes-offline-outil-03": {
+      "x": 0.40046537,
+      "y": 0.72117076,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-cartes-offline-protocole-02": {
+      "x": 0.38909504,
+      "y": 0.75898117,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-catalogues-locaux-etude-02": {
+      "x": 0.22189932,
+      "y": 0.65611593,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-catalogues-locaux-etude-03": {
+      "x": 0.20892808,
+      "y": 0.6505351,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-catalogues-locaux-etude-04": {
+      "x": 0.21633774,
+      "y": 0.65549681,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-catalogues-locaux-jeu-de-donnees-02": {
+      "x": 0.21674261,
+      "y": 0.64579056,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-catalogues-locaux-protocole-03": {
+      "x": 0.21365767,
+      "y": 0.64512648,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-chaleur-reseaux-etude-04": {
+      "x": 0.12418904,
+      "y": -0.08132678,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-reseaux-jeu-de-donnees-01": {
+      "x": 0.1271614,
+      "y": -0.06963986,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-reseaux-observatoire-01": {
+      "x": 0.12233428,
+      "y": -0.08705031,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-reseaux-observatoire-02": {
+      "x": 0.11620224,
+      "y": -0.0735409,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-reseaux-observatoire-03": {
+      "x": 0.11269249,
+      "y": -0.07360158,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-reseaux-outil-01": {
+      "x": 0.11380679,
+      "y": -0.06901243,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-reseaux-outil-02": {
+      "x": 0.1180566,
+      "y": -0.08357394,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-reseaux-ressource-pedagogique-04": {
+      "x": 0.11347703,
+      "y": -0.08469217,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-chaleur-sante-modele-04": {
+      "x": -0.22940464,
+      "y": -0.76212813,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-chaleur-sante-observatoire-02": {
+      "x": -0.22907258,
+      "y": -0.76004477,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-chaleur-sante-outil-01": {
+      "x": -0.22799368,
+      "y": -0.76548106,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-chaleur-sante-protocole-04": {
+      "x": -0.2331887,
+      "y": -0.76772762,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-chaleur-sante-ressource-pedagogique-03": {
+      "x": -0.2374044,
+      "y": -0.7634012,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-collecte-fermiere-etude-01": {
+      "x": 0.70010938,
+      "y": -0.42434158,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-etude-02": {
+      "x": 0.69075504,
+      "y": -0.40609796,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-modele-02": {
+      "x": 0.71579256,
+      "y": -0.40369038,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-modele-03": {
+      "x": 0.69097466,
+      "y": -0.42101768,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-observatoire-03": {
+      "x": 0.70788903,
+      "y": -0.40905959,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-observatoire-04": {
+      "x": 0.70488271,
+      "y": -0.39515265,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-outil-02": {
+      "x": 0.71093751,
+      "y": -0.41739976,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-outil-04": {
+      "x": 0.71307756,
+      "y": -0.41472675,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-collecte-fermiere-protocole-02": {
+      "x": 0.69423522,
+      "y": -0.41017025,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-compost-etude-03": {
+      "x": 0.07590014,
+      "y": -0.04289478,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-jeu-de-donnees-02": {
+      "x": 0.06772829,
+      "y": -0.0346748,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-modele-01": {
+      "x": 0.08105452,
+      "y": -0.03121333,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-observatoire-03": {
+      "x": 0.0790887,
+      "y": -0.0397737,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-observatoire-04": {
+      "x": 0.065825,
+      "y": -0.0493415,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-outil-03": {
+      "x": 0.07340732,
+      "y": -0.03728625,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-outil-04": {
+      "x": 0.06925688,
+      "y": -0.03792325,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-protocole-01": {
+      "x": 0.05634066,
+      "y": -0.04587711,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-compost-ressource-pedagogique-01": {
+      "x": 0.07849835,
+      "y": -0.0319885,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-contenants-etude-03": {
+      "x": 0.6215541,
+      "y": -0.58164618,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-contenants-jeu-de-donnees-02": {
+      "x": 0.6069016,
+      "y": -0.56270646,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-contenants-modele-01": {
+      "x": 0.61408464,
+      "y": -0.57172407,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-contenants-observatoire-02": {
+      "x": 0.60486244,
+      "y": -0.58458923,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-contenants-outil-03": {
+      "x": 0.62443792,
+      "y": -0.55667439,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-contenants-ressource-pedagogique-02": {
+      "x": 0.61505906,
+      "y": -0.56805544,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-correspondances-etude-01": {
+      "x": 0.3430876,
+      "y": 0.0364485,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-etude-02": {
+      "x": 0.34171545,
+      "y": 0.02694589,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-etude-03": {
+      "x": 0.34761997,
+      "y": 0.02389477,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-jeu-de-donnees-01": {
+      "x": 0.31009197,
+      "y": 0.02040135,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-jeu-de-donnees-02": {
+      "x": 0.30540122,
+      "y": 0.00694948,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-jeu-de-donnees-03": {
+      "x": 0.31046039,
+      "y": 0.02834342,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-modele-01": {
+      "x": 0.33557249,
+      "y": 0.02720313,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-modele-04": {
+      "x": 0.33985954,
+      "y": 0.03824525,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-observatoire-01": {
+      "x": 0.29951935,
+      "y": 0.01036628,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-observatoire-02": {
+      "x": 0.30106595,
+      "y": 0.0200616,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-observatoire-03": {
+      "x": 0.3182927,
+      "y": 0.00807993,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-outil-01": {
+      "x": 0.33044227,
+      "y": -0.00049906,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-outil-02": {
+      "x": 0.32364985,
+      "y": 0.00071829,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-outil-03": {
+      "x": 0.32691815,
+      "y": 0.00403279,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-outil-04": {
+      "x": 0.32412635,
+      "y": -0.00984846,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-correspondances-protocole-02": {
+      "x": 0.32631272,
+      "y": 0.01733283,
+      "community": "amas-oh-acces-soins-etude-03"
+    },
+    "oh-crues-rapides-etude-01": {
+      "x": -0.79929251,
+      "y": 0.00052048,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-crues-rapides-jeu-de-donnees-02": {
+      "x": -0.7775872,
+      "y": -0.00890715,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-crues-rapides-modele-02": {
+      "x": -0.79486463,
+      "y": -0.01011902,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-crues-rapides-outil-01": {
+      "x": -0.78523783,
+      "y": -0.00214874,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-crues-rapides-outil-02": {
+      "x": -0.78483782,
+      "y": -0.01740116,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-crues-rapides-outil-04": {
+      "x": -0.78861748,
+      "y": -0.0127331,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-demarches-etude-01": {
+      "x": 0.11779644,
+      "y": 0.37647487,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-etude-02": {
+      "x": 0.11488051,
+      "y": 0.37931367,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-etude-03": {
+      "x": 0.10843029,
+      "y": 0.37192449,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-etude-04": {
+      "x": 0.09792747,
+      "y": 0.38323378,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-jeu-de-donnees-02": {
+      "x": 0.17001365,
+      "y": 0.36734514,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-jeu-de-donnees-03": {
+      "x": 0.15809064,
+      "y": 0.37437288,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-jeu-de-donnees-04": {
+      "x": 0.15600896,
+      "y": 0.38592061,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-modele-02": {
+      "x": 0.10681784,
+      "y": 0.35546768,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-modele-03": {
+      "x": 0.10091139,
+      "y": 0.37262102,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-modele-04": {
+      "x": 0.10611346,
+      "y": 0.36747631,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-observatoire-01": {
+      "x": 0.16014816,
+      "y": 0.36132044,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-observatoire-02": {
+      "x": 0.14221073,
+      "y": 0.36842565,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-observatoire-03": {
+      "x": 0.14498557,
+      "y": 0.37213944,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-observatoire-04": {
+      "x": 0.13630738,
+      "y": 0.38362093,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-outil-01": {
+      "x": 0.15150674,
+      "y": 0.36665424,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-outil-03": {
+      "x": 0.14590729,
+      "y": 0.36213986,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-protocole-04": {
+      "x": 0.16496706,
+      "y": 0.37830691,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-demarches-ressource-pedagogique-03": {
+      "x": 0.16413934,
+      "y": 0.34924408,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-dunes-jeu-de-donnees-02": {
+      "x": -0.6592548,
+      "y": 0.38251276,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-jeu-de-donnees-03": {
+      "x": -0.64922589,
+      "y": 0.37311809,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-modele-02": {
+      "x": -0.64636818,
+      "y": 0.3836149,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-modele-03": {
+      "x": -0.65135618,
+      "y": 0.3887611,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-observatoire-04": {
+      "x": -0.65774552,
+      "y": 0.38576441,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-outil-01": {
+      "x": -0.65046033,
+      "y": 0.38756349,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-outil-02": {
+      "x": -0.64421333,
+      "y": 0.38719142,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-protocole-01": {
+      "x": -0.66821739,
+      "y": 0.3800541,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-dunes-protocole-02": {
+      "x": -0.6563287,
+      "y": 0.37571407,
+      "community": "amas-oh-dunes-jeu-de-donnees-02"
+    },
+    "oh-eaux-cotieres-etude-01": {
+      "x": -0.5340622,
+      "y": -0.14450019,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-etude-02": {
+      "x": -0.5293482,
+      "y": -0.14862362,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-etude-03": {
+      "x": -0.53415463,
+      "y": -0.14662253,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-etude-04": {
+      "x": -0.53983055,
+      "y": -0.13323995,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-jeu-de-donnees-01": {
+      "x": -0.58686536,
+      "y": -0.14029453,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-jeu-de-donnees-03": {
+      "x": -0.57947596,
+      "y": -0.1279032,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-jeu-de-donnees-04": {
+      "x": -0.58910056,
+      "y": -0.14693141,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-modele-02": {
+      "x": -0.54523406,
+      "y": -0.1420631,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-observatoire-01": {
+      "x": -0.5551326,
+      "y": -0.16611712,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-observatoire-03": {
+      "x": -0.57432303,
+      "y": -0.1570767,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-observatoire-04": {
+      "x": -0.58038107,
+      "y": -0.16250967,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-outil-02": {
+      "x": -0.55654746,
+      "y": -0.15398238,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-outil-04": {
+      "x": -0.58135704,
+      "y": -0.14657729,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-protocole-01": {
+      "x": -0.56134866,
+      "y": -0.14547727,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-protocole-02": {
+      "x": -0.59406315,
+      "y": -0.15745954,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-protocole-03": {
+      "x": -0.56444127,
+      "y": -0.16148718,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-ressource-pedagogique-02": {
+      "x": -0.57724739,
+      "y": -0.16578486,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-eaux-cotieres-ressource-pedagogique-03": {
+      "x": -0.58635442,
+      "y": -0.15141851,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-enneigement-etude-01": {
+      "x": -0.92592563,
+      "y": -0.04095184,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-etude-03": {
+      "x": -0.93891118,
+      "y": -0.05079229,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-jeu-de-donnees-02": {
+      "x": -0.93445742,
+      "y": -0.06445348,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-jeu-de-donnees-03": {
+      "x": -0.92199035,
+      "y": -0.05172738,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-modele-03": {
+      "x": -0.94,
+      "y": -0.04712609,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-observatoire-02": {
+      "x": -0.92328243,
+      "y": -0.04711322,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-observatoire-03": {
+      "x": -0.93120531,
+      "y": -0.05409087,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-outil-01": {
+      "x": -0.93351126,
+      "y": -0.05401917,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-enneigement-outil-02": {
+      "x": -0.92292271,
+      "y": -0.05117307,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-entrepots-associatifs-etude-03": {
+      "x": 0.25061379,
+      "y": 0.74986437,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-etude-04": {
+      "x": 0.252422,
+      "y": 0.72629177,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-jeu-de-donnees-01": {
+      "x": 0.29402805,
+      "y": 0.75421886,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-jeu-de-donnees-02": {
+      "x": 0.27445483,
+      "y": 0.74144312,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-jeu-de-donnees-03": {
+      "x": 0.28437916,
+      "y": 0.74933231,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-jeu-de-donnees-04": {
+      "x": 0.26330274,
+      "y": 0.75112139,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-modele-03": {
+      "x": 0.25856667,
+      "y": 0.75810401,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-observatoire-02": {
+      "x": 0.26558537,
+      "y": 0.74020128,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-observatoire-04": {
+      "x": 0.29042552,
+      "y": 0.73542891,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-outil-02": {
+      "x": 0.23450578,
+      "y": 0.71787659,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-outil-04": {
+      "x": 0.26870525,
+      "y": 0.75452292,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-protocole-03": {
+      "x": 0.27937768,
+      "y": 0.73251809,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-protocole-04": {
+      "x": 0.25833753,
+      "y": 0.73802556,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-entrepots-associatifs-ressource-pedagogique-02": {
+      "x": 0.26846276,
+      "y": 0.73243408,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-feux-paysages-etude-01": {
+      "x": -0.61274583,
+      "y": -0.61058684,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-etude-02": {
+      "x": -0.62068301,
+      "y": -0.60086831,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-etude-03": {
+      "x": -0.60787195,
+      "y": -0.60494033,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-etude-04": {
+      "x": -0.60944658,
+      "y": -0.59585147,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-jeu-de-donnees-02": {
+      "x": -0.62466241,
+      "y": -0.58767534,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-modele-03": {
+      "x": -0.60464794,
+      "y": -0.60568148,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-modele-04": {
+      "x": -0.60520736,
+      "y": -0.60865903,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-observatoire-02": {
+      "x": -0.61934857,
+      "y": -0.59623575,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-observatoire-04": {
+      "x": -0.61221209,
+      "y": -0.5887792,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-outil-02": {
+      "x": -0.62289052,
+      "y": -0.57987483,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-outil-03": {
+      "x": -0.61273602,
+      "y": -0.57699181,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-outil-04": {
+      "x": -0.6204753,
+      "y": -0.58201735,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-feux-paysages-ressource-pedagogique-01": {
+      "x": -0.62582483,
+      "y": -0.59773009,
+      "community": "amas-oh-feux-paysages-etude-01"
+    },
+    "oh-flexibilite-etude-03": {
+      "x": 0.28920894,
+      "y": -0.27239198,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-flexibilite-jeu-de-donnees-01": {
+      "x": 0.27623439,
+      "y": -0.25597449,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-flexibilite-jeu-de-donnees-04": {
+      "x": 0.28919915,
+      "y": -0.26332569,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-flexibilite-modele-01": {
+      "x": 0.2806869,
+      "y": -0.26753989,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-flexibilite-observatoire-01": {
+      "x": 0.27799937,
+      "y": -0.26181683,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-flexibilite-ressource-pedagogique-04": {
+      "x": 0.27743456,
+      "y": -0.27278013,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-flore-friches-etude-01": {
+      "x": -0.06132078,
+      "y": -0.09618952,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-etude-02": {
+      "x": -0.04310356,
+      "y": -0.08935862,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-etude-03": {
+      "x": -0.05888573,
+      "y": -0.10330589,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-etude-04": {
+      "x": -0.04214916,
+      "y": -0.07927782,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-jeu-de-donnees-01": {
+      "x": -0.0005927,
+      "y": -0.08749038,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-jeu-de-donnees-02": {
+      "x": 0.00981221,
+      "y": -0.07728744,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-jeu-de-donnees-03": {
+      "x": 0.00949116,
+      "y": -0.08934653,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-jeu-de-donnees-04": {
+      "x": 0.01089707,
+      "y": -0.08090275,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-modele-01": {
+      "x": -0.05357543,
+      "y": -0.0942583,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-modele-03": {
+      "x": -0.05192545,
+      "y": -0.08456589,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-observatoire-01": {
+      "x": -0.0113812,
+      "y": -0.08862512,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-observatoire-02": {
+      "x": -0.00682228,
+      "y": -0.07056894,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-observatoire-03": {
+      "x": -0.00911898,
+      "y": -0.07727362,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-observatoire-04": {
+      "x": -0.02243543,
+      "y": -0.07371898,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-outil-02": {
+      "x": -0.0147575,
+      "y": -0.10235453,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-outil-03": {
+      "x": -0.0221067,
+      "y": -0.09856973,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-protocole-01": {
+      "x": -0.01990155,
+      "y": -0.08522398,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-protocole-03": {
+      "x": -0.00558016,
+      "y": -0.07920765,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-flore-friches-ressource-pedagogique-04": {
+      "x": -0.00204877,
+      "y": -0.07494539,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-hydrophone-delta": {
+      "x": -0.5676321,
+      "y": -0.16844782,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-ilots-chaleur-etude-04": {
+      "x": 0.11649024,
+      "y": -0.03686723,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-ilots-chaleur-jeu-de-donnees-04": {
+      "x": 0.11676472,
+      "y": -0.0269329,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-ilots-chaleur-modele-03": {
+      "x": 0.10799676,
+      "y": -0.03804603,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-ilots-chaleur-observatoire-04": {
+      "x": 0.10247581,
+      "y": -0.03316854,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-ilots-chaleur-protocole-02": {
+      "x": 0.1076722,
+      "y": -0.03029957,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-irrigation-jeu-de-donnees-04": {
+      "x": -0.62725414,
+      "y": 0.12019101,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-irrigation-observatoire-01": {
+      "x": -0.62211987,
+      "y": 0.11486236,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-irrigation-observatoire-02": {
+      "x": -0.62270497,
+      "y": 0.11817826,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-irrigation-outil-01": {
+      "x": -0.63121698,
+      "y": 0.11919874,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-irrigation-protocole-01": {
+      "x": -0.62973679,
+      "y": 0.11708977,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-irrigation-protocole-03": {
+      "x": -0.63143626,
+      "y": 0.1150931,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-irrigation-protocole-04": {
+      "x": -0.62048052,
+      "y": 0.12040741,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-irrigation-ressource-pedagogique-04": {
+      "x": -0.61942417,
+      "y": 0.11455427,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-livraisons-jeu-de-donnees-01": {
+      "x": 0.51568786,
+      "y": -0.26524447,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-jeu-de-donnees-02": {
+      "x": 0.50993553,
+      "y": -0.28339908,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-jeu-de-donnees-03": {
+      "x": 0.50600776,
+      "y": -0.26502062,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-observatoire-02": {
+      "x": 0.5184447,
+      "y": -0.29491973,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-observatoire-04": {
+      "x": 0.52073758,
+      "y": -0.27879949,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-outil-02": {
+      "x": 0.526688,
+      "y": -0.2726213,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-outil-04": {
+      "x": 0.51069411,
+      "y": -0.27325636,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-protocole-02": {
+      "x": 0.51356816,
+      "y": -0.25754614,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-protocole-03": {
+      "x": 0.52605491,
+      "y": -0.2826919,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-ressource-pedagogique-01": {
+      "x": 0.50433163,
+      "y": -0.25546798,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-livraisons-ressource-pedagogique-03": {
+      "x": 0.49835432,
+      "y": -0.26552385,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-mares-etude-03": {
+      "x": -0.26644565,
+      "y": -0.2684813,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-etude-04": {
+      "x": -0.26097926,
+      "y": -0.26983697,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-jeu-de-donnees-04": {
+      "x": -0.26157745,
+      "y": -0.2643735,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-observatoire-01": {
+      "x": -0.27800974,
+      "y": -0.2708197,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-observatoire-02": {
+      "x": -0.29171492,
+      "y": -0.26494306,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-observatoire-03": {
+      "x": -0.2799834,
+      "y": -0.26257434,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-observatoire-04": {
+      "x": -0.3041852,
+      "y": -0.26342397,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-outil-03": {
+      "x": -0.25688612,
+      "y": -0.25551584,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-outil-04": {
+      "x": -0.2651709,
+      "y": -0.25181279,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-protocole-01": {
+      "x": -0.26951041,
+      "y": -0.25870618,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-protocole-02": {
+      "x": -0.28675104,
+      "y": -0.25806948,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mares-protocole-04": {
+      "x": -0.27885766,
+      "y": -0.25187641,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-mediation-sciences-etude-03": {
+      "x": 0.35737919,
+      "y": 0.31794212,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-mediation-sciences-jeu-de-donnees-01": {
+      "x": 0.36832713,
+      "y": 0.32079081,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-mediation-sciences-jeu-de-donnees-04": {
+      "x": 0.37117013,
+      "y": 0.32143387,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-mediation-sciences-protocole-03": {
+      "x": 0.36655351,
+      "y": 0.32694875,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-mediation-sciences-ressource-pedagogique-03": {
+      "x": 0.36206256,
+      "y": 0.32670152,
+      "community": "amas-oh-archives-accessibles-etude-03"
+    },
+    "oh-memoires-orales-etude-02": {
+      "x": -0.37997844,
+      "y": 0.51887576,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-etude-03": {
+      "x": -0.37874081,
+      "y": 0.52384817,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-etude-04": {
+      "x": -0.3887693,
+      "y": 0.51842618,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-jeu-de-donnees-03": {
+      "x": -0.35850116,
+      "y": 0.53474124,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-jeu-de-donnees-04": {
+      "x": -0.37697296,
+      "y": 0.53525738,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-modele-01": {
+      "x": -0.38941895,
+      "y": 0.5253465,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-modele-02": {
+      "x": -0.39099644,
+      "y": 0.52319367,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-observatoire-01": {
+      "x": -0.37186958,
+      "y": 0.53446898,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-observatoire-02": {
+      "x": -0.36462234,
+      "y": 0.52863342,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-observatoire-04": {
+      "x": -0.37051902,
+      "y": 0.52083172,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-memoires-orales-outil-02": {
+      "x": -0.34371292,
+      "y": 0.53050105,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-metadonnees-jeu-de-donnees-02": {
+      "x": 0.15799995,
+      "y": 0.68471194,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-jeu-de-donnees-03": {
+      "x": 0.14846818,
+      "y": 0.68794669,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-modele-02": {
+      "x": 0.15264214,
+      "y": 0.66277118,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-modele-04": {
+      "x": 0.13868942,
+      "y": 0.66873512,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-observatoire-01": {
+      "x": 0.13358648,
+      "y": 0.66144762,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-observatoire-02": {
+      "x": 0.1307107,
+      "y": 0.67023008,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-outil-02": {
+      "x": 0.14071768,
+      "y": 0.67827242,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-outil-03": {
+      "x": 0.14303715,
+      "y": 0.65817089,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-metadonnees-outil-04": {
+      "x": 0.14628119,
+      "y": 0.6743055,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-observations-ciel-etude-02": {
+      "x": -0.09435068,
+      "y": -0.58124554,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-etude-03": {
+      "x": -0.09164563,
+      "y": -0.59687652,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-modele-03": {
+      "x": -0.08564392,
+      "y": -0.58853423,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-observatoire-01": {
+      "x": -0.10029715,
+      "y": -0.57851504,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-observatoire-03": {
+      "x": -0.10157678,
+      "y": -0.582332,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-observatoire-04": {
+      "x": -0.1049836,
+      "y": -0.5857153,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-outil-01": {
+      "x": -0.1080884,
+      "y": -0.57312721,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-outil-04": {
+      "x": -0.11138934,
+      "y": -0.58097245,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-protocole-02": {
+      "x": -0.10426076,
+      "y": -0.59193011,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-protocole-03": {
+      "x": -0.09815966,
+      "y": -0.58807722,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-ciel-ressource-pedagogique-04": {
+      "x": -0.09049919,
+      "y": -0.57180699,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-observations-incompletes-etude-02": {
+      "x": -0.10057896,
+      "y": -0.30398998,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-jeu-de-donnees-01": {
+      "x": -0.07332114,
+      "y": -0.31247229,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-jeu-de-donnees-03": {
+      "x": -0.09102862,
+      "y": -0.29804818,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-modele-04": {
+      "x": -0.07141766,
+      "y": -0.29878405,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-observatoire-01": {
+      "x": -0.0953345,
+      "y": -0.31281334,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-observatoire-02": {
+      "x": -0.08138061,
+      "y": -0.32246698,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-observatoire-03": {
+      "x": -0.09163713,
+      "y": -0.32440799,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-observatoire-04": {
+      "x": -0.08822822,
+      "y": -0.303902,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-outil-02": {
+      "x": -0.07707693,
+      "y": -0.30789466,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-outil-04": {
+      "x": -0.06952425,
+      "y": -0.30386997,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-observations-incompletes-ressource-pedagogique-02": {
+      "x": -0.08544242,
+      "y": -0.31590875,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-parlers-etude-03": {
+      "x": -0.29463681,
+      "y": 0.56103403,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-etude-04": {
+      "x": -0.29351615,
+      "y": 0.56285939,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-jeu-de-donnees-01": {
+      "x": -0.2727423,
+      "y": 0.57083177,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-jeu-de-donnees-03": {
+      "x": -0.28264228,
+      "y": 0.56953507,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-modele-01": {
+      "x": -0.29057467,
+      "y": 0.55776719,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-modele-03": {
+      "x": -0.30332109,
+      "y": 0.56258483,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-modele-04": {
+      "x": -0.29508454,
+      "y": 0.56655256,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-observatoire-02": {
+      "x": -0.27821578,
+      "y": 0.57310677,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-outil-02": {
+      "x": -0.26321082,
+      "y": 0.56491477,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-outil-04": {
+      "x": -0.27243202,
+      "y": 0.55567304,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-protocole-02": {
+      "x": -0.2726338,
+      "y": 0.56643163,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-parlers-protocole-04": {
+      "x": -0.28142112,
+      "y": 0.56583654,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-patrimoine-bati-etude-01": {
+      "x": -0.40984766,
+      "y": 0.47215925,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-patrimoine-bati-etude-04": {
+      "x": -0.42675245,
+      "y": 0.45895821,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-patrimoine-bati-jeu-de-donnees-02": {
+      "x": -0.42362059,
+      "y": 0.4546334,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-patrimoine-bati-observatoire-03": {
+      "x": -0.40965344,
+      "y": 0.46325521,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-patrimoine-bati-outil-02": {
+      "x": -0.42182014,
+      "y": 0.4604364,
+      "community": "amas-oh-memoires-orales-etude-02"
+    },
+    "oh-pieces-publiques-etude-04": {
+      "x": 0.34586994,
+      "y": 0.78474306,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-pieces-publiques-jeu-de-donnees-03": {
+      "x": 0.33556571,
+      "y": 0.78015301,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-pieces-publiques-observatoire-01": {
+      "x": 0.3377379,
+      "y": 0.78834044,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-pieces-publiques-observatoire-03": {
+      "x": 0.33754561,
+      "y": 0.79622515,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-pieces-publiques-observatoire-04": {
+      "x": 0.34955626,
+      "y": 0.78813953,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-pieces-publiques-outil-02": {
+      "x": 0.32243075,
+      "y": 0.77955816,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-pieces-publiques-protocole-01": {
+      "x": 0.34172741,
+      "y": 0.78868175,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-pieces-publiques-protocole-02": {
+      "x": 0.34776074,
+      "y": 0.79784657,
+      "community": "amas-oh-cartes-offline-jeu-de-donnees-01"
+    },
+    "oh-poissons-migrateurs-jeu-de-donnees-02": {
+      "x": -0.77025731,
+      "y": -0.10109228,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-poissons-migrateurs-observatoire-03": {
+      "x": -0.75451857,
+      "y": -0.0990141,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-poissons-migrateurs-outil-01": {
+      "x": -0.75993216,
+      "y": -0.10091049,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-poissons-migrateurs-outil-02": {
+      "x": -0.75718713,
+      "y": -0.10681592,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-poissons-migrateurs-outil-04": {
+      "x": -0.76020075,
+      "y": -0.09431362,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-poissons-migrateurs-protocole-01": {
+      "x": -0.73963882,
+      "y": -0.10865089,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-poissons-migrateurs-protocole-04": {
+      "x": -0.75154125,
+      "y": -0.102694,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-poissons-migrateurs-ressource-pedagogique-03": {
+      "x": -0.75100823,
+      "y": -0.09737615,
+      "community": "amas-oh-crues-rapides-etude-01"
+    },
+    "oh-pollinisateurs-etude-04": {
+      "x": -0.13303558,
+      "y": -0.22918511,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-pollinisateurs-jeu-de-donnees-01": {
+      "x": -0.12906926,
+      "y": -0.23089301,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-pollinisateurs-jeu-de-donnees-03": {
+      "x": -0.12973884,
+      "y": -0.22085326,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-pollinisateurs-observatoire-01": {
+      "x": -0.12231937,
+      "y": -0.22570632,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-pollinisateurs-observatoire-03": {
+      "x": -0.13210433,
+      "y": -0.2463879,
+      "community": "amas-oh-mares-etude-03"
+    },
+    "oh-quais-accessibles-etude-01": {
+      "x": 0.57854778,
+      "y": 0.36862465,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-quais-accessibles-jeu-de-donnees-02": {
+      "x": 0.58024992,
+      "y": 0.38489995,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-quais-accessibles-jeu-de-donnees-03": {
+      "x": 0.57442104,
+      "y": 0.3786948,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-quais-accessibles-jeu-de-donnees-04": {
+      "x": 0.57861363,
+      "y": 0.37837673,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-quais-accessibles-observatoire-02": {
+      "x": 0.59271477,
+      "y": 0.37954045,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-quais-accessibles-outil-03": {
+      "x": 0.58899212,
+      "y": 0.37263637,
+      "community": "amas-oh-accessibilite-web-jeu-de-donnees-01"
+    },
+    "oh-qualite-air-etude-04": {
+      "x": -0.27074998,
+      "y": -0.79784657,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-jeu-de-donnees-03": {
+      "x": -0.28220411,
+      "y": -0.79532434,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-observatoire-01": {
+      "x": -0.28852035,
+      "y": -0.78468132,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-observatoire-02": {
+      "x": -0.26660883,
+      "y": -0.7915201,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-outil-01": {
+      "x": -0.27079821,
+      "y": -0.78342274,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-protocole-01": {
+      "x": -0.27696161,
+      "y": -0.78398196,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-protocole-04": {
+      "x": -0.27416963,
+      "y": -0.78773298,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-ressource-pedagogique-01": {
+      "x": -0.25909133,
+      "y": -0.79085126,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-qualite-air-ressource-pedagogique-03": {
+      "x": -0.26562921,
+      "y": -0.79594259,
+      "community": "amas-oh-capteurs-citoyens-jeu-de-donnees-02"
+    },
+    "oh-reemploi-materiaux-etude-01": {
+      "x": 0.50576636,
+      "y": -0.48864877,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-jeu-de-donnees-02": {
+      "x": 0.49469927,
+      "y": -0.48273485,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-jeu-de-donnees-03": {
+      "x": 0.51429475,
+      "y": -0.48631237,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-jeu-de-donnees-04": {
+      "x": 0.50984105,
+      "y": -0.4741337,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-modele-01": {
+      "x": 0.53285967,
+      "y": -0.46414152,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-observatoire-02": {
+      "x": 0.51008199,
+      "y": -0.4990228,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-observatoire-03": {
+      "x": 0.52372433,
+      "y": -0.50591051,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-outil-01": {
+      "x": 0.53244927,
+      "y": -0.48482029,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-outil-02": {
+      "x": 0.52462332,
+      "y": -0.47082757,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-outil-04": {
+      "x": 0.52229814,
+      "y": -0.48891747,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-protocole-01": {
+      "x": 0.49534578,
+      "y": -0.49265842,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reemploi-materiaux-ressource-pedagogique-01": {
+      "x": 0.51669061,
+      "y": -0.49249241,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-jeu-de-donnees-01": {
+      "x": 0.47725728,
+      "y": -0.74921326,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-jeu-de-donnees-02": {
+      "x": 0.47145453,
+      "y": -0.75652462,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-jeu-de-donnees-03": {
+      "x": 0.48568086,
+      "y": -0.75184414,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-jeu-de-donnees-04": {
+      "x": 0.48387825,
+      "y": -0.7474548,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-modele-04": {
+      "x": 0.48658854,
+      "y": -0.74479561,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-observatoire-02": {
+      "x": 0.48054525,
+      "y": -0.74419484,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-outil-02": {
+      "x": 0.48492695,
+      "y": -0.75958693,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-reparation-outil-03": {
+      "x": 0.47591668,
+      "y": -0.75496495,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-semences-etude-04": {
+      "x": -0.05546842,
+      "y": -0.14667811,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-semences-observatoire-03": {
+      "x": -0.05146725,
+      "y": -0.16798202,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-semences-outil-01": {
+      "x": -0.04696604,
+      "y": -0.15712318,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-semences-outil-03": {
+      "x": -0.03933264,
+      "y": -0.1498277,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-semences-protocole-04": {
+      "x": -0.03666436,
+      "y": -0.13540596,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-semences-ressource-pedagogique-04": {
+      "x": -0.0438713,
+      "y": -0.16189578,
+      "community": "amas-oh-compost-etude-03"
+    },
+    "oh-solaire-toits-etude-02": {
+      "x": 0.05574966,
+      "y": 0.03933024,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-jeu-de-donnees-03": {
+      "x": 0.04872828,
+      "y": 0.0411722,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-modele-01": {
+      "x": 0.05928428,
+      "y": 0.05018984,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-modele-02": {
+      "x": 0.05199715,
+      "y": 0.03619909,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-modele-04": {
+      "x": 0.04829789,
+      "y": 0.04749734,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-observatoire-04": {
+      "x": 0.04501169,
+      "y": 0.04511681,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-outil-03": {
+      "x": 0.05415289,
+      "y": 0.03111631,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-protocole-01": {
+      "x": 0.05347986,
+      "y": 0.0359752,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solaire-toits-protocole-04": {
+      "x": 0.0459411,
+      "y": 0.03824441,
+      "community": "amas-oh-bati-sobre-etude-03"
+    },
+    "oh-solidarite-alimentaire-etude-03": {
+      "x": 0.85737313,
+      "y": -0.29821463,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-jeu-de-donnees-01": {
+      "x": 0.86431726,
+      "y": -0.29401722,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-jeu-de-donnees-02": {
+      "x": 0.8654988,
+      "y": -0.30502348,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-modele-03": {
+      "x": 0.85479141,
+      "y": -0.30900662,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-observatoire-01": {
+      "x": 0.87382651,
+      "y": -0.31775611,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-observatoire-04": {
+      "x": 0.87129465,
+      "y": -0.31068707,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-outil-01": {
+      "x": 0.87336901,
+      "y": -0.30303772,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-outil-02": {
+      "x": 0.86258871,
+      "y": -0.31579444,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-solidarite-alimentaire-outil-04": {
+      "x": 0.86305352,
+      "y": -0.31958857,
+      "community": "amas-oh-cantines-etude-01"
+    },
+    "oh-textiles-etude-01": {
+      "x": 0.61270724,
+      "y": -0.69395279,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-etude-03": {
+      "x": 0.60244881,
+      "y": -0.69746966,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-jeu-de-donnees-01": {
+      "x": 0.59490929,
+      "y": -0.68723964,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-jeu-de-donnees-03": {
+      "x": 0.59137095,
+      "y": -0.67276622,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-jeu-de-donnees-04": {
+      "x": 0.60272198,
+      "y": -0.67890063,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-modele-02": {
+      "x": 0.60297302,
+      "y": -0.68802358,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-observatoire-03": {
+      "x": 0.61477248,
+      "y": -0.6704019,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-observatoire-04": {
+      "x": 0.59939416,
+      "y": -0.66815861,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-outil-01": {
+      "x": 0.57836735,
+      "y": -0.70905795,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-outil-02": {
+      "x": 0.58553715,
+      "y": -0.71052132,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-outil-03": {
+      "x": 0.58949843,
+      "y": -0.69706716,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-outil-04": {
+      "x": 0.58061928,
+      "y": -0.70609508,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-protocole-03": {
+      "x": 0.59538894,
+      "y": -0.66978555,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-textiles-protocole-04": {
+      "x": 0.5977977,
+      "y": -0.70038565,
+      "community": "amas-oh-contenants-etude-03"
+    },
+    "oh-trajets-scolaires-etude-01": {
+      "x": 0.43775593,
+      "y": -0.13510748,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-trajets-scolaires-jeu-de-donnees-04": {
+      "x": 0.4514615,
+      "y": -0.14537748,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-trajets-scolaires-protocole-01": {
+      "x": 0.43829377,
+      "y": -0.12653506,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-trajets-scolaires-ressource-pedagogique-01": {
+      "x": 0.44461471,
+      "y": -0.13516723,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-trajets-scolaires-ressource-pedagogique-04": {
+      "x": 0.44185513,
+      "y": -0.1461928,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-trames-nocturnes-modele-01": {
+      "x": -0.3968549,
+      "y": -0.31894011,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-trames-nocturnes-modele-04": {
+      "x": -0.39419566,
+      "y": -0.32910541,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-trames-nocturnes-observatoire-04": {
+      "x": -0.38394457,
+      "y": -0.32828798,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-trames-nocturnes-outil-03": {
+      "x": -0.39204158,
+      "y": -0.33580808,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-trames-nocturnes-outil-04": {
+      "x": -0.39167706,
+      "y": -0.33058324,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-trames-nocturnes-protocole-01": {
+      "x": -0.3873439,
+      "y": -0.32408604,
+      "community": "amas-oh-acoustique-ouverte-etude-02"
+    },
+    "oh-velo-quotidien-jeu-de-donnees-04": {
+      "x": 0.44861847,
+      "y": -0.11113385,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-velo-quotidien-outil-02": {
+      "x": 0.45270284,
+      "y": -0.11121876,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-velo-quotidien-outil-03": {
+      "x": 0.45554018,
+      "y": -0.1030128,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-velo-quotidien-protocole-02": {
+      "x": 0.44919908,
+      "y": -0.1157928,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    },
+    "oh-velo-quotidien-ressource-pedagogique-02": {
+      "x": 0.46023292,
+      "y": -0.11522546,
+      "community": "amas-oh-ilots-chaleur-etude-04"
+    }
+  }
+}

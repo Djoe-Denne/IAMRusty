@@ -1,0 +1,22 @@
+.graph-stage { min-height: 20rem; }
+.graph-stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.graph-stage .graph-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.graph-stage .graph-mark { position: absolute; left: 0; top: 0; width: max-content; max-width: min(28rem, 85%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; border-radius: .2rem; background: #171028e8; color: #f0e9f2; padding: .25rem .4rem; font: 500 12px/1.3 system-ui, sans-serif; text-align: left; cursor: pointer; pointer-events: auto; touch-action: none; }
+.graph-stage .graph-mark:not([data-kind="project"]) { font-size: 13px; letter-spacing: .025em; color: #e1cce9; }
+.graph-stage .graph-mark[data-context] { color: #b6a7c7; }
+.graph-stage .graph-mark[aria-pressed="true"] { border-color: #f0d9a1; color: #fff3d4; }
+.graph-stage .graph-mark:is(:hover,[data-lit]) { background: #392341; border-color: #e5b3e1; color: #fff3fa; }
+.graph-stage .graph-mark:focus-visible { color: #fff3d4; outline: 2px solid #fff3d4; outline-offset: 2px; z-index: 3; }
+.graph-stage .graph-mark[hidden] { display: none; }
+.graph-stage .graph-mark[data-pin] { width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; clip-path: inset(50%); pointer-events: none; }
+.graph-stage .graph-measurements { display: contents; visibility: hidden; }
+.graph-stage .graph-anchor { position: absolute; left: 0; top: 0; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: #d7e2e1; pointer-events: none; }
+.graph-stage .graph-anchor:not([data-kind="project"]) { width: 7px; height: 7px; margin: -4px; background: transparent; border: 1px solid #e6cce9; }
+.graph-stage .graph-anchor[data-kind="project"] { display: none; }
+.graph-stage .graph-leader { position: absolute; left: 0; top: 0; height: 1px; background: #c2a8d1; transform-origin: 0 0; pointer-events: none; }
+.graph-stage .graph-anchor[hidden], .graph-stage .graph-leader[hidden] { display: none; }
+.graph-stage canvas[data-pointed] { cursor: pointer; }
+.graph-reticle { position: absolute; z-index: 2; left: -13px; top: -13px; width: 26px; height: 26px; pointer-events: none; border-radius: 50%; background: radial-gradient(circle,#fff6e8 0 4%,#f6b6ed99 9%,#b983ed36 32%,transparent 68%); box-shadow: 0 0 12px 1px #e6a3e85c; }
+.graph-reticle::before { content: ""; position: absolute; inset: 0; border: 1.5px solid #ffe4fa; border-block-color: transparent; border-radius: 50%; transform: rotate(22deg); }
+.graph-reticle:not([data-caption=""])::after { content: attr(data-caption); position: absolute; left: 31px; top: 3px; width: max-content; max-width: min(45vw,22rem); padding: 3px 7px; background: #21132aef; color: #fff3fa; font: 12px/1.35 system-ui,sans-serif; }
+.graph-reticle[data-flip]::after { left: auto; right: 31px; }
