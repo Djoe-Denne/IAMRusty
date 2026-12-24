@@ -40,7 +40,8 @@ def runtime_lock(root=ROOT):
 def unpack_web(archive, destination, selected):
     """Only copy the smoke-tested server and the closed Vite output tree."""
     receipt = selected.get("web", {})
-    expected = f"k6-binaries-web-{selected['run_id']}-{selected['run_attempt']}"
+    web_attempt = (selected.get("role_attempts") or {}).get("web", selected["run_attempt"])
+    expected = f"k6-binaries-web-{selected['run_id']}-{web_attempt}"
     require(receipt.get("name") == expected and not archive.is_symlink() and archive.is_file()
             and archive.stat().st_size == receipt.get("size_in_bytes")
             and "sha256:" + sha(archive) == receipt.get("digest"), "WEB_ARTIFACT_IDENTITY")
@@ -111,6 +112,7 @@ def prepare(acquired, source, context, harness=ROOT, environment=None):
         require(dockerfile in ("services/IAMRusty/Dockerfile", "services/OAuthConnect/Dockerfile",
                                 "ops/deploy/build/Dockerfile.ext-authz", RECOVERY_DOCKERFILE), "PACKAGING_DOCKERFILE")
         role_specs.append((role, outputs, dockerfile))
+    role_attempts = selected.get("role_attempts") or {}
     with ThreadPoolExecutor(max_workers=len(role_specs) or 1) as pool:
         manifests = dict(zip(
             (role for role, _, _ in role_specs),
@@ -118,7 +120,7 @@ def prepare(acquired, source, context, harness=ROOT, environment=None):
                 lambda spec: unpack(
                     acquired / (spec[0] + ".tar.gz"),
                     context / (spec[0] + "-verified"),
-                    {**base, "role": spec[0]},
+                    {**base, "run_attempt": role_attempts.get(spec[0], selected["run_attempt"]), "role": spec[0]},
                     spec[1],
                 ),
                 role_specs,

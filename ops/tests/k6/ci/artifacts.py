@@ -43,6 +43,63 @@ def validate_run(run, repository, repository_id, workflow_id, run_id, attempt, s
         require(value.get("id") == repository_id and value.get("full_name") == repository, "RUN_REPOSITORY")
 
 
+def resolve_job_attempt(jobs, predicate, *, run_id, current_attempt, head_sha=None,
+                        allow_failure=False, missing_error="BUILD_JOB_NOT_SUCCESSFUL"):
+    """Resolve one job's latest actual execution attempt (<= current_attempt) in this run.
+
+    Matches ops/ci/pipeline.py's retained-job rule: a GitHub Actions retained copy on
+    `rerun --failed` has `completed_at < created_at` and identical execution metadata to
+    its original attempt. Never inherits a failed job from an earlier attempt and never
+    falls back past a newer execution.
+    """
+    executions = {}
+    for job in jobs:
+        if not predicate(job):
+            continue
+        attempt = job.get("run_attempt")
+        require(job.get("run_id") == run_id and type(attempt) is int
+                and 1 <= attempt <= current_attempt, "BUILD_JOB_WRONG_ATTEMPT")
+        if head_sha is not None:
+            require(job.get("head_sha") == head_sha, "BUILD_JOB_WRONG_ATTEMPT")
+        require(attempt not in executions, missing_error)
+        executions[attempt] = job
+    require(bool(executions), missing_error)
+    job = executions[max(executions)]
+    allowed = ("success", "failure") if allow_failure else ("success",)
+    require(job.get("status") == "completed" and job.get("conclusion") in allowed, missing_error)
+    created, started, completed = job.get("created_at"), job.get("started_at"), job.get("completed_at")
+    if isinstance(created, str) and isinstance(completed, str) and completed < created:
+        fields = ("started_at", "completed_at", "runner_id", "status", "conclusion")
+        originals = [
+            rec for rec in executions.values()
+            if isinstance(rec.get("created_at"), str) and isinstance(rec.get("started_at"), str)
+            and rec["created_at"] <= rec["started_at"]
+            and all(rec.get(field) == job.get(field) for field in fields)
+        ]
+        require(len(originals) == 1, missing_error)
+        job = originals[0]
+    elif job["run_attempt"] < current_attempt and isinstance(created, str) and isinstance(started, str):
+        require(created <= started, missing_error)
+    if job["run_attempt"] < current_attempt:
+        require(job.get("conclusion") == "success", missing_error)
+    return job["run_attempt"]
+
+
+def resolve_producer_attempts(jobs, *, run_id, current_attempt, head_sha=None, roles=ROLES):
+    attempts = {}
+    for role in roles:
+        name = PRODUCERS[role]
+        attempts[role] = resolve_job_attempt(
+            jobs, lambda job, target=name: job.get("name") == target,
+            run_id=run_id, current_attempt=current_attempt, head_sha=head_sha,
+        )
+    attempts["web"] = resolve_job_attempt(
+        jobs, lambda job: job.get("name") == WEB_JOB,
+        run_id=run_id, current_attempt=current_attempt, head_sha=head_sha,
+    )
+    return attempts
+
+
 def validate_jobs(jobs, *, producer=None, roles=ROLES):
     for name in [*(PRODUCERS[role] for role in roles), WEB_JOB]:
         matched = [job for job in jobs if job.get("name") == name]
@@ -70,10 +127,11 @@ def validate_artifact(item, run_id, source_sha, now=None):
     return {key: item[key] for key in ("id", "name", "digest", "size_in_bytes")}
 
 
-def select_artifacts(artifacts, run_id, attempt, source_sha, now=None, *, roles=ROLES):
+def select_artifacts(artifacts, run_id, attempt, source_sha, now=None, *, roles=ROLES, role_attempts=None):
     selected = {}
     for role in roles:
-        name = f"k6-binaries-{role}-{run_id}-{attempt}"
+        role_attempt = role_attempts[role] if role_attempts is not None else attempt
+        name = f"k6-binaries-{role}-{run_id}-{role_attempt}"
         matched = [artifact for artifact in artifacts if artifact.get("name") == name]
         require(len(matched) == 1, "BINARY_ARTIFACT_MISSING_OR_AMBIGUOUS")
         selected[role] = validate_artifact(matched[0], run_id, source_sha, now)
@@ -247,24 +305,31 @@ def acquire(output, run_id, attempt, source_sha, environment=None, *, artifact_s
         require(isinstance(artifact_sha, str) and re.fullmatch(r"[a-f0-9]{40}", artifact_sha), "INVALID_ARTIFACT_SHA")
         validate_run(run, repo, repo_id, workflow["id"], run_id, attempt, source_sha,
                      artifact_sha=artifact_sha, event="pull_request")
-        validate_jobs(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"),
-                      producer=(run_id, attempt, artifact_sha))
+        all_jobs = api.pages(f"actions/runs/{run_id}/jobs", "jobs", parameters={"filter": "all"})
+        role_attempts = resolve_producer_attempts(
+            all_jobs, run_id=run_id, current_attempt=attempt, head_sha=artifact_sha,
+        )
         save_bundles(output, api, repo, repo_id, workflow["id"], run_id, attempt, source_sha,
-                     artifact_sha=artifact_sha)
+                     artifact_sha=artifact_sha, role_attempts=role_attempts)
     else:
         validate_run(run, repo, repo_id, workflow["id"], run_id, attempt, source_sha)
-        validate_jobs(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
-        save_bundles(output, api, repo, repo_id, workflow["id"], run_id, attempt, source_sha)
+        all_jobs = api.pages(f"actions/runs/{run_id}/jobs", "jobs", parameters={"filter": "all"})
+        role_attempts = resolve_producer_attempts(
+            all_jobs, run_id=run_id, current_attempt=attempt, head_sha=source_sha,
+        )
+        save_bundles(output, api, repo, repo_id, workflow["id"], run_id, attempt, source_sha,
+                     role_attempts=role_attempts)
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as target:
         target.write("target_sha=" + source_sha + "\n")
 
 
-def save_bundles(output, api, repo, repo_id, workflow_id, run_id, attempt, source_sha, *, artifact_sha=None, roles=ROLES):
+def save_bundles(output, api, repo, repo_id, workflow_id, run_id, attempt, source_sha, *,
+                 artifact_sha=None, roles=ROLES, role_attempts=None):
     # For PR CI, GitHub's artifact metadata names the PR head, while the
     # producer's checked-out source (and binary manifest) names the merge SHA.
     items = api.pages(f"actions/runs/{run_id}/artifacts", "artifacts")
     selected = select_artifacts(items, run_id, attempt, source_sha if artifact_sha is None else artifact_sha,
-                                roles=(*roles, "web"))
+                                roles=(*roles, "web"), role_attempts=role_attempts)
     if artifact_sha is not None:
         selected_ids = {item["id"] for item in selected.values()}
         for item in items:
@@ -293,9 +358,12 @@ def save_bundles(output, api, repo, repo_id, workflow_id, run_id, attempt, sourc
             futures.append(pool.submit(unpack, role, path))
         for future in futures:
             future.result()
+    producer_attempt = max(role_attempts.values()) if role_attempts is not None else attempt
     selection = dict(schema="aiforall.k6-selection/v1", repository=repo, repository_id=repo_id,
-                     workflow_id=workflow_id, run_id=run_id, run_attempt=attempt,
+                     workflow_id=workflow_id, run_id=run_id, run_attempt=producer_attempt,
                      source_sha=source_sha, artifacts=selected, web=web)
+    if role_attempts is not None:
+        selection["role_attempts"] = dict(role_attempts)
     (output / "selection.json").write_text(json.dumps(selection, sort_keys=True), encoding="utf-8")
 
 

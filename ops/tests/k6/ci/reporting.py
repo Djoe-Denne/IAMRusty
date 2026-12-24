@@ -11,7 +11,8 @@ import tarfile
 import urllib.request
 import uuid
 
-from binaries import ROLES, require, sha
+from artifacts import positive as positive_int, resolve_job_attempt
+from binaries import ROLES, Refused, require, sha, strict_json
 from campaign import SHARDS, shard_cases
 import evidence
 from campaign_browser import accept_result
@@ -427,7 +428,27 @@ def valid_shard_provenance(value):
             and len({item["id"] for item in artifacts.values()}) == len(artifacts))
 
 
-def merge_shards(shards_root, destination, harness_sha, target_sha):
+def resolve_shard_attempts(jobs, *, run_id, current_attempt):
+    """Resolve each Kind shard's latest actual execution attempt (<= current_attempt)."""
+    attempts = {}
+    for shard_name in SHARDS:
+        suffix = f"k6 Kind shard ({shard_name}); no Cargo"
+        try:
+            attempts[shard_name] = resolve_job_attempt(
+                jobs,
+                lambda job, expected=suffix: isinstance(job.get("name"), str)
+                and (job["name"] == expected or job["name"].endswith(" / " + expected)),
+                run_id=run_id,
+                current_attempt=current_attempt,
+                allow_failure=True,
+                missing_error="SHARD_JOB_MISSING",
+            )
+        except Refused:
+            pass
+    return attempts
+
+
+def merge_shards(shards_root, destination, harness_sha, target_sha, *, run_id=None, shard_attempts=None):
     """Aggregate public outputs from the closed sharded Kind campaign without mutating raw receipts."""
     require(all(re.fullmatch(r"[a-f0-9]{40}", value or "") for value in (harness_sha, target_sha)),
             "MERGE_SOURCE_SHA")
@@ -439,7 +460,17 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
 
     shard_dirs = {}
     duplicate = False
-    if shards_root.is_dir() and not shards_root.is_symlink():
+    if shard_attempts is not None:
+        require(type(run_id) is int and run_id > 0, "MERGE_RUN_ID")
+        for shard_name, shard_attempt in shard_attempts.items():
+            if shard_name not in SHARDS or type(shard_attempt) is not int or shard_attempt <= 0:
+                continue
+            candidate = shards_root / f"k6-e2e-shard-{shard_name}-{run_id}-{shard_attempt}"
+            if candidate.is_dir() and not candidate.is_symlink():
+                rep = read(candidate / "report.json")
+                if isinstance(rep, dict) and rep.get("shard") == shard_name:
+                    shard_dirs[shard_name] = candidate
+    elif shards_root.is_dir() and not shards_root.is_symlink():
         for child in sorted(shards_root.iterdir()):
             if not child.is_dir() or child.is_symlink():
                 continue
@@ -638,6 +669,7 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("project", "install-allure", "merge-shards"))
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--jobs", type=Path)
     parser.add_argument("--repository")
     parser.add_argument("--job-run")
     parser.add_argument("--attempt")
@@ -649,7 +681,19 @@ if __name__ == "__main__":
         if args.action == "install-allure":
             print(install_allure(args.directory))
         elif args.action == "merge-shards":
-            merge_shards(args.source, args.directory, args.harness_sha, args.target_sha)
+            if args.jobs and args.job_run and args.attempt:
+                run_id = positive_int(args.job_run)
+                current_attempt = positive_int(args.attempt)
+                pages = strict_json(args.jobs.read_bytes())
+                require(isinstance(pages, list)
+                        and all(isinstance(page, dict) and isinstance(page.get("jobs"), list) for page in pages),
+                        "MERGE_JOBS_SCHEMA")
+                jobs = [job for page in pages for job in page["jobs"]]
+                shard_attempts = resolve_shard_attempts(jobs, run_id=run_id, current_attempt=current_attempt)
+                merge_shards(args.source, args.directory, args.harness_sha, args.target_sha,
+                             run_id=run_id, shard_attempts=shard_attempts)
+            else:
+                merge_shards(args.source, args.directory, args.harness_sha, args.target_sha)
         else:
             metric = project(args.source, args.directory, args.repository, args.job_run, args.attempt,
                              args.harness_sha, args.target_sha, args.summary)

@@ -368,6 +368,53 @@ class ArtifactTrustTests(unittest.TestCase):
             with self.assertRaises(b.Refused):
                 a.validate_jobs(invalid)
 
+    def test_resolve_producer_attempts_accepts_retained_builds_on_failed_rerun_and_refuses_regressions(self):
+        names = [*b.ROLES.values(), a.WEB_JOB]
+        attempt1 = [
+            dict(name=name, run_id=789, run_attempt=1, head_sha=SHA, status="completed", conclusion="success",
+                 created_at="2026-12-24T13:56:18Z", started_at="2026-12-24T13:56:20Z",
+                 completed_at="2026-12-24T13:59:00Z", runner_id=100 + idx)
+            for idx, name in enumerate(names)
+        ]
+        # GitHub materializes retained copies with completed_at < created_at in attempt 2.
+        retained2 = [
+            {**job, "run_attempt": 2, "created_at": "2026-12-24T14:31:55Z"}
+            for job in attempt1
+        ]
+        resolved = a.resolve_producer_attempts(attempt1 + retained2, run_id=789, current_attempt=2, head_sha=SHA)
+        self.assertEqual(resolved, {role: 1 for role in (*b.ROLES, "web")})
+
+        # Even if GitHub has not materialized all retained copies yet, attempt 1 actual successes resolve to 1.
+        resolved_pending_copy = a.resolve_producer_attempts(
+            attempt1 + retained2[:2], run_id=789, current_attempt=2, head_sha=SHA,
+        )
+        self.assertEqual(resolved_pending_copy, {role: 1 for role in (*b.ROLES, "web")})
+
+        # Mixed attempts: IAM re-ran in attempt 2 while others were retained from attempt 1.
+        iam_rerun = dict(
+            name=b.ROLES["iam"], run_id=789, run_attempt=2, head_sha=SHA, status="completed", conclusion="success",
+            created_at="2026-12-24T14:31:51Z", started_at="2026-12-24T14:31:54Z",
+            completed_at="2026-12-24T14:35:00Z", runner_id=999,
+        )
+        mixed = a.resolve_producer_attempts(attempt1 + [iam_rerun, *retained2[1:]], run_id=789, current_attempt=2, head_sha=SHA)
+        self.assertEqual(mixed["iam"], 2)
+        self.assertEqual(mixed["web"], 1)
+        items = artifacts()
+        items.append({**items[0], "id": 99, "name": "k6-binaries-iam-789-2"})
+        selected = a.select_artifacts(items, 789, 2, SHA, role_attempts=mixed)
+        self.assertEqual(selected["iam"]["name"], "k6-binaries-iam-789-2")
+        self.assertEqual(selected["recovery"]["name"], "k6-binaries-recovery-789-1")
+
+        # Never fall back past a failed attempt-2 rerun or accept an orphan retained copy or wrong SHA.
+        for bad in (
+            attempt1 + [{**iam_rerun, "conclusion": "failure"}, *retained2[1:]],
+            retained2,  # retained copy without matching original execution
+            attempt1 + [{**retained2[0], "head_sha": "f" * 40}, *retained2[1:]],
+            attempt1 + [{**retained2[0], "run_id": 999}, *retained2[1:]],
+        ):
+            with self.assertRaises(b.Refused):
+                a.resolve_producer_attempts(bad, run_id=789, current_attempt=2, head_sha=SHA)
+
     def test_expiration_corruption_attempt_mix_and_missing_digest_are_refused(self):
         changes = [dict(expired=True), dict(expires_at="2000-01-01T00:00:00Z"), dict(digest=None),
                    dict(digest="sha256:bad"), dict(name="k6-binaries-iam-789-2"),

@@ -293,6 +293,53 @@ class ReportingTests(unittest.TestCase):
                 metric = project(root)
                 self.assertNotEqual(metric["status"], "passed")
 
+    def test_merge_shards_combines_retained_attempt1_shards_with_rerun_attempt2_shard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shards = root / "shards"
+            shard_public_fixtures(shards)
+            # Simulate attempt 1 failure of enterprise-custody + attempt 2 rerun passing on identical producer inputs.
+            failed_dir = shards / "k6-e2e-shard-enterprise-custody-123-1"
+            rerun_dir = shards / "k6-e2e-shard-enterprise-custody-123-2"
+            shutil.copytree(failed_dir, rerun_dir)
+            # Mark attempt 1 copy as failed so selecting attempt 1 would fail the merge.
+            failed_report = json.loads((failed_dir / "report.json").read_text(encoding="utf-8"))
+            failed_report["verdict"] = "FAIL"
+            dump(failed_dir, "report.json", failed_report)
+
+            jobs = []
+            for idx, shard_name in enumerate(r.SHARDS):
+                full_name = f"E2E health / OAuth browser / TLS SAN / k6 Kind shard ({shard_name}); no Cargo"
+                concl = "failure" if shard_name == "enterprise-custody" else "success"
+                rec1 = dict(
+                    name=full_name, run_id=123, run_attempt=1, status="completed", conclusion=concl,
+                    created_at="2026-12-24T14:00:00Z", started_at="2026-12-24T14:01:00Z",
+                    completed_at="2026-12-24T14:12:00Z", runner_id=200 + idx,
+                )
+                jobs.append(rec1)
+                if shard_name == "enterprise-custody":
+                    jobs.append(dict(
+                        name=full_name, run_id=123, run_attempt=2, status="completed", conclusion="success",
+                        created_at="2026-12-24T14:20:00Z", started_at="2026-12-24T14:20:30Z",
+                        completed_at="2026-12-24T14:31:00Z", runner_id=999,
+                    ))
+                else:
+                    jobs.append({**rec1, "run_attempt": 2, "created_at": "2026-12-24T14:20:05Z"})
+
+            resolved = r.resolve_shard_attempts(jobs, run_id=123, current_attempt=2)
+            self.assertEqual(resolved["enterprise-custody"], 2)
+            self.assertEqual(resolved["transport-oauth"], 1)
+            merged = r.merge_shards(shards, root / "source", H, SHA, run_id=123, shard_attempts=resolved)
+            self.assertEqual(merged["verdict"], "PASS")
+            self.assertEqual(project(root)["status"], "passed")
+
+            # Never inherit a failed shard from attempt 1 when attempt 2 did not re-run it.
+            without_rerun = [j for j in jobs if not (j["run_attempt"] == 2 and "enterprise-custody" in j["name"])]
+            refused = r.resolve_shard_attempts(without_rerun, run_id=123, current_attempt=2)
+            self.assertNotIn("enterprise-custody", refused)
+            merged_fail = r.merge_shards(shards, root / "source-fail", H, SHA, run_id=123, shard_attempts=refused)
+            self.assertEqual(merged_fail["verdict"], "FAIL")
+
     def test_shard_cannot_supply_another_shards_protection_evidence(self):
         for owner, key in (("browser-protection", "password_binding"), ("enterprise-custody", "custody")):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
