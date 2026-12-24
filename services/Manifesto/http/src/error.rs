@@ -149,4 +149,44 @@ mod tests {
             assert_eq!(text, r#"{"error":"Internal server error"}"#);
         }
     }
+
+    #[tokio::test]
+    async fn step_up_required_error_emits_canonical_403_contract() {
+        use axum::http::{header, HeaderMap};
+        use browser_session_proof::step_up::{
+            HighBlastRadiusAction, STEP_UP_MAX_AGE_SECS, STEP_UP_REQUIRED_CODE,
+            STEP_UP_VERIFIED_AT_HEADER,
+        };
+
+        let direct = HeaderMap::new();
+        assert!(super::require_step_up(&direct, HighBlastRadiusAction::MakeProjectPublic).is_ok());
+
+        let mut fresh = HeaderMap::new();
+        fresh.insert(
+            "x-principal-iss",
+            "https://iam.example/iam".parse().expect("iss"),
+        );
+        fresh.insert(
+            STEP_UP_VERIFIED_AT_HEADER,
+            chrono::Utc::now().to_rfc3339().parse().expect("ts"),
+        );
+        assert!(super::require_step_up(&fresh, HighBlastRadiusAction::MakeProjectPublic).is_ok());
+
+        let mut stale = HeaderMap::new();
+        stale.insert(
+            "x-principal-iss",
+            "https://iam.example/iam".parse().expect("iss"),
+        );
+        let err = super::require_step_up(&stale, HighBlastRadiusAction::MakeProjectPublic)
+            .expect_err("missing step-up must deny");
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 1024).await.expect("bytes"))
+                .expect("json");
+        assert_eq!(body["error_code"], STEP_UP_REQUIRED_CODE);
+        assert_eq!(body["action"], "make_project_public");
+        assert_eq!(body["max_age_secs"], STEP_UP_MAX_AGE_SECS);
+    }
 }

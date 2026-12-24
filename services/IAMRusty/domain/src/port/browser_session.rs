@@ -588,3 +588,7 @@ pub trait BrowserSessionStore: Send + Sync {
         code: &str,
     ) -> Result<BrowserPasswordOutcome, BrowserSessionError>;
 }
+
+#[cfg(test)]
+#[path = "tests/step_up_stub.rs"]
+mod step_up_default_tests;

@@ -66,11 +66,19 @@ pub fn create_router_with_snapshot_peers(
 }
 
 fn grant_snapshot_peer_sans(config: &ServerConfig) -> anyhow::Result<Option<Vec<String>>> {
+    let raw = std::env::var("MANIFESTO_GRANT_SNAPSHOT_PEER_SAN").ok();
+    grant_snapshot_peer_sans_with_override(config, raw.as_deref())
+}
+
+fn grant_snapshot_peer_sans_with_override(
+    config: &ServerConfig,
+    raw_override: Option<&str>,
+) -> anyhow::Result<Option<Vec<String>>> {
     if !config.tls_enabled || config.tls_client_ca_path.trim().is_empty() {
         return Ok(None);
     }
     let mut sans: Vec<String> = vec!["lazaret-service".into(), "lazaret".into()];
-    if let Ok(raw) = std::env::var("MANIFESTO_GRANT_SNAPSHOT_PEER_SAN") {
+    if let Some(raw) = raw_override {
         for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if part.eq_ignore_ascii_case("envoy-mesh") {
                 anyhow::bail!("MANIFESTO_GRANT_SNAPSHOT_PEER_SAN must not allow envoy-mesh");
@@ -539,5 +547,47 @@ mod private_route_tests {
         .unwrap();
         let resp = router.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn grant_snapshot_peer_sans_requires_mtls_and_rejects_mesh_proxy_override() {
+        let plain = ServerConfig {
+            tls_enabled: false,
+            ..ServerConfig::default()
+        };
+        assert!(super::grant_snapshot_peer_sans(&plain)
+            .expect("plain ok")
+            .is_none());
+
+        let no_ca = ServerConfig {
+            tls_enabled: true,
+            tls_client_ca_path: "  ".into(),
+            ..ServerConfig::default()
+        };
+        assert!(super::grant_snapshot_peer_sans_with_override(&no_ca, None)
+            .expect("no ca ok")
+            .is_none());
+
+        let mtls = ServerConfig {
+            tls_enabled: true,
+            tls_client_ca_path: "/app/certs/ca.crt".into(),
+            ..ServerConfig::default()
+        };
+        let defaults = super::grant_snapshot_peer_sans(&mtls)
+            .expect("mtls defaults ok")
+            .expect("some defaults");
+        assert!(defaults.len() >= 2);
+
+        let extended = super::grant_snapshot_peer_sans_with_override(
+            &mtls,
+            Some("runtime-peer.internal, RUNTIME-PEER.internal, second-peer.internal"),
+        )
+        .expect("override ok")
+        .expect("some extended");
+        assert_eq!(extended.len(), defaults.len() + 2);
+        assert!(extended.iter().any(|s| s == "runtime-peer.internal"));
+        assert!(extended.iter().any(|s| s == "second-peer.internal"));
+
+        assert!(super::grant_snapshot_peer_sans_with_override(&mtls, Some("envoy-mesh")).is_err());
     }
 }

@@ -1002,3 +1002,7 @@ mod tests {
         assert!(public.headers().get(header::CACHE_CONTROL).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "tests/step_up_stub.rs"]
+mod step_up_tests;

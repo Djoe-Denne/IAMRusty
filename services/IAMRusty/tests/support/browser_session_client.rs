@@ -216,6 +216,7 @@ impl BrowserSession {
             "github/signup/complete" => "github_signup_complete",
             "github/signup/confirm" => "github_signup_confirm",
             "signup/complete" => "signup_complete",
+            "step-up" => "step_up",
             other => other,
         };
         let mut body = json!({"operation": operation_name});

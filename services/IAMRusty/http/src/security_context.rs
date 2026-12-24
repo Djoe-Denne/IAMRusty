@@ -318,3 +318,64 @@ impl IamHttpSecurityContext {
         self.totp.clone()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_peer_sans, validate_internal_san, InternalPeerSans};
+
+    #[test]
+    fn internal_peer_sans_fail_closed_in_verified_mode_and_accept_tls_mtls() {
+        let mut cfg = iam_configuration::AppConfig::default();
+        cfg.server.tls_enabled = false;
+        cfg.server.tls_client_ca_path = String::new();
+        cfg.security.mode = iam_configuration::security::SecurityMode::IsolatedTest;
+        assert!(InternalPeerSans::from_config(&cfg)
+            .expect("isolated ok")
+            .is_none());
+
+        cfg.security.mode = iam_configuration::security::SecurityMode::Verified;
+        assert!(InternalPeerSans::from_config(&cfg).is_err());
+
+        cfg.server.tls_enabled = true;
+        cfg.server.tls_client_ca_path = "/app/certs/ca.crt".into();
+        cfg.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
+        cfg.work_administration_hive_san = Some("hive-mesh.internal".into());
+        let peers = InternalPeerSans::from_config(&cfg)
+            .expect("mtls ok")
+            .expect("some peers");
+        assert!(peers.hive.iter().any(|s| s == "hive-mesh.internal"));
+        assert!(peers.ext_authz.iter().any(|s| s == "ext-authz"));
+        assert!(peers.telegraph.iter().any(|s| s == "telegraph"));
+
+        cfg.work_administration_hive_san = Some("envoy-mesh".into());
+        assert!(InternalPeerSans::from_config(&cfg).is_err());
+
+        cfg.work_administration_hive_san = None;
+        for colliding_gateway in ["hive", "ext-authz", "telegraph"] {
+            cfg.auth.mesh.trusted_gateway_san = colliding_gateway.into();
+            assert!(InternalPeerSans::from_config(&cfg).is_err());
+        }
+    }
+
+    #[test]
+    fn parse_peer_sans_validates_overrides_and_rejects_gateway_and_invalid_dns() {
+        let parsed = parse_peer_sans(
+            Some("peer-a.internal, PEER-A.internal, peer-b.internal"),
+            &["default-peer"],
+            "custom-gw",
+        )
+        .expect("valid overrides");
+        assert_eq!(
+            parsed,
+            vec![
+                "default-peer".to_owned(),
+                "peer-a.internal".to_owned(),
+                "peer-b.internal".to_owned()
+            ]
+        );
+        assert!(validate_internal_san("envoy-mesh", "custom-gw").is_err());
+        assert!(validate_internal_san("custom-gw", "custom-gw").is_err());
+        assert!(validate_internal_san("-bad..label", "custom-gw").is_err());
+        assert!(parse_peer_sans(Some("envoy-mesh"), &["default-peer"], "gw").is_err());
+    }
+}

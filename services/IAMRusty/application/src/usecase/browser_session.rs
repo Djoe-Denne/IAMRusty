@@ -842,3 +842,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/step_up_stub.rs"]
+mod step_up_tests;

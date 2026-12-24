@@ -1411,3 +1411,55 @@ impl AuthError {
         }
     }
 }
+
+#[cfg(test)]
+mod step_up_tests {
+    use super::{require_step_up, AuthError};
+    use axum::{
+        body::to_bytes,
+        http::{header, HeaderMap, StatusCode},
+        response::IntoResponse,
+    };
+    use browser_session_proof::step_up::{
+        HighBlastRadiusAction, STEP_UP_MAX_AGE_SECS, STEP_UP_REQUIRED_CODE,
+        STEP_UP_VERIFIED_AT_HEADER,
+    };
+
+    #[tokio::test]
+    async fn require_step_up_and_response_enforce_canonical_403_contract() {
+        let direct = HeaderMap::new();
+        assert!(
+            require_step_up(&direct, HighBlastRadiusAction::ChangePrimaryEmailOrPassword).is_ok()
+        );
+
+        let mut fresh = HeaderMap::new();
+        fresh.insert(
+            "x-principal-iss",
+            "https://iam.example/iam".parse().expect("iss"),
+        );
+        fresh.insert(
+            STEP_UP_VERIFIED_AT_HEADER,
+            chrono::Utc::now().to_rfc3339().parse().expect("ts"),
+        );
+        assert!(
+            require_step_up(&fresh, HighBlastRadiusAction::ChangePrimaryEmailOrPassword).is_ok()
+        );
+
+        let mut missing = HeaderMap::new();
+        missing.insert(
+            "x-principal-iss",
+            "https://iam.example/iam".parse().expect("iss"),
+        );
+        let err = require_step_up(&missing, HighBlastRadiusAction::ChangeMfaOrRecoveryFactors)
+            .expect_err("missing step-up must fail");
+        let resp = AuthError::StepUpRequired(err).into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 1024).await.expect("bytes"))
+                .expect("json");
+        assert_eq!(body["error_code"], STEP_UP_REQUIRED_CODE);
+        assert_eq!(body["action"], "change_mfa_or_recovery_factors");
+        assert_eq!(body["max_age_secs"], STEP_UP_MAX_AGE_SECS);
+    }
+}

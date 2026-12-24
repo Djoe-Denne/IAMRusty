@@ -315,3 +315,75 @@ pub async fn create_app_routes(
     };
     rustycog::http::serve_router(app, config).await
 }
+
+#[cfg(test)]
+mod internal_route_guard_tests {
+    use super::{internal_routes, organization_signer_routes, InternalPeerSans};
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use rustycog::{
+        config::AuthConfig,
+        http::{AppState, RouteBuilder, UserIdExtractor},
+        permission::InMemoryPermissionChecker,
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    fn test_state() -> AppState {
+        let mut auth = AuthConfig::default();
+        auth.jwt.hs256_secret = Some("fixture-only-key".into());
+        auth.jwt.platform_issuer = Some("https://platform.example/iam".into());
+        auth.jwt.allow_historical_platform_issuer = Some(false);
+        let extractor = UserIdExtractor::new(auth).expect("extractor");
+        AppState::new(
+            Arc::new(rustycog::command::GenericCommandService::new(Arc::new(
+                rustycog::command::CommandRegistry::new(),
+            ))),
+            extractor,
+            Arc::new(InMemoryPermissionChecker::new()),
+        )
+    }
+
+    #[tokio::test]
+    async fn internal_and_signer_routes_enforce_mtls_peer_guards_when_configured() {
+        let peers = InternalPeerSans {
+            hive: vec!["hive-service".into()],
+            ext_authz: vec!["ext-authz".into()],
+            telegraph: vec!["telegraph-service".into()],
+        };
+        let guarded = internal_routes(
+            organization_signer_routes(RouteBuilder::new(test_state()), Some(&peers)),
+            None,
+            Some(&peers),
+        )
+        .into_router();
+        for path in [
+            "/internal/organizations/00000000-0000-0000-0000-000000000001/signer/rotate",
+            "/internal/auth/session-liveness/checkpoint",
+        ] {
+            let resp = guarded
+                .clone()
+                .oneshot(Request::post(path).body(Body::empty()).expect("req"))
+                .await
+                .expect("resp");
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        let unguarded = internal_routes(
+            organization_signer_routes(RouteBuilder::new(test_state()), None),
+            None,
+            None,
+        )
+        .into_router();
+        let resp = unguarded
+            .oneshot(
+                Request::post("/internal/auth/session-liveness/checkpoint")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_ne!(resp.status(), StatusCode::NOT_FOUND);
+    }
+}
