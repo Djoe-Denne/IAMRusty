@@ -34,7 +34,7 @@ patches:
       group: networking.k8s.io
       version: v1
       kind: NetworkPolicy
-      name: default-deny
+      name: allow-plugins-to-lazaret
       namespace: aiforall-gateway
 images:
   - name: aiforall-oodhive-monolith
