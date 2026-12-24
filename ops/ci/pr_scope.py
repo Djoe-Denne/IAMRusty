@@ -107,6 +107,25 @@ def _is_scoped_web_path(path):
     return True
 
 
+def _is_obsidian_doc_path(path):
+    """True for regular documentation/vault files under obsidian/, excluding agent instructions."""
+    if not path:
+        return False
+    parts = path.replace("\\", "/").lower().split("/")
+    if parts[0] != "obsidian" or len(parts) < 2:
+        return False
+    if parts[-1] in {"agents.md", "claude.md", "gemini.md"}:
+        return False
+    if INSTRUCTION_DIRECTORIES.intersection(parts[:-1]):
+        return False
+    return True
+
+
+def _is_docs_only_path(path):
+    """True for ordinary Markdown docs or Obsidian vault files (.manifest.json, notes, canvas, assets)."""
+    return _is_ordinary_markdown(path) or _is_obsidian_doc_path(path)
+
+
 def _regular_blobs(paths, base, tested, root=ROOT):
     for path in paths:
         entries = [git(root, "ls-tree", "-z", revision, "--", path) for revision in (base, tested)]
@@ -116,8 +135,8 @@ def _regular_blobs(paths, base, tested, root=ROOT):
 
 
 def docs_only(paths, base, tested, root=ROOT):
-    """Allow ordinary Markdown, excluding files that can instruct agents."""
-    if not paths or not all(_is_ordinary_markdown(path) for path in paths):
+    """Allow ordinary Markdown and Obsidian vault files, excluding agent instructions."""
+    if not paths or not all(_is_docs_only_path(path) for path in paths):
         return False
     return _regular_blobs(paths, base, tested, root)
 
@@ -162,7 +181,7 @@ def shadow_plan(paths, data, root=ROOT):
         }
 
     for path in paths or (None,):
-        if path and _is_ordinary_markdown(path):
+        if path and _is_docs_only_path(path):
             continue
         if path and _is_scoped_web_path(path):
             web = True

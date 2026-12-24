@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ci_pipeline import fixture_metadata
 import clippy_regressions as clippy_delta
 import pr_scope as scope
@@ -122,9 +123,13 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue(scope.docs_only([
                 guide, "README.md", "docs/fixtures/nested/README.MD",
                 "services/Telegraph/README.md", "obsidian/AI FOR ALL/tasks/story-021.md",
+                "obsidian/AI FOR ALL/.manifest.json",
+                "obsidian/AI FOR ALL/projects/aiforall/map.canvas",
+                "obsidian/AI FOR ALL/_sources/session/inventory.json",
             ], "base", "merge", self.root))
             for paths in ([], [guide, "Cargo.lock"], ["docs/guides/example.rs"],
-                          ["docs/guides/example.md.bak"], [".github/workflows/ci.yml"]):
+                          ["docs/guides/example.md.bak"], [".github/workflows/ci.yml"],
+                          ["extensions/verifier-mv3/manifest.json"]):
                 with self.subTest(paths=paths):
                     self.assertFalse(scope.docs_only(paths, "base", "merge", self.root))
 
@@ -135,6 +140,7 @@ class EvidenceTests(unittest.TestCase):
             ".claude/skills/design/SKILL.md", ".github/copilot-instructions.md",
             ".github/agents/design.md", ".github/instructions/web.md",
             ".github/prompts/design.md", "CLAUDE.md", "web/GEMINI.md",
+            "obsidian/AI FOR ALL/AGENTS.md", "obsidian/AI FOR ALL/.cursor/rule.md",
         )
         with patch.object(scope, "git", return_value=b"100644 blob sha\tfile\0"):
             for path in instruction_paths:
