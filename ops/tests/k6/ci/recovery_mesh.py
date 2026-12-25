@@ -230,7 +230,6 @@ notification_created = ["sentinel-sync-events"]
 events = [{events}]
 [reset_delivery]
 base_url = "{iam}/iam"
-token_file = "/app/reset/token"
 ca_file = "/app/certs/ca.crt"
 client_identity_file = "/app/config/reset.pem"
 [communication.email]
@@ -258,7 +257,7 @@ def attach_mailbox(main, volumes, name):
         {"name": "TELEGRAPH_INVITATION_LANDING_URL", "value": smtp_mailbox.ORIGIN + "/invitations"},
         {"name": "TELEGRAPH__TEMPLATE__RESET_PASSWORD_URL", "value": smtp_mailbox.ORIGIN + "/reset-password"},
     ])
-    for mount, secret, key in (("delivery", "-delivery-private", "key"), ("reset", "-reset-delivery", "token")):
+    for mount, secret, key in (("delivery", "-delivery-private", "key"),):
         volumes.append(secret_volume(mount, name + secret, [key]))
         main["volumeMounts"].append({"name": mount, "mountPath": "/app/" + mount, "readOnly": True})
     items = []
@@ -365,8 +364,7 @@ timeout_seconds = 10
 max_retries = 0
 """
     services = ("telegraph",) if mail_only else COMPANIONS
-    data = {} if mail_only else {"snapshot-key": secrets.token_hex(32),
-                                 "iam-token": campaign.session_replica.internal_service_token}
+    data = {} if mail_only else {"snapshot-key": secrets.token_hex(32)}
     for service in services:
         service_db = database + "_" + service
         campaign.sql(f'CREATE DATABASE "{service_db}";')
@@ -402,7 +400,6 @@ max_retries = 0
             # Fenced cache invalidation + Redis wake keeps CACHE_TTL_SECONDS=15 safe
             # for both immediate grants (Nova) and sub-100 ms revocations.
             env.append({"name": "HIVE_OPENFGA__CACHE_TTL_SECONDS", "value": "15"})
-            env.append(secret_env(name, "HIVE_IAM_SERVICE__API_KEY", "iam-token"))
             env.extend([
                 secret_env(campaign.state["name"] + "-delivery-public", "HIVE_DELIVERY_PUBLIC_KEY", "key"),
                 {"name": "HIVE_VERIFIED_ADDRESS__ORIGIN", "value": iam},

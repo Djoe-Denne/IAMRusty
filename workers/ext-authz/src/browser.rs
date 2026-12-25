@@ -457,7 +457,7 @@ mod tests {
                 )
                 .parse()
                 .unwrap(),
-                HeaderValue::from_static("test-capability"),
+                Some(HeaderValue::from_static("test-capability")),
             ),
             slots: tokio::sync::Semaphore::new(1),
             replay_probe: None,
@@ -530,7 +530,7 @@ mod tests {
                 )
                 .parse()
                 .unwrap(),
-                HeaderValue::from_static("test-capability"),
+                Some(HeaderValue::from_static("test-capability")),
             )
         };
         let live = fallback()
@@ -607,7 +607,7 @@ mod tests {
             fallback: BrowserFallback::new(
                 reqwest::Client::new(),
                 fallback.uri().parse().expect("local fallback URI"),
-                HeaderValue::from_static("test-capability"),
+                Some(HeaderValue::from_static("test-capability")),
             ),
             slots: tokio::sync::Semaphore::new(2),
             replay_probe: Some(Arc::new(move |digest, challenge| {

@@ -789,9 +789,7 @@ impl HiveOutboxUnitOfWorkImpl {
                         &organization_id.to_string(),
                     ))
                 })?;
-            Self::ensure_delete_actor_is_owner(txn, &organization, actor).await?;
-            Self::ensure_no_pending_directory_enrollment(txn, organization_id).await?;
-            let owner_issuer = organization.owner_issuer.ok_or_else(|| {
+            let owner_issuer = organization.owner_issuer.clone().ok_or_else(|| {
                 ApplicationError::Domain(DomainError::invalid_input("EVENT_PRINCIPAL_UNRESOLVED"))
             })?;
             rustycog::permission::PrincipalRef::new(&owner_issuer, organization.owner_user_id)
@@ -800,6 +798,8 @@ impl HiveOutboxUnitOfWorkImpl {
                         "EVENT_PRINCIPAL_UNRESOLVED",
                     ))
                 })?;
+            Self::ensure_delete_actor_is_owner(txn, &organization, actor).await?;
+            Self::ensure_no_pending_directory_enrollment(txn, organization_id).await?;
             let members = organization_members::Entity::find()
                 .filter(organization_members::Column::OrganizationId.eq(organization_id))
                 .lock_exclusive()

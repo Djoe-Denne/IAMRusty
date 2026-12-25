@@ -77,7 +77,7 @@ async fn app(
 
     let token_env = format!("IAM_LINK_FALLBACK_{}", Uuid::new_v4().simple());
     config.session_fallback = Some(SessionFallbackConfig {
-        token_env: token_env.clone(),
+        token_env: Some(token_env.clone()),
         max_connections: 1,
         concurrency: 1,
         spacing_ms: 1,

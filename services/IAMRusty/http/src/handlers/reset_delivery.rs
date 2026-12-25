@@ -18,11 +18,20 @@ use iam_domain::{
 use crate::rate_limit::constant_time_token_eq;
 
 pub struct ResetDeliveryCapability {
-    token: String,
+    token: Option<String>,
     authority: Arc<dyn ResetDeliveryAuthority>,
 }
 
 impl ResetDeliveryCapability {
+    /// Construct a reset-delivery capability authorized exclusively by verified mTLS peer SAN.
+    #[must_use]
+    pub fn new_mtls_only(authority: Arc<dyn ResetDeliveryAuthority>) -> Self {
+        Self {
+            token: None,
+            authority,
+        }
+    }
+
     /// # Errors
     ///
     /// Rejects invalid tokens or reuse of a broader/different capability.
@@ -38,10 +47,19 @@ impl ResetDeliveryCapability {
         if token == broad_token || checkpoint_token == Some(token.as_str()) {
             return Err("reset delivery capability must be dedicated");
         }
-        Ok(Self { token, authority })
+        Ok(Self {
+            token: Some(token),
+            authority,
+        })
     }
 
-    fn authorize(&self, headers: &HeaderMap) -> bool {
+    fn authorize(&self, headers: &HeaderMap, mtls_admitted: bool) -> bool {
+        if mtls_admitted {
+            return true;
+        }
+        let Some(expected) = self.token.as_deref() else {
+            return false;
+        };
         let mut values = headers.get_all(RESET_DELIVERY_TOKEN_HEADER).iter();
         let Some(first) = values.next() else {
             return false;
@@ -49,17 +67,18 @@ impl ResetDeliveryCapability {
         if values.next().is_some() {
             return false;
         }
-        constant_time_token_eq(first.as_bytes(), self.token.as_bytes())
+        constant_time_token_eq(first.as_bytes(), expected.as_bytes())
     }
 }
 
 pub async fn claim(
     Extension(capability): Extension<Option<Arc<ResetDeliveryCapability>>>,
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     request: Result<Json<ResetDeliveryClaim>, JsonRejection>,
 ) -> Result<Json<ResetDeliveryGrant>, StatusCode> {
     let capability = capability
-        .filter(|cap| cap.authorize(&headers))
+        .filter(|cap| cap.authorize(&headers, admitted.is_some()))
         .ok_or(StatusCode::FORBIDDEN)?;
     let Json(request) = request.map_err(|_| StatusCode::BAD_REQUEST)?;
     let granted = tokio::time::timeout(
@@ -76,11 +95,12 @@ pub async fn claim(
 
 pub async fn complete(
     Extension(capability): Extension<Option<Arc<ResetDeliveryCapability>>>,
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     request: Result<Json<ResetDeliveryCompletion>, JsonRejection>,
 ) -> Result<Json<ResetDeliveryResult>, StatusCode> {
     let capability = capability
-        .filter(|cap| cap.authorize(&headers))
+        .filter(|cap| cap.authorize(&headers, admitted.is_some()))
         .ok_or(StatusCode::FORBIDDEN)?;
     let Json(request) = request.map_err(|_| StatusCode::BAD_REQUEST)?;
     let retry = tokio::time::timeout(

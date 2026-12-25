@@ -1033,7 +1033,9 @@ pub struct AppConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionFallbackConfig {
-    pub token_env: String,
+    /// Optional legacy token env var name (ignored/omitted under mTLS-only admission).
+    #[serde(default)]
+    pub token_env: Option<String>,
     pub max_connections: u32,
     pub concurrency: usize,
     pub spacing_ms: u64,

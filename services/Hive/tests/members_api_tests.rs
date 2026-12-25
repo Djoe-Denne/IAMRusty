@@ -102,7 +102,7 @@ async fn add_member_happy_path_by_owner() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
         .await
@@ -369,7 +369,7 @@ async fn remove_member_happy_path_by_owner() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
         .await
@@ -444,16 +444,22 @@ async fn write_member_cannot_escalate_or_remove_privileged_members_while_admin_c
     )
     .await
     .unwrap();
-    for actor in [writer_id, admin_id] {
-        openfga
-            .allow(
-                common::browser_subject(actor),
-                Permission::Write,
-                ResourceRef::new("organization", org.id),
-            )
-            .await
-            .expect("grant organization write");
-    }
+    openfga
+        .allow(
+            common::browser_subject(writer_id),
+            Permission::Write,
+            ResourceRef::new("organization", org.id),
+        )
+        .await
+        .expect("grant organization write");
+    openfga
+        .allow(
+            common::browser_subject(admin_id),
+            Permission::Admin,
+            ResourceRef::new("organization", org.id),
+        )
+        .await
+        .expect("grant organization admin");
 
     for protected in [owner_id, admin_id] {
         let target_url = format!(

@@ -31,11 +31,15 @@ pub struct DirectoryEnrollmentHttpConfig {
     pub hive_client_san: String,
     /// SHA-256 of the dedicated client leaf DER, in unpadded base64url.
     pub hive_client_leaf_sha256: String,
-    /// File containing the separate purpose-bound close credential.
-    pub token_file: String,
-    /// Separate credential required to read current link evidence.
+    /// Optional legacy credential file path (ignored under mTLS-only admission).
+    #[serde(default)]
+    pub token_file: Option<String>,
+    /// Optional legacy link credential file path (ignored under mTLS-only admission).
     #[serde(default)]
     pub link_token_file: Option<String>,
+    /// Enable the confirmed-link lookup route without any static bearer header.
+    #[serde(default)]
+    pub link_enabled: bool,
 }
 
 #[cfg(test)]
@@ -56,8 +60,9 @@ mod tests {
         let peer = DirectoryEnrollmentHttpConfig {
             hive_client_san: "hive-enrollment.example.invalid".into(),
             hive_client_leaf_sha256: "fixture".into(),
-            token_file: "fixture-token".into(),
+            token_file: None,
             link_token_file: None,
+            link_enabled: true,
         };
         assert_eq!(
             DirectoryEnrollmentConfig {

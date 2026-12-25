@@ -71,17 +71,19 @@ pub struct HttpResetDeliveryGate {
     client: Client,
     claim_url: Url,
     complete_url: Url,
-    token: HeaderValue,
+    token: Option<HeaderValue>,
 }
 
 impl HttpResetDeliveryGate {
     /// Build a client bound to the configured IAM origin and API prefix.
     ///
+    /// When `token` is `None`, the caller must supply mTLS client identity and CA PEM.
+    ///
     /// # Errors
-    /// Returns an error for an invalid origin, capability, CA or HTTP client.
+    /// Returns an error for an invalid origin, capability, CA, identity or HTTP client.
     pub fn new(
         base_url: &str,
-        token: &str,
+        token: Option<&str>,
         ca_pem: Option<&[u8]>,
         identity_pem: Option<&[u8]>,
     ) -> Result<Self, DomainError> {
@@ -92,13 +94,22 @@ impl HttpResetDeliveryGate {
             || base.password().is_some()
             || base.query().is_some()
             || base.fragment().is_some()
-            || token.len() < 32
-            || !token.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return Err(authority_unavailable());
         }
-        let mut token = HeaderValue::from_str(token).map_err(|_| authority_unavailable())?;
-        token.set_sensitive(true);
+        let token = if let Some(raw) = token {
+            if raw.len() < 32 || !raw.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return Err(authority_unavailable());
+            }
+            let mut hv = HeaderValue::from_str(raw).map_err(|_| authority_unavailable())?;
+            hv.set_sensitive(true);
+            Some(hv)
+        } else {
+            if ca_pem.is_none() || identity_pem.is_none() {
+                return Err(authority_unavailable());
+            }
+            None
+        };
 
         let prefix = base.path().trim_end_matches('/').to_owned();
         base.set_path(&format!("{prefix}{RESET_DELIVERY_CLAIM_PATH}"));
@@ -130,10 +141,11 @@ impl HttpResetDeliveryGate {
         url: &Url,
         body: &T,
     ) -> Result<R, DomainError> {
-        let response = self
-            .client
-            .post(url.clone())
-            .header(RESET_DELIVERY_TOKEN_HEADER, self.token.clone())
+        let mut req = self.client.post(url.clone());
+        if let Some(token) = &self.token {
+            req = req.header(RESET_DELIVERY_TOKEN_HEADER, token.clone());
+        }
+        let response = req
             .json(body)
             .send()
             .await
@@ -198,18 +210,21 @@ mod tests {
             "https://iam.example.test/iam?parameter=value",
             "not-a-url",
         ] {
-            assert!(HttpResetDeliveryGate::new(url, FIXTURE_CAPABILITY, None, None).is_err());
+            assert!(HttpResetDeliveryGate::new(url, Some(FIXTURE_CAPABILITY), None, None).is_err());
         }
         assert!(HttpResetDeliveryGate::new(
             "https://iam.example.test/iam",
-            "too-short",
+            Some("too-short"),
             None,
             None
         )
         .is_err());
+        assert!(
+            HttpResetDeliveryGate::new("https://iam.example.test/iam", None, None, None).is_err()
+        );
         assert!(HttpResetDeliveryGate::new(
             "https://iam.example.test/iam",
-            FIXTURE_CAPABILITY,
+            Some(FIXTURE_CAPABILITY),
             None,
             Some(b"invalid fixture PEM"),
         )

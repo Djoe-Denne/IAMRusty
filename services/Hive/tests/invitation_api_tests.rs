@@ -152,7 +152,7 @@ async fn create_invitation_happy_path_persists_a_pending_row() {
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
-    allow_organization_write(&openfga, owner_id, organization.id).await;
+    allow_organization_admin(&openfga, owner_id, organization.id).await;
 
     let short_id = &Uuid::new_v4().to_string()[..8];
     let email = format!("invite-{short_id}@example.test");
@@ -333,7 +333,7 @@ async fn cancel_pending_invitation_persists_cancelled_state_through_live_route()
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
-    allow_organization_write(&openfga, owner_id, organization.id).await;
+    allow_organization_admin(&openfga, owner_id, organization.id).await;
 
     let invitation = DbFixtures::organization_invitation()
         .organization_id(organization.id)
@@ -443,7 +443,7 @@ async fn invitation_validation_and_invalid_role_do_not_persist_rows() {
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
-    allow_organization_write(&openfga, owner_id, organization.id).await;
+    allow_organization_admin(&openfga, owner_id, organization.id).await;
 
     let invalid_email = client
         .post(format!(
@@ -1131,7 +1131,7 @@ async fn outbox_failure_rolls_back_invitation_creation_then_succeeds_after_resto
     let db = fixture.db();
     let owner = Uuid::new_v4();
     let org = DbFixtures::create_org_with_owner(&db, owner).await.unwrap();
-    allow_organization_write(&openfga, owner, org.id).await;
+    allow_organization_admin(&openfga, owner, org.id).await;
     let email = format!("atomic-{}@example.test", &Uuid::new_v4().to_string()[..8]);
 
     db.execute_unprepared(
@@ -1258,7 +1258,7 @@ async fn expired_pending_reissues_and_duplicate_roles_deduplicate_across_http_sq
     let db = fixture.db();
     let owner = Uuid::new_v4();
     let org = DbFixtures::create_org_with_owner(&db, owner).await.unwrap();
-    allow_organization_write(&openfga, owner, org.id).await;
+    allow_organization_admin(&openfga, owner, org.id).await;
     let email = format!("reissue-{}@example.test", &Uuid::new_v4().to_string()[..8]);
 
     let expired = DbFixtures::organization_invitation()

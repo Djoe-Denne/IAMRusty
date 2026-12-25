@@ -78,7 +78,7 @@ spec:
             - name: DATABASE_URL
               valueFrom: {secretKeyRef: {name: "{{ $v.name }}-iam-env", key: DATABASE_URL}}
             {{- if $v.ciEnabled }}
-            {{- range $key := list "K6_IAM_CHECKPOINT_TOKEN" "K6_IAM_FALLBACK_TOKEN" "IAM_BROWSER__CHALLENGE_KEY" "IAM_BROWSER__CHALLENGE_GENERATION" "IAM_BROWSER__REPLAY_DSN" }}
+            {{- range $key := list "IAM_BROWSER__CHALLENGE_KEY" "IAM_BROWSER__CHALLENGE_GENERATION" "IAM_BROWSER__REPLAY_DSN" }}
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: "{{ $v.name }}-iam-env", key: {{ $key }}}}
             {{- end }}
@@ -94,9 +94,7 @@ spec:
             {{- if $v.mailEnabled }}
             - name: IAM_DELIVERY_PUBLIC_KEY
               valueFrom: {secretKeyRef: {name: "{{ $v.name }}-delivery-public", key: key}}
-            - {name: IAM_RESET_DELIVERY_TOKEN_FILE, value: /app/reset/token}
-            - name: IAM_INTERNAL_TELEGRAPH_SAN
-              valueFrom: {secretKeyRef: {name: "{{ $v.name }}-iam-env", key: IAM_INTERNAL_TELEGRAPH_SAN}}
+            - {name: IAM_INTERNAL_TELEGRAPH_SAN, valueFrom: {secretKeyRef: {name: "{{ $v.name }}-iam-env", key: IAM_INTERNAL_TELEGRAPH_SAN}}}
             {{- end }}
             {{- end }}
             - {name: PGSSLMODE, value: verify-full}
@@ -145,10 +143,6 @@ spec:
         {{- if and $v.ciEnabled (eq $role "iam") }}
         - name: admission
           secret: {secretName: "{{ $v.name }}-admission-iam", defaultMode: 0440}
-        {{- end }}
-        {{- if and $v.ciEnabled $v.mailEnabled (eq $role "iam") }}
-        - name: reset
-          secret: {secretName: "{{ $v.name }}-reset-delivery", defaultMode: 0440}
         {{- end }}
         - name: config
           {{- if eq $role "envoy" }}

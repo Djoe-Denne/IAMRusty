@@ -55,8 +55,9 @@ pub struct DirectoryEnrollmentHttpConfig {
     pub identity_file: String,
     /// PEM trust roots for IAM; public web trust roots are not used.
     pub iam_ca_file: String,
-    /// File with the purpose-specific credential shared only with IAM.
-    pub token_file: String,
+    /// Optional legacy credential file path (omitted under mTLS-only admission).
+    #[serde(default)]
+    pub token_file: Option<String>,
     /// Separate token for IAM's current-link lookup.
     #[serde(default)]
     pub link_token_file: Option<String>,

@@ -73,11 +73,11 @@ spec:
             - {name: EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE, value: /app/replica/workload.pem}
             - {name: EXT_AUTHZ_BROWSER_ORIGIN, value: "https://127.0.0.1:18443"}
-            {{- range $key := list "EXT_AUTHZ_RESERVED_FALLBACK_URL" "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN" "EXT_AUTHZ_BROWSER_CHALLENGE_KEY" "EXT_AUTHZ_BROWSER_CHALLENGE_GENERATION" "EXT_AUTHZ_BROWSER_REPLAY_DSN" "EXT_AUTHZ_BROWSER_GATEWAY_CERT_SHA256" }}
+            {{- range $key := list "EXT_AUTHZ_RESERVED_FALLBACK_URL" "EXT_AUTHZ_BROWSER_CHALLENGE_KEY" "EXT_AUTHZ_BROWSER_CHALLENGE_GENERATION" "EXT_AUTHZ_BROWSER_REPLAY_DSN" "EXT_AUTHZ_BROWSER_GATEWAY_CERT_SHA256" }}
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: {{ $key }}}}
             {{- end }}
-            {{- range $key := list "EXT_AUTHZ_REPLICA_DSN" "EXT_AUTHZ_REPLICA_GENERATION" "EXT_AUTHZ_CHECKPOINT_URL" "EXT_AUTHZ_CHECKPOINT_TOKEN" }}
+            {{- range $key := list "EXT_AUTHZ_REPLICA_DSN" "EXT_AUTHZ_REPLICA_GENERATION" "EXT_AUTHZ_CHECKPOINT_URL" }}
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: {{ $key }}}}
             {{- end }}

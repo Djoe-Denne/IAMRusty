@@ -15,8 +15,6 @@ class DirectoryMaterial:
         self.run = run
         self.fence_san = names["hive-fence"][0].removeprefix("DNS:")
         self.directory = names["directory"][0].removeprefix("DNS:")
-        self.close = secrets.token_urlsafe(32)
-        self.link = secrets.token_urlsafe(32)
         self.control = secrets.token_urlsafe(32)
         self.access = secrets.token_urlsafe(32)
         self.content = secrets.token_urlsafe(32)
@@ -36,12 +34,10 @@ enabled = true
 [directory_enrollment.http]
 hive_client_san = "{self.fence_san}"
 hive_client_leaf_sha256 = "{fingerprint}"
-token_file = "/app/config/close-token"
-link_token_file = "/app/config/link-token"
+link_enabled = true
 """
         for name in ("k6.toml", "development.toml"):
             files[name] += config
-        files.update({"close-token": self.close, "link-token": self.link})
 
     def hive(self, base):
         config = f"""
@@ -52,8 +48,6 @@ provisioning = true
 origin = "https://iam.{NS}.svc.cluster.local:8443"
 iam_ca_file = "/app/certs/ca.crt"
 identity_file = "/app/config/fence.pem"
-token_file = "/app/config/close-token"
-link_token_file = "/app/config/link-token"
 timeout_seconds = 6
 [directory_enrollment.work_connect]
 origin = "https://{self.directory}:8443"
@@ -65,7 +59,7 @@ client_leaf_sha256 = {list(self.pin("manifesto-access"))}
 token_sha256 = {list(sha256(self.access.encode("ascii")).digest())}
 custody_token_sha256 = {list(sha256(self.content.encode("ascii")).digest())}
 """
-        return {"k6.toml": base + config, "close-token": self.close, "link-token": self.link,
+        return {"k6.toml": base + config,
                 "control-token": self.control, "fence.pem": self.identity("hive-fence"),
                 "control.pem": self.identity("hive-provisioning")}
 

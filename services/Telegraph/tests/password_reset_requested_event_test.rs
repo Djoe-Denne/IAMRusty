@@ -863,7 +863,7 @@ async fn observe_composed_recovery() -> anyhow::Result<()> {
     let base_url = format!("https://{address}/iam");
     telegraph.reset_delivery = Some(telegraph_configuration::ResetDeliveryConfig {
         base_url: base_url.clone(),
-        token_file,
+        token_file: Some(token_file),
         ca_file: Some(cert_file),
         client_identity_file: None,
     });

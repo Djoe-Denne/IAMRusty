@@ -149,7 +149,6 @@ def shard_needs_browser(catalog, shard=None):
     return any(case in campaign_browser.CASES for case in shard_cases(catalog, shard))
 RESERVED_FALLBACK = """
 [session_fallback]
-token_env = "K6_IAM_FALLBACK_TOKEN"
 max_connections = 4
 concurrency = 4
 spacing_ms = 25
@@ -1170,10 +1169,8 @@ class Campaign:
             self.secret(self.state["name"] + "-" + role + "-tls", {
                 "ca.crt": ca, "ca-bundle.crt": (root / "ca-bundle.crt").read_bytes(),
                 leaf + ".crt": (root / (leaf + ".crt")).read_bytes(), leaf + ".key": (root / (leaf + ".key")).read_bytes()})
-        iam_config = ('session_checkpoint_token_env = "K6_IAM_CHECKPOINT_TOKEN"\n'
-                      'totp_key_file = "/app/config/totp.key"\n'
+        iam_config = ('totp_key_file = "/app/config/totp.key"\n'
                       f'work_administration_hive_san = "{pki.mesh_hostname(self.state["run_id"], "hive")}"\n'
-                      f'internal_service_token = "{replica.internal_service_token}"\n'
                       + configs["iam"] + RESERVED_FALLBACK)
         if companions:
             peer = pki.identities(self.state["run_id"], companion_mesh=True).get("hive-address")

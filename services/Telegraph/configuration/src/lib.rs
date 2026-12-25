@@ -78,8 +78,9 @@ pub struct TelegraphConfig {
 pub struct ResetDeliveryConfig {
     /// Verified IAM base URL including its API prefix, normally `/iam`.
     pub base_url: String,
-    /// Mounted file containing the reset-delivery capability.
-    pub token_file: std::path::PathBuf,
+    /// Optional legacy file containing the reset-delivery capability (omitted under mTLS-only admission).
+    #[serde(default)]
+    pub token_file: Option<std::path::PathBuf>,
     /// Optional PEM root certificate for the private IAM origin.
     #[serde(default)]
     pub ca_file: Option<std::path::PathBuf>,

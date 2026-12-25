@@ -1,4 +1,4 @@
-//! Standalone-only RPC; TLS peer and action credential are both mandatory.
+//! Standalone-only RPC; authenticated strictly by pinned TLS 1.3 peer leaf certificate.
 
 use axum::{
     extract::{DefaultBodyLimit, Extension, FromRequest, Request},
@@ -14,13 +14,11 @@ use iam_domain::port::directory_enrollment::{
 };
 use rustycog::http::PeerClientCertificate;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use x509_parser::extensions::GeneralName;
 
-use crate::rate_limit::constant_time_token_eq;
+use crate::{has_static_s2s_header, rate_limit::constant_time_token_eq};
 
-const TOKEN_HEADER: &str = "x-iam-directory-enrollment-token";
-const LINK_HEADER: &str = "x-iam-directory-link-token";
 const LINK_PATH: &str = "/internal/directory-enrollment/v1/confirmed-link";
 const CLOSE_PATH: &str = "/internal/directory-enrollment/v1/close-s01";
 const MAX_BODY: usize = 512;
@@ -34,8 +32,7 @@ pub struct DirectoryEnrollment {
 struct EnrollmentPeer {
     san: String,
     leaf_sha256: [u8; 32],
-    token: String,
-    link_token: Option<String>,
+    link_enabled: bool,
     fence: Arc<dyn DirectoryEnrollmentFence>,
 }
 
@@ -61,32 +58,10 @@ impl DirectoryEnrollment {
                 {
                     return Err("Directory enrollment requires its own verified Hive DNS SAN");
                 }
-                let token = read_token(&http.token_file)?;
-                if constant_time_token_eq(
-                    token.as_bytes(),
-                    config.internal_service_token.trim().as_bytes(),
-                ) {
-                    return Err("Directory enrollment requires its own workload credential");
-                }
-                let link_token = http
-                    .link_token_file
-                    .as_deref()
-                    .map(read_token)
-                    .transpose()?;
-                if link_token.as_ref().is_some_and(|key| {
-                    constant_time_token_eq(key.as_bytes(), token.as_bytes())
-                        || constant_time_token_eq(
-                            key.as_bytes(),
-                            config.internal_service_token.trim().as_bytes(),
-                        )
-                }) {
-                    return Err("Directory evidence requires an independent credential");
-                }
                 Ok(Arc::new(EnrollmentPeer {
                     san: san.clone(),
                     leaf_sha256: decode_pin(&http.hive_client_leaf_sha256)?,
-                    token,
-                    link_token,
+                    link_enabled: http.link_enabled || http.link_token_file.is_some(),
                     fence: fence.clone(),
                 }))
             })
@@ -97,7 +72,7 @@ impl DirectoryEnrollment {
     pub(crate) fn standalone_router(&self) -> Router {
         let router = Router::new();
         if let Some(peer) = &self.peer {
-            let router = if peer.link_token.is_some() {
+            let router = if peer.link_enabled {
                 router.route(
                     LINK_PATH,
                     post(link)
@@ -160,45 +135,16 @@ pub fn valid_dns_name(san: &str) -> bool {
         })
 }
 
-fn read_token(path: &str) -> Result<String, &'static str> {
-    let mut raw = String::new();
-    File::open(path)
-        .and_then(|file| file.take(259).read_to_string(&mut raw))
-        .map_err(|_| "Directory enrollment credential unavailable")?;
-    let token = raw.trim_end_matches(['\r', '\n']);
-    if raw.len() > 258
-        || !(32..=256).contains(&token.len())
-        || !token.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err("Invalid directory enrollment credential");
-    }
-    Ok(token.to_owned())
-}
-
-fn authorize(
-    peer: &EnrollmentPeer,
-    request: &Request,
-    name: &str,
-    credential: &str,
-) -> Result<(), StatusCode> {
+fn authorize(peer: &EnrollmentPeer, request: &Request) -> Result<(), StatusCode> {
     let headers = request.headers();
     if headers.contains_key(header::AUTHORIZATION)
         || headers.contains_key(header::COOKIE)
         || headers.contains_key(header::ORIGIN)
-        || headers.contains_key("x-iam-internal-token")
-        || headers.contains_key(if name == LINK_HEADER {
-            TOKEN_HEADER
-        } else {
-            LINK_HEADER
-        })
-        || headers.get_all(name).iter().count() != 1
+        || has_static_s2s_header(headers)
         || !request
             .extensions()
             .get::<PeerClientCertificate>()
             .is_some_and(|certificate| matches_peer(&certificate.der, peer))
-        || !headers
-            .get(name)
-            .is_some_and(|value| constant_time_token_eq(value.as_bytes(), credential.as_bytes()))
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -212,8 +158,10 @@ async fn link(
     Extension(peer): Extension<Arc<EnrollmentPeer>>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    let credential = peer.link_token.as_deref().ok_or(StatusCode::FORBIDDEN)?;
-    authorize(&peer, &request, LINK_HEADER, credential)?;
+    if !peer.link_enabled {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    authorize(&peer, &request)?;
     let Json(lookup) =
         tokio::time::timeout(BODY_TIMEOUT, Json::<LinkLookup>::from_request(request, &()))
             .await
@@ -231,7 +179,7 @@ async fn close(
     Extension(peer): Extension<Arc<EnrollmentPeer>>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    authorize(&peer, &request, TOKEN_HEADER, &peer.token)?;
+    authorize(&peer, &request)?;
     let Json(intent) =
         tokio::time::timeout(BODY_TIMEOUT, Json::<CloseS01>::from_request(request, &()))
             .await

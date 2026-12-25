@@ -24,7 +24,7 @@ const IAM_INTERNAL_CREDENTIAL_REF: &str = "iam-internal-token";
 pub struct HttpIamOrganizationSignerClient {
     base_url: String,
     credential_ref: String,
-    workload: Arc<dyn WorkloadIdentity>,
+    workload: Option<Arc<dyn WorkloadIdentity>>,
     client: Client,
 }
 
@@ -56,6 +56,70 @@ impl HttpIamOrganizationSignerClient {
         )
     }
 
+    /// Build an mTLS-only client using the service's TLS certificate and trust roots,
+    /// omitting any static `x-iam-internal-token` header.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError`] if the origin is not HTTPS or TLS material cannot be loaded.
+    pub fn from_mtls(
+        base_url: impl AsRef<str>,
+        cert_path: &str,
+        key_path: &str,
+        ca_path: &str,
+        timeout_seconds: u64,
+    ) -> Result<Self, DomainError> {
+        let base_url = base_url.as_ref().trim_end_matches('/').to_string();
+        if !base_url.starts_with("https://") {
+            return Err(DomainError::external_service_error(
+                "iam_service",
+                "mTLS organization signer client requires an https:// base_url",
+            ));
+        }
+        let mut pem = std::fs::read(cert_path)
+            .map_err(|_| DomainError::external_service_error("iam_service", "missing TLS cert"))?;
+        pem.push(b'\n');
+        pem.extend(
+            std::fs::read(key_path).map_err(|_| {
+                DomainError::external_service_error("iam_service", "missing TLS key")
+            })?,
+        );
+        let identity = reqwest::Identity::from_pem(&pem).map_err(|_| {
+            DomainError::external_service_error("iam_service", "invalid TLS identity")
+        })?;
+        let ca = std::fs::read(ca_path)
+            .map_err(|_| DomainError::external_service_error("iam_service", "missing TLS CA"))?;
+        let roots = reqwest::Certificate::from_pem_bundle(&ca)
+            .map_err(|_| DomainError::external_service_error("iam_service", "invalid TLS CA"))?;
+        if roots.is_empty() {
+            return Err(DomainError::external_service_error(
+                "iam_service",
+                "empty TLS CA bundle",
+            ));
+        }
+        let mut builder = Client::builder()
+            .use_rustls_tls()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_built_in_root_certs(false)
+            .identity(identity)
+            .timeout(Duration::from_secs(timeout_seconds))
+            .user_agent("Hive/iam-signer/1.0");
+        for root in roots {
+            builder = builder.add_root_certificate(root);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| DomainError::external_service_error("iam_service", &e.to_string()))?;
+        Ok(Self {
+            base_url,
+            credential_ref: String::new(),
+            workload: None,
+            client,
+        })
+    }
+
     /// # Errors
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
@@ -73,7 +137,7 @@ impl HttpIamOrganizationSignerClient {
         Ok(Self {
             base_url: base_url.as_ref().trim_end_matches('/').to_string(),
             credential_ref: credential_ref.into(),
-            workload,
+            workload: Some(workload),
             client,
         })
     }
@@ -94,14 +158,16 @@ impl HttpIamOrganizationSignerClient {
         T: DeserializeOwned + Send,
         B: Serialize + Send + Sync,
     {
-        let cred = self.workload.resolve(&self.credential_ref).await?;
         let url = format!("{}{path}", self.base_url);
         debug!(%url, "IAM organization signer RPC");
         let mut req = self
             .client
             .post(&url)
-            .header("x-iam-internal-token", &cred.secret)
             .header(reqwest::header::CONTENT_TYPE, "application/json");
+        if let Some(workload) = &self.workload {
+            let cred = workload.resolve(&self.credential_ref).await?;
+            req = req.header("x-iam-internal-token", &cred.secret);
+        }
         if let Some(b) = body {
             req = req.json(b);
         }

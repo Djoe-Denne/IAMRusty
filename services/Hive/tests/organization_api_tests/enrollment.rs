@@ -350,7 +350,7 @@ async fn both_pending_enrollment_phases_refuse_deletion_without_writer_effects()
         openfga
             .allow(
                 common::browser_subject(owner),
-                Permission::Admin,
+                Permission::Owner,
                 ResourceRef::new("organization", org.id),
             )
             .await

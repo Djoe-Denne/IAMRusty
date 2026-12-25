@@ -20,6 +20,7 @@ pub struct SyncEventHandler {
     ledger: Arc<dyn EventLedger>,
     fga: OpenFgaWriteClient,
     ordered: Option<Arc<Ordered>>,
+    require_ordered: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +40,16 @@ impl SyncEventHandler {
             ledger,
             fga,
             ordered: None,
+            require_ordered: true,
         }
+    }
+
+    /// Explicitly opt out of the ordered-journal requirement for isolated
+    /// translator test fixtures that do not boot the durable recovery worker.
+    #[must_use]
+    pub const fn allow_unordered_for_tests(mut self) -> Self {
+        self.require_ordered = false;
+        self
     }
 
     /// The live worker requires both writer capabilities. Existing translator
@@ -158,8 +168,7 @@ impl SyncEventHandler {
         if !unbound_authorization(event_type, raw) {
             return Ok(());
         }
-        #[cfg(not(test))]
-        if self.ordered.is_none() {
+        if self.require_ordered && self.ordered.is_none() {
             self.fail_delivery(event_id, "JOURNAL_UNAVAILABLE").await;
             return Err(ServiceError::infrastructure("JOURNAL_UNAVAILABLE"));
         }
@@ -532,7 +541,8 @@ mod tests {
             vec![Arc::new(ManifestoTranslator::new())],
             ledger.clone(),
             fga,
-        );
+        )
+        .allow_unordered_for_tests();
         (handler, ledger)
     }
 

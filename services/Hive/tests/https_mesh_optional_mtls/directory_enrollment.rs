@@ -100,7 +100,7 @@ fn configuration(pki: &TestPki, files: &Path, token: &str, origin: String) -> Ap
         link_token_file: None,
         identity_file: identity.to_string_lossy().into_owned(),
         iam_ca_file: pki.client_ca_path.clone(),
-        token_file: token_file.to_string_lossy().into_owned(),
+        token_file: Some(token_file.to_string_lossy().into_owned()),
         timeout_seconds: 3,
     });
     config
@@ -118,7 +118,7 @@ fn enrollment_rejects_an_oversized_identity_before_parsing() {
         link_token_file: None,
         identity_file: oversized.to_string_lossy().into_owned(),
         iam_ca_file: String::new(),
-        token_file: String::new(),
+        token_file: None,
         timeout_seconds: 3,
     });
     assert_eq!(

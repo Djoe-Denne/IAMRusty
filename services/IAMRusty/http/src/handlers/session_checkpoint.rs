@@ -22,13 +22,26 @@ const WRITE_BUDGET: Duration = Duration::from_millis(300);
 type MarkerWrite = Pin<Box<dyn Future<Output = bool> + Send>>;
 
 pub struct SessionCheckpoint {
-    token: String,
+    token: Option<String>,
     next_dispatch: Mutex<Instant>,
     writer: Box<dyn Fn(Uuid) -> MarkerWrite + Send + Sync>,
     capacity: Semaphore,
 }
 
 impl SessionCheckpoint {
+    /// Construct a checkpoint lane authorized exclusively by verified mTLS peer SAN.
+    pub fn new_mtls_only<F, W>(writer: W) -> Self
+    where
+        F: Future<Output = bool> + Send + 'static,
+        W: Fn(Uuid) -> F + Send + Sync + 'static,
+    {
+        Self {
+            token: None,
+            next_dispatch: Mutex::new(Instant::now()),
+            writer: Box::new(move |challenge| Box::pin(writer(challenge))),
+            capacity: Semaphore::new(2),
+        }
+    }
     /// # Errors
     ///
     /// Returns an error when the checkpoint token is invalid or is also the
@@ -49,7 +62,7 @@ impl SessionCheckpoint {
             return Err("checkpoint capability must contain at least 32 visible ASCII bytes");
         }
         Ok(Self {
-            token,
+            token: Some(token),
             next_dispatch: Mutex::new(Instant::now()),
             writer: Box::new(move |challenge| Box::pin(writer(challenge))),
             capacity: Semaphore::new(2),
@@ -78,22 +91,25 @@ pub struct CheckpointRequest {
 
 pub async fn session_checkpoint(
     Extension(checkpoint): Extension<Option<Arc<SessionCheckpoint>>>,
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     request: Result<Json<CheckpointRequest>, JsonRejection>,
 ) -> StatusCode {
     let Some(checkpoint) = checkpoint else {
         return StatusCode::FORBIDDEN;
     };
-    let mut values = headers.get_all("x-iam-checkpoint-token").iter();
-    let Some(first) = values.next() else {
-        return StatusCode::FORBIDDEN;
-    };
-    if values.next().is_some() {
-        return StatusCode::FORBIDDEN;
-    }
-    let presented = first.as_bytes();
-    if !constant_time_token_eq(presented, checkpoint.token.as_bytes()) {
-        return StatusCode::FORBIDDEN;
+    if admitted.is_none() {
+        let Some(expected) = checkpoint.token.as_deref() else {
+            return StatusCode::FORBIDDEN;
+        };
+        let mut values = headers.get_all("x-iam-checkpoint-token").iter();
+        let Some(first) = values.next() else {
+            return StatusCode::FORBIDDEN;
+        };
+        if values.next().is_some() || !constant_time_token_eq(first.as_bytes(), expected.as_bytes())
+        {
+            return StatusCode::FORBIDDEN;
+        }
     }
     let Ok(Json(request)) = request else {
         return StatusCode::BAD_REQUEST;
@@ -166,6 +182,7 @@ mod tests {
         );
         let result = session_checkpoint(
             Extension(Some(checkpoint.clone())),
+            None,
             headers,
             Ok(Json(CheckpointRequest {
                 challenge: Uuid::new_v4(),
@@ -196,6 +213,7 @@ mod tests {
         );
         let result = session_checkpoint(
             Extension(Some(checkpoint)),
+            None,
             headers,
             Ok(Json(CheckpointRequest {
                 challenge: Uuid::new_v4(),

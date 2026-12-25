@@ -35,7 +35,7 @@ async fn member_role_update_happy_path_keeps_the_membership() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", organization.id),
         )
         .await
@@ -103,7 +103,7 @@ async fn invalid_member_role_does_not_mutate_the_existing_member() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", organization.id),
         )
         .await
@@ -185,7 +185,7 @@ async fn hive_membership_and_projection_preserve_target_issuer() {
         let token = same_user;
         let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), same_user).await.unwrap();
         let resource = ResourceRef::new("organization", organization.id);
-        for permission in [Permission::Write, Permission::Read] {
+        for permission in [Permission::Admin, Permission::Read] {
         openfga.allow(common::browser_subject(same_user), permission, resource).await.unwrap();
         }
         let alpha = "https://alpha.example/iam";

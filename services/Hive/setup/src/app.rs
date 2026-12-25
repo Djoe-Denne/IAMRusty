@@ -969,6 +969,19 @@ pub(crate) fn resolve_iam_signer_client(
     if let Some(client) = injected {
         return Ok((client, true));
     }
+    if config.server.tls_enabled
+        && !config.server.tls_client_ca_path.trim().is_empty()
+        && config.iam_service.base_url.starts_with("https://")
+    {
+        let http = Arc::new(HttpIamOrganizationSignerClient::from_mtls(
+            &config.iam_service.base_url,
+            &config.server.tls_cert_path,
+            &config.server.tls_key_path,
+            &config.server.tls_client_ca_path,
+            config.iam_service.timeout_seconds,
+        )?) as IamSignerClient;
+        return Ok((http, false));
+    }
     let iam_workload = compose_workload_identity(
         config.iam_service.workload.as_ref(),
         &config.iam_service.api_key,

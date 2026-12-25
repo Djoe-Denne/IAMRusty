@@ -199,7 +199,7 @@ mod tests {
         let mut config = AppConfig {
             browser,
             session_fallback: Some(crate::SessionFallbackConfig {
-                token_env: "FIXTURE_FALLBACK_TOKEN".into(),
+                token_env: Some("FIXTURE_FALLBACK_TOKEN".into()),
                 max_connections: 1,
                 concurrency: 1,
                 spacing_ms: 1,

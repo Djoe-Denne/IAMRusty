@@ -52,7 +52,7 @@ fn client_config(pki: &TestPki, origin: &str, token: &str, files: &std::path::Pa
         origin: origin.into(),
         identity_file: pki.client_cert_path.clone(),
         iam_ca_file: pki.client_ca_path.clone(),
-        token_file: write_pem(&files.join("close"), &credential()),
+        token_file: Some(write_pem(&files.join("close"), &credential())),
         link_token_file: Some(write_pem(&files.join("link"), &credential())),
         timeout_seconds: 3,
     });
@@ -111,7 +111,7 @@ async fn control_requires_distinct_credentials_and_interprets_only_closed_replie
         .http
         .as_mut()
         .unwrap()
-        .token_file = config.directory_enrollment.work_connect.unwrap().token_file;
+        .token_file = Some(config.directory_enrollment.work_connect.unwrap().token_file);
     assert!(HttpDirectory::from_config(&reused).is_err());
     let router = Router::new()
         .route("/health", get(|| async { "ok" }))

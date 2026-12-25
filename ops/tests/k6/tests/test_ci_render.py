@@ -66,12 +66,10 @@ class CiRenderTests(unittest.TestCase):
                 env = {entry["name"]: entry for entry in main["env"]}
                 self.assertEqual(env["IAM_DELIVERY_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"],
                                  {"name": prefix + "-delivery-public", "key": "key"})
-                self.assertEqual(env["IAM_RESET_DELIVERY_TOKEN_FILE"]["value"], "/app/reset/token")
+                self.assertNotIn("IAM_RESET_DELIVERY_TOKEN_FILE", env)
                 self.assertEqual(env["IAM_INTERNAL_TELEGRAPH_SAN"]["valueFrom"]["secretKeyRef"],
                                  {"name": prefix + "-iam-env", "key": "IAM_INTERNAL_TELEGRAPH_SAN"})
-                self.assertIn({"name": "reset", "mountPath": "/app/reset", "readOnly": True}, main["volumeMounts"])
-                reset, = [v for v in spec["volumes"] if v["name"] == "reset"]
-                self.assertEqual(reset["secret"], {"secretName": prefix + "-reset-delivery", "defaultMode": 0o440})
+                self.assertNotIn("reset", {v["name"] for v in spec["volumes"]})
 
     def test_only_iam_reserves_the_two_password_workspaces(self):
         limits = {container["name"]: container["resources"]["limits"]["memory"]
@@ -110,12 +108,11 @@ class CiRenderTests(unittest.TestCase):
         browser_env = {entry["name"]: entry for entry in browser_container["env"]}
         self.assertEqual(browser_env["EXT_AUTHZ_BROWSER_ORIGIN"]["value"], "https://127.0.0.1:18443")
         self.assertNotIn("EXT_AUTHZ_LIVENESS_URL", browser_env)
-        for key in ("EXT_AUTHZ_REPLICA_DSN", "EXT_AUTHZ_CHECKPOINT_TOKEN"):
+        for key in ("EXT_AUTHZ_REPLICA_DSN", "EXT_AUTHZ_CHECKPOINT_URL", "EXT_AUTHZ_RESERVED_FALLBACK_URL"):
             self.assertEqual(browser_env[key]["valueFrom"]["secretKeyRef"],
                              {"name": "k6-" + "a" * 32 + "-browser-check-env", "key": key})
-        self.assertEqual(browser_env["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"]["valueFrom"]["secretKeyRef"],
-                         {"name": "k6-" + "a" * 32 + "-browser-check-env",
-                          "key": "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"})
+        for retired in ("EXT_AUTHZ_CHECKPOINT_TOKEN", "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"):
+            self.assertNotIn(retired, browser_env)
         for role_env in (env, browser_env):
             self.assertEqual(role_env["EXT_AUTHZ_ADMISSION_REDIS_URL"]["value"],
                              "rediss://redis.aiforall-local-full.svc.cluster.local:6379")

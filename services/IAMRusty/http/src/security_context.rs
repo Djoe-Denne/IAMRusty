@@ -167,7 +167,6 @@ impl IamHttpSecurityContext {
         if let Some(name) = config.work_administration_hive_san.as_deref() {
             if !config.server.tls_enabled
                 || config.server.tls_client_ca_path.trim().is_empty()
-                || config.internal_service_token.trim().is_empty()
                 || name.eq_ignore_ascii_case(&config.auth.mesh.trusted_gateway_san)
                 || name.len() > 253
                 || !name.split('.').all(|label| {
@@ -180,11 +179,12 @@ impl IamHttpSecurityContext {
                             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 })
             {
-                return Err("Work administration requires a dedicated Hive DNS SAN, verified client TLS and an internal credential");
+                return Err(
+                    "Work administration requires a dedicated Hive DNS SAN and verified client TLS",
+                );
             }
             self.hive_peer = Some(Arc::new(crate::handlers::work_administration::HivePeer {
                 san: name.to_owned(),
-                token: config.internal_service_token.clone(),
             }));
         }
         Ok(self)

@@ -315,6 +315,14 @@ fn is_hardened_runtime(run_env: Option<&str>) -> bool {
         || env.eq_ignore_ascii_case("local"))
 }
 
+fn is_loopback_smtp_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_matches(|c| c == '[' || c == ']');
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn validate_email_tls(
     config: &TelegraphConfig,
     run_env: Option<&str>,
@@ -326,9 +334,12 @@ fn validate_email_tls(
             .provider
             .eq_ignore_ascii_case("smtp")
         && !config.communication.email.smtp.use_tls
+        && !is_loopback_smtp_host(&config.communication.email.smtp.host)
         && is_hardened_runtime(run_env)
     {
-        anyhow::bail!("Telegraph SMTP requires use_tls = true outside development/test/local");
+        anyhow::bail!(
+            "Telegraph SMTP requires use_tls = true for non-loopback hosts outside development/test/local"
+        );
     }
     Ok(())
 }
@@ -406,8 +417,14 @@ fn setup_reset_delivery_gate(
         }
         return Ok(None);
     };
-    let token = std::fs::read_to_string(&authority.token_file)
-        .map_err(|_| anyhow::anyhow!("Cannot read the IAM reset-delivery capability file"))?;
+    let token = authority
+        .token_file
+        .as_ref()
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .map_err(|_| anyhow::anyhow!("Cannot read the IAM reset-delivery capability file"))
+        })
+        .transpose()?;
     let ca = authority
         .ca_file
         .as_ref()
@@ -422,7 +439,7 @@ fn setup_reset_delivery_gate(
         .map_err(|_| anyhow::anyhow!("Cannot read the reset-delivery TLS identity"))?;
     let client = HttpResetDeliveryGate::new(
         &authority.base_url,
-        token.trim_end_matches(['\r', '\n']),
+        token.as_deref().map(|s| s.trim_end_matches(['\r', '\n'])),
         ca.as_deref(),
         identity.as_deref(),
     )?;
@@ -592,11 +609,19 @@ mod tests {
         let mut cfg = TelegraphConfig::default();
         cfg.communication.email.enabled = true;
         cfg.communication.email.provider = "smtp".into();
+        cfg.communication.email.smtp.host = "smtp.example.com".into();
         cfg.communication.email.smtp.use_tls = false;
         assert!(validate_email_tls(&cfg, None).is_err());
         assert!(validate_email_tls(&cfg, Some("production")).is_err());
         assert!(validate_email_tls(&cfg, Some("development")).is_ok());
 
+        // Pod-local loopback sidecar (e.g. k6 MailHog) never leaves the loopback interface.
+        cfg.communication.email.smtp.host = "127.0.0.1".into();
+        assert!(validate_email_tls(&cfg, Some("k6")).is_ok());
+        cfg.communication.email.smtp.host = "::1".into();
+        assert!(validate_email_tls(&cfg, Some("production")).is_ok());
+
+        cfg.communication.email.smtp.host = "smtp.example.com".into();
         cfg.communication.email.smtp.use_tls = true;
         assert!(validate_email_tls(&cfg, Some("production")).is_ok());
     }

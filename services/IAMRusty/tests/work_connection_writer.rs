@@ -256,7 +256,6 @@ async fn private_call(
     use tower::ServiceExt as _;
     let mut request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-iam-internal-token", token)
         .body(Body::from(call.to_string()))
         .unwrap();
     if let Some(name) = peer {
