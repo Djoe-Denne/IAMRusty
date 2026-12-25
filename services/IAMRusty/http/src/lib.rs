@@ -225,8 +225,9 @@ pub(crate) const STATIC_S2S_HEADERS: &[&str] = &[
 
 /// Marker inserted strictly after `PeerSanGuard` succeeds and all static S2S
 /// shared-secret headers have been confirmed absent.
+/// The private unit field prevents external crates from forging this marker.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct MtlsAdmitted;
+pub struct MtlsAdmitted(());
 
 pub(crate) fn has_static_s2s_header(headers: &HeaderMap) -> bool {
     STATIC_S2S_HEADERS
@@ -238,7 +239,7 @@ async fn mtls_only_guard(mut request: Request, next: Next) -> Result<Response, S
     if has_static_s2s_header(request.headers()) {
         return Err(StatusCode::FORBIDDEN);
     }
-    request.extensions_mut().insert(MtlsAdmitted);
+    request.extensions_mut().insert(MtlsAdmitted(()));
     Ok(next.run(request).await)
 }
 

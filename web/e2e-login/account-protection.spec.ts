@@ -109,7 +109,7 @@ async function signIn(page: Page) {
 test("008: opening a link is passive, a refusal is neutral, and retry requires explicit confirmation", { tag: ["@STORY-008"] }, async ({ page }) => {
   const observed = await fixture(page, "mail");
   await page.goto(`/account/settings#${emailProof}`);
-  await page.getByRole("link", { name: "Se connecter" }).click();
+  await page.getByRole("link", { name: "Se connecter", exact: true }).last().click();
   expect(page.url()).not.toContain(emailProof);
   await signIn(page);
   const confirm = page.getByRole("button", { name: "Confirmer l’adresse" });

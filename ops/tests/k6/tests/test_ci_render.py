@@ -70,6 +70,7 @@ class CiRenderTests(unittest.TestCase):
                 self.assertEqual(env["IAM_INTERNAL_TELEGRAPH_SAN"]["valueFrom"]["secretKeyRef"],
                                  {"name": prefix + "-iam-env", "key": "IAM_INTERNAL_TELEGRAPH_SAN"})
                 self.assertNotIn("reset", {v["name"] for v in spec["volumes"]})
+                self.assertNotIn("reset", {m["name"] for m in main["volumeMounts"]})
 
     def test_only_iam_reserves_the_two_password_workspaces(self):
         limits = {container["name"]: container["resources"]["limits"]["memory"]

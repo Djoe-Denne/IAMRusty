@@ -216,9 +216,10 @@ async fn private_admin_requires_both_hive_identity_and_credential_before_dispatc
     });
     let hive = Some("hive.example.invalid");
     for (peer, credential) in [
-        (None, token.as_str()),
-        (Some("envoy-mesh"), &token),
-        (hive, "wrong"),
+        (None, None),
+        (Some("envoy-mesh"), None),
+        (hive, Some("legacy-static-token")),
+        (hive, Some(token.as_str())),
     ] {
         let response = private_call(app.router(), &path, &call, peer, credential).await;
         assert_eq!(response.0, StatusCode::FORBIDDEN);
@@ -226,38 +227,39 @@ async fn private_admin_requires_both_hive_identity_and_credential_before_dispatc
     let mut forged = call.clone();
     forged["request"]["passed"] = json!(true);
     assert_eq!(
-        private_call(app.router(), &path, &forged, hive, &token)
+        private_call(app.router(), &path, &forged, hive, None)
             .await
             .0,
         StatusCode::BAD_REQUEST
     );
-    let (status, first) = private_call(app.router(), &path, &call, hive, &token).await;
+    let (status, first) = private_call(app.router(), &path, &call, hive, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(first["entry"].as_str().is_some_and(|s| s.len() == 43));
-    let (status, replay) = private_call(app.router(), &path, &call, hive, &token).await;
+    let (status, replay) = private_call(app.router(), &path, &call, hive, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replay["status"], "already_issued");
     assert!(replay.get("entry").is_none());
 }
 
 // Inject the marker that RustyCog installs after mTLS. This tests IAM's
-// peer and credential gate, not a handshake or a deployed Hive decision.
+// peer-only gate and rejection of retired static S2S headers.
 async fn private_call(
     app: axum::Router,
     path: &str,
     call: &serde_json::Value,
     peer: Option<&str>,
-    token: &str,
+    legacy_token: Option<&str>,
 ) -> (axum::http::StatusCode, serde_json::Value) {
     use axum::{
         body::{to_bytes, Body},
         http::{header, Request},
     };
     use tower::ServiceExt as _;
-    let mut request = Request::post(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(call.to_string()))
-        .unwrap();
+    let mut builder = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = legacy_token {
+        builder = builder.header("x-iam-internal-token", token);
+    }
+    let mut request = builder.body(Body::from(call.to_string())).unwrap();
     if let Some(name) = peer {
         let cert = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
         request

@@ -126,9 +126,6 @@ spec:
             {{- if and $v.ciEnabled (eq $role "iam") }}
             - {name: admission, mountPath: /app/admission, readOnly: true}
             {{- end }}
-            {{- if and $v.ciEnabled $v.mailEnabled (eq $role "iam") }}
-            - {name: reset, mountPath: /app/reset, readOnly: true}
-            {{- end }}
             {{- if eq $role "envoy" }}
             - {name: config, mountPath: /etc/envoy, readOnly: true}
             {{- else }}
