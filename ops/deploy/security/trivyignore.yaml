@@ -1,0 +1,34 @@
+# Time-bounded Trivy exceptions for upstream Go 1.27.5 stdlib CVEs in openfga:v1.23.1
+# (0 CRITICAL, 0 Wolfi OS CVEs; awaiting upstream openfga v1.23.2 rebuild on Go 1.27.5).
+# Scoped strictly to openfga binaries so Redis, Postgres, and OS packages remain zero-tolerance.
+vulnerabilities:
+  - id: CVE-2026-97044
+    paths:
+      - openfga
+      - usr/local/bin/grpc_health_probe
+    expired_at: 2027-02-01
+    statement: "Go 1.27.4 stdlib / x/net DNS label DoS in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+  - id: CVE-2026-97048
+    paths:
+      - openfga
+      - usr/local/bin/grpc_health_probe
+    expired_at: 2027-02-01
+    statement: "Go 1.27.4 stdlib Content-Type/Content-Disposition DoS in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+  - id: CVE-2026-97049
+    paths:
+      - openfga
+      - usr/local/bin/grpc_health_probe
+    expired_at: 2027-02-01
+    statement: "Go 1.27.4 stdlib Content-Disposition DoS in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+  - id: CVE-2026-97050
+    paths:
+      - openfga
+      - usr/local/bin/grpc_health_probe
+    expired_at: 2027-02-01
+    statement: "Go 1.27.4 stdlib legacy error-reporting option in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+  - id: CVE-2026-97053
+    paths:
+      - openfga
+      - usr/local/bin/grpc_health_probe
+    expired_at: 2027-02-01
+    statement: "Go 1.27.4 stdlib HTTPS proxy leak in openfga:v1.23.1 (no external HTTPS proxy in mesh); awaiting upstream openfga rebuild on Go 1.27.5."

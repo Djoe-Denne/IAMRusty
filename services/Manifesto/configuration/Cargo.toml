@@ -1,5 +1,6 @@
 [package]
 name = "manifesto-configuration"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

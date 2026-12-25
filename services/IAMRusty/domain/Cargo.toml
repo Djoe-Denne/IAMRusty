@@ -1,7 +1,9 @@
 [package]
 name = "iam-domain"
+publish = false
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [features]
 test-mode = []

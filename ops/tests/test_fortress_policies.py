@@ -248,8 +248,8 @@ class FortressPolicyContractTests(unittest.TestCase):
 
         # 1. OpenFGA authentication and patched Redis/OpenFGA image pins
         values = yaml.safe_load((ROOT / "ops/deploy/charts/kind-minimal/values.yaml").read_text(encoding="utf-8"))
-        self.assertTrue(values["redis"]["image"].startswith("redis:7.2.13-alpine@sha256:"))
-        self.assertTrue(values["openfga"]["image"].startswith("openfga/openfga:v1.11.4@sha256:"))
+        self.assertTrue(values["redis"]["image"].startswith("redis:7.2.17-bookworm@sha256:"))
+        self.assertTrue(values["openfga"]["image"].startswith("openfga/openfga:v1.23.1@sha256:"))
         self.assertEqual(values["openfga"]["authSecret"], "openfga-authn")
 
         openfga_tpl = (ROOT / "ops/deploy/charts/kind-minimal/templates/openfga.yaml").read_text(encoding="utf-8")

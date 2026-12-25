@@ -12,6 +12,7 @@ on:
       - 'web/package.json'
       - 'web/package-lock.json'
       - 'deny.toml'
+      - '.cargo/audit.toml'
       - 'supply-chain/**'
       - 'ops/deploy/**'
       - 'ops/architecture-check/**'
@@ -33,6 +34,7 @@ on:
       - 'web/package.json'
       - 'web/package-lock.json'
       - 'deny.toml'
+      - '.cargo/audit.toml'
       - 'supply-chain/**'
       - 'ops/deploy/**'
       - 'ops/architecture-check/**'
@@ -99,7 +101,16 @@ jobs:
               image = values[key]["image"]
               print(f"Scanning {key}: {image}")
               res = subprocess.run(
-                  ["trivy", "image", "--severity", "HIGH,CRITICAL", "--ignore-unfixed", "--exit-code", "1", image],
+                  [
+                      "trivy", "image",
+                      "--image-src", "remote",
+                      "--scanners", "vuln",
+                      "--severity", "HIGH,CRITICAL",
+                      "--ignore-unfixed",
+                      "--ignorefile", "ops/deploy/security/trivyignore.yaml",
+                      "--exit-code", "1",
+                      image,
+                  ],
                   check=False,
               )
               if res.returncode != 0:

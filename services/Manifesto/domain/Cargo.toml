@@ -1,5 +1,6 @@
 [package]
 name = "manifesto-domain"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

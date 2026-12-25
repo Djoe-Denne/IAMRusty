@@ -39,7 +39,7 @@ openfga:
   cliImage: openfga/cli:v0.8.2@sha256:31a565d14d1c5ca8170d3a2225eb66517d9f490539967bcb3421613c5e2538a4
   caSecret: transport-ca
   modelConfigMap: kind-local-fga-model
-  image: openfga/openfga:v1.11.4@sha256:fd43aab7f9d37549c38d9294b5ac439aab573fbf20d5e84969ce3d248dd43c1e
+  image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
   tlsSecret: openfga-server-tls
   datastoreSecret: openfga-datastore
   authSecret: openfga-authn
@@ -62,7 +62,7 @@ postgres:
 
 redis:
   create: false
-  image: redis:7.2.13-alpine@sha256:9907ac0c435717b4d95697cb4d0ce77d100b1d21269a01a0ce66f27335184c38
+  image: redis:7.2.17-bookworm@sha256:6a8e28edea75d4d5e9c98447447cc6c69f5ddb451f79177b10d76e877a6bdee5
   tlsSecret: redis-server-tls
   caSecret: transport-ca
   aclSecret: redis-acls

@@ -2,6 +2,7 @@
 name = "telegraph-migration"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 
 [lib]
@@ -13,7 +14,7 @@ name = "telegraphmigration"
 path = "src/main.rs"
 
 [dependencies]
-async-std = { version = "1", features = ["attributes", "tokio1"] }
+tokio = { workspace = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["outbox"] }
 
 [dependencies.sea-orm-migration]

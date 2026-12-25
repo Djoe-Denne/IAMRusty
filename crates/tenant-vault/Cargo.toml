@@ -1,5 +1,6 @@
 [package]
 name = "tenant-vault"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

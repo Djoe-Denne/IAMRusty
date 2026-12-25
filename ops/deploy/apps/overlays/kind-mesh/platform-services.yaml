@@ -143,7 +143,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: migrate
-          image: openfga/openfga:v1.11.4@sha256:fd43aab7f9d37549c38d9294b5ac439aab573fbf20d5e84969ce3d248dd43c1e
+          image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {cpu: "1", memory: 256Mi}
@@ -166,7 +166,7 @@ spec:
               type: RuntimeDefault
       containers:
         - name: openfga
-          image: openfga/openfga:v1.11.4@sha256:fd43aab7f9d37549c38d9294b5ac439aab573fbf20d5e84969ce3d248dd43c1e
+          image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {cpu: "1", memory: 256Mi}

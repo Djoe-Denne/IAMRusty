@@ -1,7 +1,9 @@
 [package]
 name = "iam-application"
+publish = false
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 delivery-envelope = { path = "../../../crates/delivery-envelope" }

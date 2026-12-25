@@ -1,0 +1,11 @@
+# Scoped cargo-audit ignore policy for non-reachable or upstream-blocked advisories.
+# Every entry must carry a concrete technical justification and be re-evaluated on lockfile bumps.
+[advisories]
+ignore = [
+    # tokio-tar 0.3.1: dev-dependency only (testcontainers); no upstream fix released.
+    "RUSTSEC-2025-0111",
+    # libsqlite3-sys 0.30.1: optional sqlx-sqlite lockfile entry never compiled (Postgres-only workspace).
+    "RUSTSEC-2026-0459",
+    # curve25519-dalek 4.1.3 via hpke 0.13.0: AVX-512 IFMA backend only; AVX-512 features are disabled.
+    "RUSTSEC-2026-0620",
+]
