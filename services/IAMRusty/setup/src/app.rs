@@ -939,6 +939,10 @@ async fn setup_iam_http_app_state(
     ))
 }
 
+fn is_mtls_active(config: &AppConfig) -> bool {
+    config.server.tls_enabled && !config.server.tls_client_ca_path.trim().is_empty()
+}
+
 async fn attach_session_fallback(
     security: IamHttpSecurityContext,
     config: &AppConfig,
@@ -968,14 +972,26 @@ async fn attach_session_fallback(
                 < response,
         "invalid reserved session fallback budget"
     );
-    let token = std::env::var(&limits.token_env)
-        .map_err(|_| anyhow::anyhow!("reserved session fallback capability is not configured"))?;
-    let checkpoint_token = config
-        .session_checkpoint_token_env
-        .as_ref()
-        .map(std::env::var)
-        .transpose()
-        .map_err(|_| anyhow::anyhow!("checkpoint capability is not configured"))?;
+    let token = if is_mtls_active(config) {
+        None
+    } else {
+        let env_name = limits.token_env.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("reserved session fallback capability is not configured")
+        })?;
+        Some(std::env::var(env_name).map_err(|_| {
+            anyhow::anyhow!("reserved session fallback capability is not configured")
+        })?)
+    };
+    let checkpoint_token = if is_mtls_active(config) {
+        None
+    } else {
+        config
+            .session_checkpoint_token_env
+            .as_ref()
+            .map(std::env::var)
+            .transpose()
+            .map_err(|_| anyhow::anyhow!("checkpoint capability is not configured"))?
+    };
 
     // Clone connection options, never the writer pool. No independent DSN or
     // read replica can be configured for this lane.
@@ -994,18 +1010,22 @@ async fn attach_session_fallback(
         PostgresReservedSessionChecker::new(ordinary, pool.clone(), statement, cleanup, response)
             .await
             .map_err(anyhow::Error::msg)?;
-    let fallback = SessionFallback::new(
-        token,
-        &config.internal_service_token,
-        checkpoint_token.as_deref(),
-        SessionFallbackLimits {
-            concurrency: limits.concurrency,
-            spacing: StdDuration::from_millis(limits.spacing_ms),
-            response_budget: response,
-            response_margin: margin,
-        },
-        Arc::new(checker),
-    )
+    let fallback_limits = SessionFallbackLimits {
+        concurrency: limits.concurrency,
+        spacing: StdDuration::from_millis(limits.spacing_ms),
+        response_budget: response,
+        response_margin: margin,
+    };
+    let fallback = match token {
+        Some(token) => SessionFallback::new(
+            token,
+            &config.internal_service_token,
+            checkpoint_token.as_deref(),
+            fallback_limits,
+            Arc::new(checker),
+        ),
+        None => SessionFallback::new_mtls_only(fallback_limits, Arc::new(checker)),
+    }
     .map_err(anyhow::Error::msg)?;
     if let Some(probe) = probe {
         *probe = Some((ordinary.clone(), pool));
@@ -1018,6 +1038,11 @@ fn attach_reset_delivery(
     config: &AppConfig,
     authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
 ) -> Result<IamHttpSecurityContext> {
+    if is_mtls_active(config) {
+        return Ok(security.with_reset_delivery(
+            iam_http_server::ResetDeliveryCapability::new_mtls_only(authority),
+        ));
+    }
     let Some(path) = &config.reset_delivery_token_file else {
         return Ok(security);
     };
@@ -1044,6 +1069,16 @@ fn attach_session_checkpoint(
     config: &AppConfig,
     writer: &Arc<sea_orm::DatabaseConnection>,
 ) -> Result<IamHttpSecurityContext> {
+    if is_mtls_active(config)
+        && (config.session_fallback.is_some() || config.session_checkpoint_token_env.is_some())
+    {
+        let writer = SeaOrmSessionCheckpointWriter::new(writer.clone());
+        let checkpoint = iam_http_server::SessionCheckpoint::new_mtls_only(move |challenge| {
+            let writer = writer.clone();
+            async move { writer.write_checkpoint(challenge).await.unwrap_or(false) }
+        });
+        return Ok(security.with_session_checkpoint(checkpoint));
+    }
     let Some(name) = &config.session_checkpoint_token_env else {
         return Ok(security);
     };

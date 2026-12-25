@@ -399,6 +399,12 @@ impl CertificateAuthority for PlatformInternalCa {
         ttl_hours: u64,
         binding: Uuid,
     ) -> Result<IssuedCertificate, IdentityError> {
+        if ttl_hours == 0
+            || ttl_hours > lazaret_domain::MAX_CERT_TTL_HOURS
+            || csr_pem.contains("PRIVATE KEY")
+        {
+            return Err(IdentityError::InvalidIdentity);
+        }
         let mut csr = CertificateSigningRequestParams::from_pem(csr_pem)
             .map_err(|e| IdentityError::InvalidCsr(e.to_string()))?;
         if matches!(csr.params.is_ca, IsCa::Ca(_)) {
@@ -994,6 +1000,32 @@ mod tests {
         assert!(matches!(
             DedicatedSessionSigner::from_config(&config),
             Err(IdentityError::SigningMaterial(_))
+        ));
+    }
+
+    #[test]
+    fn sign_csr_rejects_zero_excessive_ttl_and_embedded_private_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = PlatformInternalCa::load_or_create(
+            &dir.path().join("ca.crt"),
+            &dir.path().join("ca.key"),
+        )
+        .expect("ca");
+        let binding = Uuid::new_v4();
+        let csr = "-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----";
+        assert!(matches!(
+            ca.sign_csr(csr, 0, binding),
+            Err(IdentityError::InvalidIdentity)
+        ));
+        assert!(matches!(
+            ca.sign_csr(csr, lazaret_domain::MAX_CERT_TTL_HOURS + 1, binding),
+            Err(IdentityError::InvalidIdentity)
+        ));
+        let leaked =
+            format!("{csr}\n-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----");
+        assert!(matches!(
+            ca.sign_csr(&leaked, 1, binding),
+            Err(IdentityError::InvalidIdentity)
         ));
     }
 }

@@ -19,6 +19,9 @@ pub struct InternalPeerSans {
     pub hive: Vec<String>,
     pub ext_authz: Vec<String>,
     pub telegraph: Vec<String>,
+    /// Explicit non-gateway callers permitted on `/internal/{provider}/token` and `/revoke`.
+    /// Empty by default (deny-all) until a dedicated workload caller is configured.
+    pub provider_token: Vec<String>,
 }
 
 impl InternalPeerSans {
@@ -60,10 +63,18 @@ impl InternalPeerSans {
             &["telegraph-service", "telegraph"],
             gateway,
         )?;
+        let provider_token = parse_peer_sans(
+            std::env::var("IAM_INTERNAL_PROVIDER_TOKEN_SAN")
+                .ok()
+                .as_deref(),
+            &[],
+            gateway,
+        )?;
         Ok(Some(Self {
             hive,
             ext_authz,
             telegraph,
+            provider_token,
         }))
     }
 }
@@ -156,7 +167,6 @@ impl IamHttpSecurityContext {
         if let Some(name) = config.work_administration_hive_san.as_deref() {
             if !config.server.tls_enabled
                 || config.server.tls_client_ca_path.trim().is_empty()
-                || config.internal_service_token.trim().is_empty()
                 || name.eq_ignore_ascii_case(&config.auth.mesh.trusted_gateway_san)
                 || name.len() > 253
                 || !name.split('.').all(|label| {
@@ -169,11 +179,12 @@ impl IamHttpSecurityContext {
                             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 })
             {
-                return Err("Work administration requires a dedicated Hive DNS SAN, verified client TLS and an internal credential");
+                return Err(
+                    "Work administration requires a dedicated Hive DNS SAN and verified client TLS",
+                );
             }
             self.hive_peer = Some(Arc::new(crate::handlers::work_administration::HivePeer {
                 san: name.to_owned(),
-                token: config.internal_service_token.clone(),
             }));
         }
         Ok(self)

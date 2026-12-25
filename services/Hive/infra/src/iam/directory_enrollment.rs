@@ -21,7 +21,7 @@ const MAX_TOKEN_FILE_BYTES: u64 = 258;
 pub struct HttpIamEnrollmentFence {
     client: Client,
     url: Url,
-    token: HeaderValue,
+    token: Option<HeaderValue>,
     link: Option<HeaderValue>,
 }
 
@@ -72,15 +72,17 @@ impl HttpIamEnrollmentFence {
         let client = builder
             .build()
             .map_err(|_| "Invalid IAM enrollment transport")?;
-        let token = read_token(&http.token_file, &config.iam_service.api_key)?;
+        let token = http
+            .token_file
+            .as_deref()
+            .map(|path| read_token(path, &config.iam_service.api_key))
+            .transpose()?;
         let link = http
             .link_token_file
             .as_deref()
             .map(|path| read_token(path, &config.iam_service.api_key))
             .transpose()?;
-        if link.as_ref() == Some(&token)
-            || (config.directory_enrollment.provisioning && link.is_none())
-        {
+        if token.is_some() && link == token {
             return Err("Missing or reused link evidence credential");
         }
         Ok(Self {
@@ -132,11 +134,11 @@ impl IamEnrollmentFence for HttpIamEnrollmentFence {
     ) -> Result<Option<LinkEvidence>, EnrollmentError> {
         let mut url = self.url.clone();
         url.set_path(LINK_PATH);
-        let credential = self.link.as_ref().ok_or(EnrollmentError::Unavailable)?;
-        let mut response = self
-            .client
-            .post(url)
-            .header(LINK_HEADER, credential.clone())
+        let mut req = self.client.post(url);
+        if let Some(credential) = &self.link {
+            req = req.header(LINK_HEADER, credential.clone());
+        }
+        let mut response = req
             .json(&lookup)
             .send()
             .await
@@ -166,11 +168,14 @@ impl IamEnrollmentFence for HttpIamEnrollmentFence {
         if body.len() > MAX_BODY {
             return Err(EnrollmentError::Unavailable);
         }
-        let mut reply = self
+        let mut req = self
             .client
             .post(self.url.clone())
-            .header(TOKEN_HEADER, self.token.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/json");
+        if let Some(token) = &self.token {
+            req = req.header(TOKEN_HEADER, token.clone());
+        }
+        let mut reply = req
             .body(body)
             .send()
             .await

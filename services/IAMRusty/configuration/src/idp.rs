@@ -117,7 +117,19 @@ impl IdpConfig {
     /// Returns a message when the registry is empty, an `id` is illegal or duplicated,
     /// `base_url` is empty, HMAC is shorter than 16 bytes after trim, or `redirect_uris`
     /// for the GitHub browser connector do not resolve sign-in and signup.
+    /// Validate connector declarations, rejecting placeholder HMAC secrets in verified mode.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when connectors are missing, malformed, or use unsafe secrets.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_for_mode(crate::security::SecurityMode::IsolatedTest)
+    }
+
+    /// Mode-aware connector validation enforced at IAM startup.
+    ///
+    /// # Errors
+    /// Rejects empty, short, duplicate, invalid, or (in `Verified` mode) placeholder HMAC secrets.
+    pub fn validate_for_mode(&self, mode: crate::security::SecurityMode) -> Result<(), String> {
         if self.connectors.is_empty() {
             return Err("idp.connectors must not be empty".to_string());
         }
@@ -143,6 +155,24 @@ impl IdpConfig {
                     "hmac_secret for IdP connector {} must be at least {MIN_HMAC_SECRET_LEN} bytes",
                     connector.id
                 ));
+            }
+            if mode == crate::security::SecurityMode::Verified {
+                let lower = trimmed.to_ascii_lowercase();
+                let placeholder = [
+                    "change-me",
+                    "changeme",
+                    "placeholder",
+                    "example",
+                    "test-hmac",
+                ]
+                .iter()
+                .any(|marker| lower.contains(marker));
+                if placeholder || trimmed.len() < 32 {
+                    return Err(format!(
+                        "hmac_secret for IdP connector {} must be a provisioned non-placeholder secret (>= 32 bytes) in verified mode",
+                        connector.id
+                    ));
+                }
             }
             if connector.id.eq_ignore_ascii_case("github") {
                 for (flow, path) in [
@@ -337,6 +367,34 @@ mod tests {
             connectors: vec![connector("github", "sixteen-bytes-ok")],
         };
         config.validate().expect("16-byte hmac");
+    }
+
+    #[test]
+    fn validate_for_mode_rejects_placeholders_and_short_secrets_in_verified_mode() {
+        for bad in [
+            "change-me-set-via-env-github",
+            "iam-idp-connect-test-hmac",
+            "sixteen-bytes-ok",
+        ] {
+            let config = IdpConfig {
+                connectors: vec![connector("github", bad)],
+            };
+            assert!(
+                config
+                    .validate_for_mode(crate::security::SecurityMode::Verified)
+                    .is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        let good = IdpConfig {
+            connectors: vec![connector(
+                "github",
+                "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+            )],
+        };
+        assert!(good
+            .validate_for_mode(crate::security::SecurityMode::Verified)
+            .is_ok());
     }
 
     #[test]

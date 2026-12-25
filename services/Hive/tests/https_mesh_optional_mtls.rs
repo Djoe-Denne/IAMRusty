@@ -327,9 +327,7 @@ async fn administration_transport_preserves_issuer_and_never_redirects_credentia
                       Json(body): Json<Value>| async move {
                     if headers.contains_key("authorization")
                         || headers.contains_key("cookie")
-                        || headers
-                            .get("x-iam-internal-token")
-                            .is_none_or(|value| value != token.as_str())
+                        || headers.contains_key("x-iam-internal-token")
                     {
                         return StatusCode::FORBIDDEN.into_response();
                     }

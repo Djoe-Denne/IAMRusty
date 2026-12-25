@@ -40,10 +40,10 @@ impl HttpDirectory {
         }
         endpoint.set_path("/work-connect/internal/directory/v1/control");
         let token = read_token(&source.token_file, &config.iam_service.api_key)?;
-        for path in [
-            iam.token_file.as_str(),
-            iam.link_token_file.as_deref().ok_or(INVALID)?,
-        ] {
+        for path in [iam.token_file.as_deref(), iam.link_token_file.as_deref()]
+            .into_iter()
+            .flatten()
+        {
             if token == read_token(path, &config.iam_service.api_key)? {
                 return Err(INVALID);
             }

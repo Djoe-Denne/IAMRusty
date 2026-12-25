@@ -8,6 +8,7 @@
 
 pub mod classify;
 pub mod factory;
+pub mod honey;
 pub mod http;
 pub mod probe;
 

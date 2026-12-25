@@ -17,15 +17,18 @@ use lazaret_application::{
 use lazaret_configuration::AppConfig;
 use lazaret_domain::runtime::{RuntimeAdmissionGuard, RuntimeStore};
 use lazaret_domain::{
-    AsyncKvStore, BindingGrantSnapshotPort, ConnectorRegistry, EnrollmentStore, IdentityError,
-    SecretResolver, WorkloadAttestor,
+    AsyncKvStore, BindingGrantSnapshotPort, ConnectorRegistry, EnrollmentNonceRegistrar,
+    EnrollmentStore, IdentityError, SecretResolver, WorkloadAttestor,
 };
 use lazaret_http::{
     create_router, with_operator_nonces, with_runtime_session, DEFAULT_OPERATOR_PEER_SAN,
     SERVICE_PREFIX,
 };
 use lazaret_infra::{
-    attestation::{ClusterWorkloadAttestor, HttpTokenReviewClient, OperatorNonceStore},
+    attestation::{
+        ClusterWorkloadAttestor, HttpTokenReviewClient, NonceStore, OperatorNonceStore,
+        PostgresOperatorNonceStore,
+    },
     build_identity_service, DeniedSecretResolver, HttpBindingGrantClient, KvPurgeEventConsumer,
     NamedConnectorProxy, PlatformInternalCa, PostgresKvStore, RedisKvStore,
     VaultHttpSecretResolver,
@@ -67,7 +70,7 @@ pub struct Application {
     /// runner may reconcile it; no HTTP flag, empty index or persistent seal opens it.
     pub runtime_cutover_guard: Option<Arc<RuntimeCutoverGuard>>,
     /// Single-use operator nonce registry when cluster workload attestation is active.
-    pub operator_nonces: Option<Arc<OperatorNonceStore>>,
+    pub operator_nonces: Option<Arc<dyn EnrollmentNonceRegistrar>>,
     operator_peer_san: String,
     kv_event_consumer: Option<Arc<KvPurgeEventConsumer>>,
 }
@@ -83,6 +86,10 @@ impl Application {
         overrides: LazaretOutboundOverrides,
     ) -> Result<Self, Error> {
         tracing::info!("Initializing Lazaret application...");
+        let run_env = std::env::var("RUN_ENV").ok();
+        config
+            .validate_for_env(run_env.as_deref())
+            .map_err(|msg| anyhow::anyhow!("Lazaret hardened startup check failed: {msg}"))?;
         let injected_snapshots = overrides.binding_grant_snapshots;
 
         let db = DbConnectionPool::new(&config.database).await?;
@@ -106,8 +113,10 @@ impl Application {
             build_identity_service(&config.identity, snapshots.clone(), &kv_conn)
                 .map_err(|e| anyhow::anyhow!("Invalid identity configuration: {e}"))?;
         let operator_peer_san = resolve_operator_peer_san()?;
+        let durable_nonces: Arc<dyn NonceStore> =
+            Arc::new(PostgresOperatorNonceStore::from_arc(&kv_conn));
         let operator_nonces =
-            if let Some((attestor, nonces)) = resolve_workload_attestor_from_env()? {
+            if let Some((attestor, nonces)) = resolve_workload_attestor_from_env(durable_nonces)? {
                 Arc::get_mut(&mut identity)
                     .ok_or_else(|| anyhow::anyhow!("identity_shared_before_attestor_install"))?
                     .install_attestor(attestor)?;
@@ -598,9 +607,11 @@ fn resolve_operator_peer_san() -> Result<String, Error> {
     Ok(configured)
 }
 
-type AttestorBundle = Option<(Arc<dyn WorkloadAttestor>, Arc<OperatorNonceStore>)>;
+type AttestorBundle = Option<(Arc<dyn WorkloadAttestor>, Arc<dyn EnrollmentNonceRegistrar>)>;
 
-fn resolve_workload_attestor_from_env() -> Result<AttestorBundle, Error> {
+fn resolve_workload_attestor_from_env(
+    nonces: Arc<dyn NonceStore>,
+) -> Result<AttestorBundle, Error> {
     let run_env = std::env::var("RUN_ENV").ok();
     let review_url = std::env::var("LAZARET_ATTESTATION_TOKEN_REVIEW_URL").ok();
     let namespace = std::env::var("LAZARET_ATTESTATION_NAMESPACE")
@@ -621,13 +632,14 @@ fn resolve_workload_attestor_from_env() -> Result<AttestorBundle, Error> {
     let ca_file = std::env::var("LAZARET_ATTESTATION_CA_FILE")
         .ok()
         .filter(|v| !v.trim().is_empty());
-    build_workload_attestor(
+    build_workload_attestor_with_store(
         run_env.as_deref(),
         review_url.as_deref(),
         &namespace,
         expected_sa.as_deref(),
         bearer_token.as_deref(),
         ca_file.as_deref(),
+        nonces,
     )
 }
 
@@ -643,6 +655,7 @@ fn resolve_attestation_bearer(
     Ok(inline_token.map(|v| v.trim().to_owned()))
 }
 
+#[cfg(test)]
 fn build_workload_attestor(
     run_env: Option<&str>,
     review_url: Option<&str>,
@@ -651,14 +664,38 @@ fn build_workload_attestor(
     bearer_token: Option<&str>,
     ca_file: Option<&str>,
 ) -> Result<AttestorBundle, Error> {
+    build_workload_attestor_with_store(
+        run_env,
+        review_url,
+        namespace,
+        expected_service_account,
+        bearer_token,
+        ca_file,
+        Arc::new(OperatorNonceStore::new()),
+    )
+}
+
+fn build_workload_attestor_with_store(
+    run_env: Option<&str>,
+    review_url: Option<&str>,
+    namespace: &str,
+    expected_service_account: Option<&str>,
+    bearer_token: Option<&str>,
+    ca_file: Option<&str>,
+    nonces: Arc<dyn NonceStore>,
+) -> Result<AttestorBundle, Error> {
+    let hardened = is_hardened_runtime(run_env);
     let Some(url) = review_url.map(str::trim).filter(|v| !v.is_empty()) else {
-        if is_hardened_runtime(run_env) {
+        if hardened {
             anyhow::bail!(
                 "Lazaret requires LAZARET_ATTESTATION_TOKEN_REVIEW_URL in production/staging"
             );
         }
         return Ok(None);
     };
+    if hardened && expected_service_account.is_none_or(|sa| sa.trim().is_empty()) {
+        anyhow::bail!("Lazaret requires LAZARET_ATTESTATION_SERVICE_ACCOUNT in production/staging");
+    }
     let token = bearer_token
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -691,14 +728,14 @@ fn build_workload_attestor(
         HttpTokenReviewClient::new(url, api_version, pod_uid_key, token, client)
             .map_err(|e| anyhow::anyhow!("Invalid Lazaret TokenReview client config: {e}"))?,
     );
-    let nonces = Arc::new(OperatorNonceStore::new());
+    let registrar: Arc<dyn EnrollmentNonceRegistrar> = nonces.clone();
     let mut cluster_attestor =
-        ClusterWorkloadAttestor::new(namespace.to_owned(), reviewer, nonces.clone());
+        ClusterWorkloadAttestor::with_nonce_store(namespace.to_owned(), reviewer, nonces);
     if let Some(sa) = expected_service_account {
         cluster_attestor = cluster_attestor.with_expected_service_account(sa);
     }
     let attestor: Arc<dyn WorkloadAttestor> = Arc::new(cluster_attestor);
-    Ok(Some((attestor, nonces)))
+    Ok(Some((attestor, registrar)))
 }
 
 #[cfg(test)]

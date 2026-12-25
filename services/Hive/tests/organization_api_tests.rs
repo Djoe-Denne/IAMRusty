@@ -429,12 +429,21 @@ async fn organization_delete_outbox_preserves_all_qualified_writer_principals() 
             .unwrap();
         for (user, issuer) in [
             (owner, "https://owner.example/iam"),
+            (actor, common::PLATFORM_ISSUER),
             (same_member, "https://alpha.example/iam"),
             (same_member, "https://beta.example/iam"),
         ] {
             insert_qualified_oracle_member(db.as_ref(), organization.id, user, issuer, "Active")
                 .await;
         }
+        let owner_role = DbFixtures::role_permission()
+            .organization_id(organization.id)
+            .permission_id("owner")
+            .resource_id("organization")
+            .name("qualified-oracle-owner")
+            .commit(db.as_ref())
+            .await
+            .unwrap();
         let members = organization_members::Entity::find()
             .filter(organization_members::Column::OrganizationId.eq(organization.id))
             .order_by_asc(organization_members::Column::Id)
@@ -450,9 +459,14 @@ async fn organization_delete_outbox_preserves_all_qualified_writer_principals() 
             .await
             .unwrap();
         for member in &members {
+            let role_id = if member.user_id == actor && member.issuer == common::PLATFORM_ISSUER {
+                owner_role.id
+            } else {
+                role.id
+            };
             DbFixtures::member_role_permission_link()
                 .member_id(member.id)
-                .role_permission_id(role.id)
+                .role_permission_id(role_id)
                 .commit(db.as_ref())
                 .await
                 .unwrap();
@@ -464,8 +478,8 @@ async fn organization_delete_outbox_preserves_all_qualified_writer_principals() 
             .unwrap();
         assert_eq!(
             members.len(),
-            3,
-            "fixture must include owner and both same-UUID authorities"
+            4,
+            "fixture must include owner, co-owner actor, and both same-UUID authorities"
         );
         assert!(
             organization_deleted_oracle_events(db.as_ref(), organization.id)
@@ -475,7 +489,7 @@ async fn organization_delete_outbox_preserves_all_qualified_writer_principals() 
         openfga
             .allow(
                 common::browser_subject(actor),
-                Permission::Admin,
+                Permission::Owner,
                 ResourceRef::new("organization", organization.id),
             )
             .await
@@ -511,7 +525,7 @@ async fn unresolved_legacy_owner_cannot_be_deleted_or_projected() {
         // Deliberately unresolved history, not the fixture's explicit default.
         let organization = DbFixtures::organization().owner_user_id(user).owner_issuer(None)
             .commit(fixture.db().as_ref()).await.unwrap();
-        openfga.allow(common::browser_subject(user), Permission::Admin, ResourceRef::new("organization", organization.id)).await.unwrap();
+        openfga.allow(common::browser_subject(user), Permission::Owner, ResourceRef::new("organization", organization.id)).await.unwrap();
         let count_statement = || Statement::from_string(DbBackend::Postgres, "SELECT COUNT(*) AS count FROM rustycog_outbox_events".to_owned());
         let before: i64 = fixture.db().query_one_raw(count_statement()).await.unwrap().unwrap().try_get("", "count").unwrap();
         let response = client.delete(format!("{base}/api/organizations/{}", organization.id))
@@ -1261,8 +1275,7 @@ async fn update_and_delete_organization_with_permissions() {
         .await
         .unwrap();
 
-    // PUT and DELETE on `/api/organizations/{org_id}` both require
-    // `Permission::Admin, "organization"`. Trailing UUID = org.id.
+    // PUT requires `Permission::Admin`; DELETE requires `Permission::Owner`.
     openfga
         .allow(
             common::browser_subject(owner_id),
@@ -1271,6 +1284,23 @@ async fn update_and_delete_organization_with_permissions() {
         )
         .await
         .expect("Failed to grant organization admin");
+
+    let admin_delete = client
+        .delete(format!("{}/api/organizations/{}", server_url, org.id))
+        .browser_as(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_delete.status(), StatusCode::FORBIDDEN);
+
+    openfga
+        .allow(
+            common::browser_subject(owner_id),
+            Permission::Owner,
+            ResourceRef::new("organization", org.id),
+        )
+        .await
+        .expect("Failed to grant organization owner");
 
     for rejected in [
         serde_json::json!({"description": "new description"}),

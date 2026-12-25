@@ -89,7 +89,6 @@ class CompanionTests(unittest.TestCase):
             campaign.state = {"name": values["name"], "run_id": values["run_id"], "cluster": "fixture",
                               "images": {"roles": {"recovery": {"tag": "verified-recovery"}}},
                               "values": values}
-            campaign.session_replica.internal_service_token = "c" * 64
             pki = campaign.root / "private/pki"
             pki.mkdir(parents=True)
             for role in COMPANIONS:
@@ -132,7 +131,9 @@ class CompanionTests(unittest.TestCase):
             self.assertTrue(hive_config["directory_enrollment"]["provisioning"])
             self.assertEqual(hive_config["server"]["port"], 0, "private directory decisions require TLS-only Hive")
             self.assertEqual(hive_config["openfga"]["port"], 8080)
-            self.assertEqual(len({hive_files[name] for name in ("close-token", "link-token", "control-token")}), 3)
+            self.assertNotIn("close-token", hive_files)
+            self.assertNotIn("link-token", hive_files)
+            self.assertIn("control-token", hive_files)
             self.assertNotIn("decision-token", hive_files)
             self.assertEqual(hive_files["hive-address.pem"], campaign.directory_material.identity("hive-address"))
             self.assertEqual(hive_config["queue"]["queues"]["invitation_created"], ["telegraph-events"])
@@ -182,7 +183,7 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(config["communication"]["template"]["descriptor_dir"], "/app/resources/communication_descriptor")
             self.assertEqual(config["reset_delivery"]["base_url"],
                              "https://iam.aiforall-local-full.svc.cluster.local:8443/iam")
-            self.assertEqual(config["reset_delivery"]["token_file"], "/app/reset/token")
+            self.assertNotIn("token_file", config["reset_delivery"])
             self.assertEqual(config["reset_delivery"]["ca_file"], "/app/certs/ca.crt")
             self.assertEqual(config["reset_delivery"]["client_identity_file"], "/app/config/reset.pem")
             self.assertEqual(telegraph["reset.pem"], campaign.directory_material.identity("mesh-telegraph"))
@@ -214,7 +215,7 @@ class CompanionTests(unittest.TestCase):
                     self.assertEqual(env["TELEGRAPH__TEMPLATE__RESET_PASSWORD_URL"]["value"],
                                      "https://127.0.0.1:18443/reset-password")
                     self.assertEqual(volumes["delivery"]["secret"]["secretName"], values["name"] + "-delivery-private")
-                    self.assertEqual(volumes["reset"]["secret"]["secretName"], values["name"] + "-reset-delivery")
+                    self.assertNotIn("reset", volumes)
                     self.assertEqual(volumes["resources"]["configMap"]["name"], values["name"] + "-mail-resources")
                     self.assertNotIn("admission", volumes)
                     self.assertTrue(all(m["readOnly"] for m in main["volumeMounts"]))

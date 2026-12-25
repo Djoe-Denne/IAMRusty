@@ -3,7 +3,14 @@
 //! This crate provides the HTTP interface for the application,
 //! implementing the `OpenAPI` specification.
 
-use axum::{extract::DefaultBodyLimit, middleware, routing::post, Extension, Router};
+use axum::{
+    extract::{DefaultBodyLimit, Request},
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::Response,
+    routing::post,
+    Extension, Router,
+};
 use iam_configuration::{IdpConfig, ServerConfig};
 use iam_domain::entity::events::reset_delivery::{
     RESET_DELIVERY_CLAIM_PATH, RESET_DELIVERY_COMPLETE_PATH,
@@ -126,23 +133,25 @@ pub fn create_router(
             "/api/auth/password/reset-authenticated",
             reset_password_authenticated,
         )
-        .authenticated()
-        // In mesh mode AuthUser comes from the envoy-mesh peer's principal,
-        // not a user JWT. Both S2S handlers also require the internal token gate.
-        .post("/internal/{provider_name}/token", internal_provider_token)
-        .authenticated()
-        .delete("/internal/{provider_name}/revoke", revoke_provider_token)
         .authenticated();
+    let builder = provider_token_routes(builder, peers);
 
     let builder = if replicated_account {
         replicated_browser_routes(builder)
     } else {
         builder
     };
+    let drift = Arc::new(context_drift::ContextDriftDetector::default());
     let mut router = builder
         .into_router()
         .merge(browser)
-        .merge(honey_tripwire::router(None))
+        .merge(honey_tripwire::router(Some(Arc::new(
+            honey_tripwire::DefaultQuarantineHook,
+        ))))
+        .layer(middleware::from_fn_with_state(
+            drift,
+            context_drift::observe_request_context,
+        ))
         .layer(middleware::from_fn(rate_limit_auth))
         .layer(middleware::from_fn(browser_session::response_policy))
         .layer(Extension(idp));
@@ -193,6 +202,79 @@ fn auth_routes(builder: RouteBuilder) -> RouteBuilder {
         )
 }
 
+fn apply_provider_peer_guard(
+    builder: RouteBuilder,
+    peers: Option<&InternalPeerSans>,
+) -> RouteBuilder {
+    if let Some(peers) = peers {
+        let refs: Vec<&str> = peers.provider_token.iter().map(String::as_str).collect();
+        builder.require_peer_san(&refs)
+    } else {
+        builder
+    }
+}
+
+pub(crate) const STATIC_S2S_HEADERS: &[&str] = &[
+    "x-iam-internal-token",
+    "x-iam-session-fallback-token",
+    "x-iam-checkpoint-token",
+    "x-iam-reset-delivery-token",
+    "x-iam-directory-enrollment-token",
+    "x-iam-directory-link-token",
+];
+
+/// Marker inserted strictly after `PeerSanGuard` succeeds and all static S2S
+/// shared-secret headers have been confirmed absent.
+/// The private unit field prevents external crates from forging this marker.
+#[derive(Clone, Copy, Debug)]
+pub struct MtlsAdmitted(());
+
+impl MtlsAdmitted {
+    #[cfg(test)]
+    pub(crate) const fn for_test() -> Self {
+        Self(())
+    }
+}
+
+pub(crate) fn has_static_s2s_header(headers: &HeaderMap) -> bool {
+    STATIC_S2S_HEADERS
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
+async fn mtls_only_guard(mut request: Request, next: Next) -> Result<Response, StatusCode> {
+    if has_static_s2s_header(request.headers()) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    request.extensions_mut().insert(MtlsAdmitted(()));
+    Ok(next.run(request).await)
+}
+
+fn provider_token_routes(builder: RouteBuilder, peers: Option<&InternalPeerSans>) -> RouteBuilder {
+    let token = post(internal_provider_token);
+    let revoke = axum::routing::delete(revoke_provider_token);
+    let (token, revoke) = if peers.is_some() {
+        (
+            token.route_layer(middleware::from_fn(mtls_only_guard)),
+            revoke.route_layer(middleware::from_fn(mtls_only_guard)),
+        )
+    } else {
+        (token, revoke)
+    };
+    let builder = apply_provider_peer_guard(
+        builder
+            .route("/internal/{provider_name}/token", token)
+            .authenticated(),
+        peers,
+    );
+    apply_provider_peer_guard(
+        builder
+            .route("/internal/{provider_name}/revoke", revoke)
+            .authenticated(),
+        peers,
+    )
+}
+
 fn peer_guard(names: &[String]) -> PeerSanGuard {
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     PeerSanGuard::new(&refs)
@@ -227,7 +309,9 @@ fn organization_signer_routes(
     routes.into_iter().fold(builder, |builder, (path, method)| {
         let bounded = method.layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(4096));
         let guarded = if let Some(peers) = peers {
-            bounded.route_layer(peer_guard(&peers.hive))
+            bounded
+                .route_layer(middleware::from_fn(mtls_only_guard))
+                .route_layer(peer_guard(&peers.hive))
         } else {
             bounded
         };
@@ -245,9 +329,15 @@ fn internal_routes(
     let checkpoint = post(session_checkpoint).layer(DefaultBodyLimit::max(256));
     let (claim, complete, checkpoint) = if let Some(peers) = peers {
         (
-            claim.route_layer(peer_guard(&peers.telegraph)),
-            complete.route_layer(peer_guard(&peers.telegraph)),
-            checkpoint.route_layer(peer_guard(&peers.ext_authz)),
+            claim
+                .route_layer(middleware::from_fn(mtls_only_guard))
+                .route_layer(peer_guard(&peers.telegraph)),
+            complete
+                .route_layer(middleware::from_fn(mtls_only_guard))
+                .route_layer(peer_guard(&peers.telegraph)),
+            checkpoint
+                .route_layer(middleware::from_fn(mtls_only_guard))
+                .route_layer(peer_guard(&peers.ext_authz)),
         )
     } else {
         (claim, complete, checkpoint)
@@ -262,7 +352,9 @@ fn internal_routes(
                 .route_layer(DefaultBodyLimit::max(256))
                 .route_layer(Extension(lane));
             let route = if let Some(peers) = peers {
-                route.route_layer(peer_guard(&peers.ext_authz))
+                route
+                    .route_layer(middleware::from_fn(mtls_only_guard))
+                    .route_layer(peer_guard(&peers.ext_authz))
             } else {
                 route
             };
@@ -318,10 +410,12 @@ pub async fn create_app_routes(
 
 #[cfg(test)]
 mod internal_route_guard_tests {
-    use super::{internal_routes, organization_signer_routes, InternalPeerSans};
+    use super::{
+        internal_routes, organization_signer_routes, provider_token_routes, InternalPeerSans,
+    };
     use axum::{
         body::Body,
-        http::{Request, StatusCode},
+        http::{Method, Request, StatusCode},
     };
     use rustycog::{
         config::AuthConfig,
@@ -352,20 +446,35 @@ mod internal_route_guard_tests {
             hive: vec!["hive-service".into()],
             ext_authz: vec!["ext-authz".into()],
             telegraph: vec!["telegraph-service".into()],
+            provider_token: Vec::new(),
         };
-        let guarded = internal_routes(
-            organization_signer_routes(RouteBuilder::new(test_state()), Some(&peers)),
-            None,
+        let guarded = provider_token_routes(
+            internal_routes(
+                organization_signer_routes(RouteBuilder::new(test_state()), Some(&peers)),
+                None,
+                Some(&peers),
+            ),
             Some(&peers),
         )
         .into_router();
-        for path in [
-            "/internal/organizations/00000000-0000-0000-0000-000000000001/signer/rotate",
-            "/internal/auth/session-liveness/checkpoint",
+        for (method, path) in [
+            (
+                Method::POST,
+                "/internal/organizations/00000000-0000-0000-0000-000000000001/signer/rotate",
+            ),
+            (Method::POST, "/internal/auth/session-liveness/checkpoint"),
+            (Method::POST, "/internal/github/token"),
+            (Method::DELETE, "/internal/github/revoke"),
         ] {
             let resp = guarded
                 .clone()
-                .oneshot(Request::post(path).body(Body::empty()).expect("req"))
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .expect("req"),
+                )
                 .await
                 .expect("resp");
             assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");
@@ -385,5 +494,47 @@ mod internal_route_guard_tests {
             .await
             .expect("resp");
         assert_ne!(resp.status(), StatusCode::NOT_FOUND);
+        assert!(super::has_static_s2s_header(&{
+            let mut h = axum::http::HeaderMap::new();
+            h.insert("x-iam-internal-token", "legacy".parse().expect("hdr"));
+            h
+        }));
+    }
+
+    #[tokio::test]
+    async fn mtls_only_guard_rejects_static_s2s_headers_and_marks_admitted() {
+        use axum::{middleware, routing::get, Extension, Router};
+        let app = Router::new().route(
+            "/internal",
+            get(
+                |admitted: Option<Extension<super::MtlsAdmitted>>| async move {
+                    if admitted.is_some() {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                },
+            )
+            .route_layer(middleware::from_fn(super::mtls_only_guard)),
+        );
+        let ok = app
+            .clone()
+            .oneshot(Request::get("/internal").body(Body::empty()).expect("req"))
+            .await
+            .expect("resp");
+        assert_eq!(ok.status(), StatusCode::OK);
+        for header_name in super::STATIC_S2S_HEADERS {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get("/internal")
+                        .header(*header_name, "legacy")
+                        .body(Body::empty())
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{header_name}");
+        }
     }
 }

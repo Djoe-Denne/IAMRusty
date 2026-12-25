@@ -170,12 +170,11 @@ class HostedMailContractTests(unittest.TestCase):
         name = f"k6-{RUN}"
         secrets = dict(item.args for item in campaign.secret.call_args_list)
         self.assertEqual(set(secrets), {name + suffix for suffix in
-                                       ("-delivery-private", "-delivery-public", "-reset-delivery")})
+                                       ("-delivery-private", "-delivery-public")})
         private = base64.urlsafe_b64encode(private_der[-32:]).decode().rstrip("=")
         public = base64.urlsafe_b64encode(public_der[-32:]).decode().rstrip("=")
         self.assertEqual(secrets[name + "-delivery-private"], {"key": private})
         self.assertEqual(secrets[name + "-delivery-public"], {"key": public})
-        self.assertNotEqual(secrets[name + "-reset-delivery"]["token"], private)
         self.assertEqual(campaign.r.cli.call_args.kwargs["stdin"], private_der)
         self.assertNotIn(private_der, campaign.r.cli.call_args.args)
         config, = campaign.create.call_args.args
@@ -183,8 +182,7 @@ class HostedMailContractTests(unittest.TestCase):
         self.assertEqual(config["metadata"]["name"], name + "-mail-resources")
         self.assertEqual(set(config["data"]), {purpose + suffix for purpose in SUBJECTS
                                                for suffix in (".toml", "_email.txt", "_email.html")})
-        for value in (private, secrets[name + "-reset-delivery"]["token"]):
-            self.assertNotIn(value, str(campaign.state) + str(config) + str(vars(box)))
+        self.assertNotIn(private, str(campaign.state) + str(config) + str(vars(box)))
 
     def test_missing_templates_or_unexpected_key_format_fail_before_deployment(self):
         import smtp_mailbox as mail

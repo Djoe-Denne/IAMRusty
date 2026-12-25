@@ -16,7 +16,7 @@ const MAX_BROWSER_VIEW: usize = 4096;
 pub struct BrowserFallback {
     http: Client,
     endpoint: Url,
-    token: HeaderValue,
+    token: Option<HeaderValue>,
     next_dispatch: Mutex<Instant>,
     slots: Semaphore,
 }
@@ -63,14 +63,17 @@ impl BrowserFallback {
             .and_then(|raw| Url::parse(raw).ok())
             .filter(|url| url.host().is_some() && url.path() == RESERVED_PATH)
             .ok_or("reserved fallback requires the exact private HTTPS IAM fallback URL")?;
-        let token = fallback_token(token)?;
+        let token = match token {
+            Some(value) if !value.trim().is_empty() => Some(fallback_token(Some(value))?),
+            _ => None,
+        };
         let ca = ca.ok_or("EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE is required")?;
         let identity = identity.ok_or("EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE is required")?;
         let http = reserved_iam_https_client(ca, identity)?;
         Ok(Self::new(http, endpoint, token))
     }
 
-    pub(super) fn new(http: Client, endpoint: Url, token: HeaderValue) -> Self {
+    pub(super) fn new(http: Client, endpoint: Url, token: Option<HeaderValue>) -> Self {
         Self {
             http,
             endpoint,
@@ -112,10 +115,11 @@ impl BrowserFallback {
         confirming_logout: bool,
     ) -> Result<Option<BrowserSession>, StatusCode> {
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-        let mut response = self
-            .http
-            .post(self.endpoint.clone())
-            .header(RESERVED_HEADER, self.token.clone())
+        let mut req = self.http.post(self.endpoint.clone());
+        if let Some(token) = &self.token {
+            req = req.header(RESERVED_HEADER, token.clone());
+        }
+        let mut response = req
             .json(&serde_json::json!({ "digest": hex::encode(digest), "confirming_logout": confirming_logout }))
             .send()
             .await
@@ -155,12 +159,12 @@ mod tests {
         "https://iam.example.test/iam/internal/auth/browser-session/fallback";
 
     #[test]
-    fn reserved_bootstrap_contract_rejects_url_aliases_and_requires_tls_and_capability() {
+    fn reserved_bootstrap_contract_rejects_url_aliases_and_requires_tls() {
         assert_eq!(
             BrowserFallback::new_reserved(Some(RESERVED_URL), None, None, None)
                 .err()
                 .as_deref(),
-            Some("missing or invalid fallback capability")
+            Some("EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE is required")
         );
         for url in [
             "http://iam.example.test/iam/internal/auth/browser-session/fallback",
@@ -179,14 +183,12 @@ mod tests {
                 Some("reserved fallback requires the exact private HTTPS IAM fallback URL")
             );
         }
-        for token in ["", " ", "line\nbreak"] {
-            assert_eq!(
-                BrowserFallback::new_reserved(Some(RESERVED_URL), Some(token), None, None)
-                    .err()
-                    .as_deref(),
-                Some("missing or invalid fallback capability")
-            );
-        }
+        assert_eq!(
+            BrowserFallback::new_reserved(Some(RESERVED_URL), Some("line\nbreak"), None, None)
+                .err()
+                .as_deref(),
+            Some("missing or invalid fallback capability")
+        );
         assert_eq!(
             BrowserFallback::new_reserved(Some(RESERVED_URL), Some("fixture"), None, None)
                 .err()
@@ -230,7 +232,7 @@ mod tests {
             let fallback = BrowserFallback::new(
                 client,
                 format!("{}{RESERVED_PATH}", mock.uri()).parse().unwrap(),
-                fallback_token(Some("fixture")).unwrap(),
+                None,
             );
             assert_eq!(
                 fallback.lookup(&[7; 32], false).await.err(),

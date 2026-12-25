@@ -55,7 +55,7 @@ pub fn create_router(state: AppState) -> Router {
             scoped(delete(delete_organization)),
         )
         .authenticated()
-        .with_permission_on(Permission::Admin, "organization")
+        .with_permission_on(Permission::Owner, "organization")
         .route(
             "/api/organizations/{organization_id}/sync-jobs",
             scoped(post(start_sync_job)),
@@ -70,6 +70,7 @@ pub fn create_router(state: AppState) -> Router {
         .with_permission_on(Permission::Admin, "organization");
     with_organization_signer_routes(with_invitation_routes(with_membership_routes(builder)))
         .into_router()
+        .merge(readiness::honey::router())
 }
 
 fn with_membership_routes(builder: RouteBuilder) -> RouteBuilder {
@@ -91,13 +92,13 @@ fn with_membership_routes(builder: RouteBuilder) -> RouteBuilder {
             scoped(post(add_member)),
         )
         .authenticated()
-        .with_permission_on(Permission::Write, "organization")
+        .with_permission_on(Permission::Admin, "organization")
         .route(
             "/api/organizations/{organization_id}/members/{user_id}",
             scoped(delete(remove_member)),
         )
         .authenticated()
-        .with_permission_on_param(Permission::Write, "organization", "organization_id")
+        .with_permission_on_param(Permission::Admin, "organization", "organization_id")
         .route(
             "/api/organizations/{organization_id}/members",
             scoped(get(list_members)),
@@ -115,7 +116,7 @@ fn with_membership_routes(builder: RouteBuilder) -> RouteBuilder {
             scoped(patch(update_member)),
         )
         .authenticated()
-        .with_permission_on_param(Permission::Write, "organization", "organization_id")
+        .with_permission_on_param(Permission::Admin, "organization", "organization_id")
 }
 
 fn with_invitation_routes(builder: RouteBuilder) -> RouteBuilder {
@@ -125,13 +126,13 @@ fn with_invitation_routes(builder: RouteBuilder) -> RouteBuilder {
             scoped(post(create_invitation)),
         )
         .authenticated()
-        .with_permission_on(Permission::Write, "organization")
+        .with_permission_on(Permission::Admin, "organization")
         .route(
             "/api/organizations/{organization_id}/invitations/{invitation_id}",
             scoped(delete(cancel_invitation)),
         )
         .authenticated()
-        .with_permission_on_param(Permission::Write, "organization", "organization_id")
+        .with_permission_on_param(Permission::Admin, "organization", "organization_id")
         .route(
             "/api/invitations/accept",
             post(accept_invitation_json)

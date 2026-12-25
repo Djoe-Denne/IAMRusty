@@ -63,6 +63,7 @@ pub fn create_router_with_snapshot_peers(
             snapshot_peer_sans,
         ))
         .merge(runtime_control_routes(state, runtime_origin_auth))
+        .merge(readiness::honey::router())
 }
 
 fn grant_snapshot_peer_sans(config: &ServerConfig) -> anyhow::Result<Option<Vec<String>>> {

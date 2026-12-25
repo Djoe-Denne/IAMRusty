@@ -1,22 +1,19 @@
-//! One-shot private Hive → IAM requests, using only the service's own identity.
+//! One-shot private Hive → IAM requests authenticated strictly by Hive's mTLS client certificate.
 use async_trait::async_trait;
 use hive_configuration::AppConfig;
-use hive_domain::port::{
-    service::WorkloadIdentity,
-    work_connection::{IamWorkConnectionClient, WorkError, WorkReply, WorkRequest},
+use hive_domain::port::work_connection::{
+    IamWorkConnectionClient, WorkError, WorkReply, WorkRequest,
 };
 use reqwest::{redirect::Policy, Client, Identity, StatusCode, Url};
 use rustycog::permission::PrincipalRef;
-use std::{fs, sync::Arc, time::Duration};
+use std::{fs, time::Duration};
 use uuid::Uuid;
 
-const CREDENTIAL: &str = "iam-internal-token";
 const MAX_REPLY: usize = 1024 * 1024;
 
 pub struct HttpWorkConnectionClient {
     client: Client,
     origin: Url,
-    workload: Arc<dyn WorkloadIdentity>,
 }
 
 impl HttpWorkConnectionClient {
@@ -61,14 +58,7 @@ impl HttpWorkConnectionClient {
         let client = builder
             .build()
             .map_err(|_| "Invalid IAM administration transport")?;
-        let workload =
-            super::compose_workload_identity(iam.workload.as_ref(), &iam.api_key, CREDENTIAL)
-                .map_err(|_| "Invalid Hive workload credential")?;
-        Ok(Self {
-            client,
-            origin,
-            workload,
-        })
+        Ok(Self { client, origin })
     }
 }
 
@@ -81,22 +71,13 @@ impl IamWorkConnectionClient for HttpWorkConnectionClient {
         correlation_id: Uuid,
         request: &WorkRequest,
     ) -> Result<WorkReply, WorkError> {
-        let credential = self
-            .workload
-            .resolve(CREDENTIAL)
-            .await
-            .map_err(|_| WorkError::Unavailable)?;
         let mut url = self.origin.clone();
         url.set_path(&format!(
             "/iam/internal/organizations/{organization}/work-connections/v1"
         ));
-        let mut credential_header = reqwest::header::HeaderValue::from_str(&credential.secret)
-            .map_err(|_| WorkError::Unavailable)?;
-        credential_header.set_sensitive(true);
         let mut response = self
             .client
             .post(url)
-            .header("x-iam-internal-token", credential_header)
             .json(&serde_json::json!({
                 "actor":{"issuer":actor.issuer,"subject":actor.subject},
                 "correlation_id":correlation_id,"request":request,

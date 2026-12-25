@@ -17,7 +17,7 @@ async fn allow_write(openfga: &common::TestOpenFga, user: Uuid, org: Uuid) {
     openfga
         .allow(
             common::browser_subject(user),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", org),
         )
         .await

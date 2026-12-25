@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Production Layer-B / C / D intrusion-detection overlay (ADR 0511 Pillar 7).
+# Apply separately on production clusters that install Cilium Tetragon and
+# Envoy Gateway / TPM mTLS CRDs. Do not include in plain Kind local overlays.
+# Note: `k8s-audit-policy.yaml` is passed to kube-apiserver via --audit-policy-file,
+# and `postgres-canary.sql` is applied via database bootstrap jobs.
+resources:
+  - honey-tokens.yaml
+  - tetragon-rust-services.yaml
+  - tpm-controlplane-gate.yaml
+  - worm-audit-alerts.yaml

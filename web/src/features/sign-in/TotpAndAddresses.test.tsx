@@ -215,7 +215,8 @@ describe("ProfileAddresses and AddressConfirmation", () => {
           </MemoryRouter>,
         );
       });
-      expect(hookVal.link.token).toBe(TOKEN);
+      expect(hookVal.link.token).toBeNull();
+      expect(window.sessionStorage.getItem("oodhive-pending-address")).toBeNull();
 
       await flush(() => { clickButton(container, "Confirmer l’adresse"); });
       expect(container.textContent).toContain("ne peut pas être utilisé");

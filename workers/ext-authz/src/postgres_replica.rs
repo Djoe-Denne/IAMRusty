@@ -113,7 +113,7 @@ impl ReplicaSource for PostgresReplica {
 struct CheckpointClient {
     http: Client,
     endpoint: Url,
-    token: HeaderValue,
+    token: Option<HeaderValue>,
 }
 
 impl CheckpointClient {
@@ -121,10 +121,11 @@ impl CheckpointClient {
         let generation = replica.ready_generation().await?;
         let challenge = Uuid::new_v4();
         let started = boot_time()?;
-        let response = self
-            .http
-            .post(self.endpoint.clone())
-            .header("x-iam-checkpoint-token", self.token.clone())
+        let mut req = self.http.post(self.endpoint.clone());
+        if let Some(token) = &self.token {
+            req = req.header("x-iam-checkpoint-token", token.clone());
+        }
+        let response = req
             .json(&serde_json::json!({ "challenge": challenge }))
             .send()
             .await
@@ -226,12 +227,16 @@ impl CheckpointClient {
                     && url.path() == "/iam/internal/auth/session-liveness/checkpoint"
             })
             .ok_or("checkpoint endpoint requires the private HTTPS IAM checkpoint URL")?;
-        let mut token = std::env::var("EXT_AUTHZ_CHECKPOINT_TOKEN")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .and_then(|value| HeaderValue::from_str(&value).ok())
-            .ok_or("missing or invalid checkpoint capability")?;
-        token.set_sensitive(true);
+        let token = match std::env::var("EXT_AUTHZ_CHECKPOINT_TOKEN") {
+            Ok(value) if !value.trim().is_empty() => {
+                let mut hv = HeaderValue::from_str(&value)
+                    .map_err(|_| "missing or invalid checkpoint capability")?;
+                hv.set_sensitive(true);
+                Some(hv)
+            }
+            Ok(_) | Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err("missing or invalid checkpoint capability".into()),
+        };
         let http = iam_https_client(
             "EXT_AUTHZ_CHECKPOINT_CA_FILE",
             "EXT_AUTHZ_CHECKPOINT_IDENTITY_FILE",

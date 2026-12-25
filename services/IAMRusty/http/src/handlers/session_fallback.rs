@@ -34,7 +34,7 @@ pub struct SessionFallbackLimits {
 
 /// One shared reserved lane for an authoritative IAM application.
 pub struct SessionFallback {
-    token: String,
+    token: Option<String>,
     limits: SessionFallbackLimits,
     checker: Arc<dyn ReservedSessionChecker>,
     capacity: Arc<Semaphore>,
@@ -44,6 +44,25 @@ pub struct SessionFallback {
 }
 
 impl SessionFallback {
+    /// Construct a reserved fallback lane authorized exclusively by verified mTLS peer SAN.
+    ///
+    /// # Errors
+    /// Returns an error for invalid limits.
+    pub fn new_mtls_only(
+        limits: SessionFallbackLimits,
+        checker: Arc<dyn ReservedSessionChecker>,
+    ) -> Result<Self, &'static str> {
+        validate_fallback_limits(&limits)?;
+        Ok(Self {
+            token: None,
+            capacity: Arc::new(Semaphore::new(limits.concurrency)),
+            checker,
+            limits,
+            last_start: Mutex::new(None),
+            #[cfg(test)]
+            clock: Arc::new(Instant::now),
+        })
+    }
     /// The supplied tokens must be the credentials configured for this IAM
     /// application. The reserved checker must use the dedicated fenced-writer
     /// pool. Its future must retain ownership through checkout, query and
@@ -72,17 +91,9 @@ impl SessionFallback {
         {
             return Err("invalid fallback capability");
         }
-        if !(1..=Semaphore::MAX_PERMITS).contains(&limits.concurrency)
-            || limits.spacing.is_zero()
-            || limits.response_budget.is_zero()
-            || limits.response_margin.is_zero()
-            || limits.response_margin >= limits.response_budget
-            || limits.response_budget >= WORKER_UPSTREAM_BUDGET
-        {
-            return Err("invalid fallback limits");
-        }
+        validate_fallback_limits(&limits)?;
         Ok(Self {
-            token,
+            token: Some(token),
             capacity: Arc::new(Semaphore::new(limits.concurrency)),
             checker,
             limits,
@@ -99,11 +110,14 @@ impl SessionFallback {
     }
 
     fn authenticate(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        let Some(expected) = self.token.as_deref() else {
+            return Err(StatusCode::FORBIDDEN);
+        };
         let values = headers.get_all(CAPABILITY_HEADER);
         let mut tokens = values.iter();
         match (tokens.next(), tokens.next()) {
             (Some(token), None)
-                if constant_time_token_eq(token.as_bytes(), self.token.as_bytes()) =>
+                if constant_time_token_eq(token.as_bytes(), expected.as_bytes()) =>
             {
                 Ok(())
             }
@@ -177,6 +191,19 @@ impl SessionFallback {
     }
 }
 
+fn validate_fallback_limits(limits: &SessionFallbackLimits) -> Result<(), &'static str> {
+    if !(1..=Semaphore::MAX_PERMITS).contains(&limits.concurrency)
+        || limits.spacing.is_zero()
+        || limits.response_budget.is_zero()
+        || limits.response_margin.is_zero()
+        || limits.response_margin >= limits.response_budget
+        || limits.response_budget >= WORKER_UPSTREAM_BUDGET
+    {
+        return Err("invalid fallback limits");
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserQuery {
@@ -188,6 +215,7 @@ struct BrowserQuery {
 pub async fn browser_fallback(
     Extension(lane): Extension<Arc<SessionFallback>>,
     Extension(issuer): Extension<PlatformIssuer>,
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     request: Request,
 ) -> Result<(HeaderMap, Json<BrowserSessionView>), StatusCode> {
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
@@ -200,7 +228,9 @@ pub async fn browser_fallback(
         {
             return Err(StatusCode::FORBIDDEN);
         }
-        lane.authenticate(request.headers())?;
+        if admitted.is_none() {
+            lane.authenticate(request.headers())?;
+        }
         let Json(query) = Json::<BrowserQuery>::from_request(request, &())
             .await
             .map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -239,4 +269,49 @@ pub async fn browser_fallback(
         axum::http::HeaderValue::from_static("no-store"),
     );
     Ok((headers, Json(view)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionFallback, SessionFallbackLimits};
+    use axum::http::{HeaderMap, StatusCode};
+    use iam_domain::port::session_fallback::{
+        BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    struct UnavailableChecker;
+
+    #[async_trait::async_trait]
+    impl ReservedSessionChecker for UnavailableChecker {
+        async fn lookup_browser_reserved(
+            &self,
+            _: &str,
+            _: &str,
+            _: bool,
+            _: Instant,
+        ) -> ReservedCompletion<BrowserSessionView> {
+            ReservedCompletion::NotDispatched
+        }
+    }
+
+    #[test]
+    fn mtls_only_fallback_denies_header_auth_path() {
+        let limits = SessionFallbackLimits {
+            concurrency: 1,
+            spacing: Duration::from_millis(10),
+            response_budget: Duration::from_millis(200),
+            response_margin: Duration::from_millis(20),
+        };
+        let lane = SessionFallback::new_mtls_only(limits, Arc::new(UnavailableChecker))
+            .expect("valid mtls-only fallback");
+        assert!(lane.token.is_none());
+        assert_eq!(
+            lane.authenticate(&HeaderMap::new()),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
 }

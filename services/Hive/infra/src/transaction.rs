@@ -33,6 +33,14 @@ use crate::repository::{
     SyncJobWriteRepositoryImpl,
 };
 
+struct HiveOrgAuthority(Uuid);
+
+impl tenant_vault::TenantAuthority for HiveOrgAuthority {
+    fn current_owner(&self) -> Option<Uuid> {
+        Some(self.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct HiveOutboxUnitOfWorkImpl {
     db: DbConnectionPool,
@@ -69,6 +77,24 @@ impl HiveOutboxUnitOfWorkImpl {
     pub fn with_wake(mut self, wake: Option<authorization_journal::wake::WakePublisher>) -> Self {
         self.wake = wake;
         self
+    }
+
+    async fn begin_for_org(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<tenant_vault::ScopedTenantTxn<HiveOrgAuthority>, ApplicationError> {
+        let authority = HiveOrgAuthority(organization_id);
+        let cap =
+            tenant_vault::VerifiedTenantCap::verify(&authority, organization_id).map_err(|_| {
+                ApplicationError::Domain(DomainError::permission_denied(
+                    "Invalid organization scope",
+                ))
+            })?;
+        cap.begin(self.db.get_write_connection().as_ref())
+            .await
+            .map_err(|_| {
+                ApplicationError::internal_error("failed to initialize scoped Hive transaction")
+            })
     }
 
     async fn begin(&self) -> Result<DatabaseTransaction, ApplicationError> {
@@ -207,6 +233,58 @@ impl HiveOutboxUnitOfWorkImpl {
                 .await;
         }
         Ok(out)
+    }
+
+    async fn finish_scoped_and_wake<T>(
+        &self,
+        scoped: tenant_vault::ScopedTenantTxn<HiveOrgAuthority>,
+        result: Result<T, ApplicationError>,
+    ) -> Result<T, ApplicationError> {
+        let out = match result {
+            Ok(value) => {
+                scoped.commit().await.map_err(|_| {
+                    ApplicationError::internal_error("failed to commit scoped Hive transaction")
+                })?;
+                value
+            }
+            Err(error) => {
+                if let Err(rollback_error) = scoped.rollback().await {
+                    tracing::error!(
+                        ?rollback_error,
+                        "failed to rollback scoped Hive transaction"
+                    );
+                }
+                return Err(error);
+            }
+        };
+        if let Some(wake) = &self.wake {
+            wake.signal_and_await_local(std::time::Duration::from_millis(50))
+                .await;
+        }
+        Ok(out)
+    }
+
+    async fn finish_scoped<T>(
+        scoped: tenant_vault::ScopedTenantTxn<HiveOrgAuthority>,
+        result: Result<T, ApplicationError>,
+    ) -> Result<T, ApplicationError> {
+        match result {
+            Ok(value) => {
+                scoped.commit().await.map_err(|_| {
+                    ApplicationError::internal_error("failed to commit scoped Hive transaction")
+                })?;
+                Ok(value)
+            }
+            Err(error) => {
+                if let Err(rollback_error) = scoped.rollback().await {
+                    tracing::error!(
+                        ?rollback_error,
+                        "failed to rollback scoped Hive transaction"
+                    );
+                }
+                Err(error)
+            }
+        }
     }
 
     async fn finish<T>(
@@ -519,30 +597,30 @@ impl HiveOutboxUnitOfWorkImpl {
             }
         }
         if let Some((actor_id, actor_issuer)) = actor {
-            let required = new_roles.map_or(target_tier, |roles| {
-                target_tier.max(Self::tier_of_roles(roles))
-            });
-            if required > 0 {
-                let actor_member = OrganizationMemberReadRepositoryImpl::find_by_organization_issuer_and_user_with_connection(
-                    txn,
-                    &organization.id,
-                    actor_issuer,
-                    &actor_id,
-                )
-                .await
-                .map_err(ApplicationError::Domain)?
-                .ok_or_else(|| {
-                    ApplicationError::Domain(DomainError::permission_denied(
-                        "Caller is not an organization member",
-                    ))
-                })?;
-                if actor_member.status != hive_domain::entity::MemberStatus::Active
-                    || Self::tier_of_member(organization, &actor_member) < required
-                {
-                    return Err(ApplicationError::Domain(DomainError::permission_denied(
-                        "Insufficient organization role authority for target member",
-                    )));
-                }
+            let required = new_roles
+                .map_or(target_tier, |roles| {
+                    target_tier.max(Self::tier_of_roles(roles))
+                })
+                .max(1);
+            let actor_member = OrganizationMemberReadRepositoryImpl::find_by_organization_issuer_and_user_with_connection(
+                txn,
+                &organization.id,
+                actor_issuer,
+                &actor_id,
+            )
+            .await
+            .map_err(ApplicationError::Domain)?
+            .ok_or_else(|| {
+                ApplicationError::Domain(DomainError::permission_denied(
+                    "Caller is not an organization member",
+                ))
+            })?;
+            if actor_member.status != hive_domain::entity::MemberStatus::Active
+                || Self::tier_of_member(organization, &actor_member) < required
+            {
+                return Err(ApplicationError::Domain(DomainError::permission_denied(
+                    "Insufficient organization role authority for target member",
+                )));
             }
         }
         Ok(())
@@ -611,15 +689,16 @@ impl HiveOutboxUnitOfWorkImpl {
         actor: Option<(Uuid, &str)>,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<OrganizationMember, ApplicationError> {
-        let txn = self.begin().await?;
+        let scoped = self.begin_for_org(organization_id).await?;
+        let txn = scoped.transaction();
         let result = async {
-            let organization = Self::lock_organization_exclusive(&txn, organization_id).await?;
+            let organization = Self::lock_organization_exclusive(txn, organization_id).await?;
             let mut member =
-                Self::lock_member_for_replacement(&txn, organization_id, user_id, issuer).await?;
+                Self::lock_member_for_replacement(txn, organization_id, user_id, issuer).await?;
             let resolved_roles =
-                Self::resolve_replacement_roles(&txn, organization_id, &roles).await?;
+                Self::resolve_replacement_roles(txn, organization_id, &roles).await?;
             Self::enforce_transactional_member_rbac(
-                &txn,
+                txn,
                 &organization,
                 &member,
                 Some(&resolved_roles),
@@ -629,9 +708,9 @@ impl HiveOutboxUnitOfWorkImpl {
             let member_id = member.id.ok_or_else(|| {
                 ApplicationError::internal_error("locked member is missing an ID")
             })?;
-            let change = Change::member(&txn, &member).await?;
+            let change = Change::member(txn, &member).await?;
             MemberRoleWriteRepositoryImpl::delete_by_organization_member_with_connection(
-                &txn, &member_id,
+                txn, &member_id,
             )
             .await?;
             let mut grants = Vec::with_capacity(resolved_roles.len());
@@ -644,18 +723,18 @@ impl HiveOutboxUnitOfWorkImpl {
                     Utc::now(),
                 );
                 grants
-                    .push(MemberRoleWriteRepositoryImpl::save_with_connection(&txn, &grant).await?);
+                    .push(MemberRoleWriteRepositoryImpl::save_with_connection(txn, &grant).await?);
             }
             member.update_roles(grants);
             let mut saved =
-                OrganizationMemberWriteRepositoryImpl::save_with_connection(&txn, &member).await?;
+                OrganizationMemberWriteRepositoryImpl::save_with_connection(txn, &member).await?;
             // Persistence maps membership metadata, not its loaded grants.
             saved.roles = member.roles;
-            change.record(&txn, &self.outbox, event.as_ref()).await?;
+            change.record(txn, &self.outbox, event.as_ref()).await?;
             Ok(saved)
         }
         .await;
-        self.finish_and_wake(txn, result).await
+        self.finish_scoped_and_wake(scoped, result).await
     }
 
     async fn remove_member_with_optional_actor(
@@ -666,24 +745,170 @@ impl HiveOutboxUnitOfWorkImpl {
         actor: Option<(Uuid, &str)>,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<(), ApplicationError> {
-        let txn = self.begin().await?;
+        let scoped = self.begin_for_org(organization_id).await?;
+        let txn = scoped.transaction();
         let result = async {
-            let organization = Self::lock_organization_exclusive(&txn, organization_id).await?;
+            let organization = Self::lock_organization_exclusive(txn, organization_id).await?;
             let member =
-                Self::lock_member_for_replacement(&txn, organization_id, user_id, issuer).await?;
-            Self::enforce_transactional_member_rbac(&txn, &organization, &member, None, actor)
+                Self::lock_member_for_replacement(txn, organization_id, user_id, issuer).await?;
+            Self::enforce_transactional_member_rbac(txn, &organization, &member, None, actor)
                 .await?;
             let member_id = member.id.ok_or_else(|| {
                 ApplicationError::Domain(DomainError::invalid_input("Member ID is required"))
             })?;
-            let change = Change::member(&txn, &member).await?;
-            OrganizationMemberWriteRepositoryImpl::delete_by_id_with_connection(&txn, &member_id)
+            let change = Change::member(txn, &member).await?;
+            OrganizationMemberWriteRepositoryImpl::delete_by_id_with_connection(txn, &member_id)
                 .await?;
-            change.record(&txn, &self.outbox, event.as_ref()).await?;
+            change.record(txn, &self.outbox, event.as_ref()).await?;
             Ok(())
         }
         .await;
-        self.finish_and_wake(txn, result).await
+        self.finish_scoped_and_wake(scoped, result).await
+    }
+
+    async fn delete_organization_inner(
+        &self,
+        organization_id: Uuid,
+        actor: Option<(Uuid, &str)>,
+        mut event: hive_domain::OrganizationDeletedEvent,
+    ) -> Result<(), ApplicationError> {
+        let scoped = self.begin_for_org(organization_id).await?;
+        let txn = scoped.transaction();
+        let result = async {
+            use crate::repository::entity::{organization_members, organizations};
+            let organization = organizations::Entity::find_by_id(organization_id)
+                .lock_exclusive()
+                .one(txn)
+                .await
+                .map_err(|_| {
+                    ApplicationError::internal_error("failed to lock organization writer")
+                })?
+                .ok_or_else(|| {
+                    ApplicationError::Domain(DomainError::entity_not_found(
+                        "Organization",
+                        &organization_id.to_string(),
+                    ))
+                })?;
+            let owner_issuer = organization.owner_issuer.clone().ok_or_else(|| {
+                ApplicationError::Domain(DomainError::invalid_input("EVENT_PRINCIPAL_UNRESOLVED"))
+            })?;
+            rustycog::permission::PrincipalRef::new(&owner_issuer, organization.owner_user_id)
+                .map_err(|_| {
+                    ApplicationError::Domain(DomainError::invalid_input(
+                        "EVENT_PRINCIPAL_UNRESOLVED",
+                    ))
+                })?;
+            Self::ensure_delete_actor_is_owner(txn, &organization, actor).await?;
+            Self::ensure_no_pending_directory_enrollment(txn, organization_id).await?;
+            let members = organization_members::Entity::find()
+                .filter(organization_members::Column::OrganizationId.eq(organization_id))
+                .lock_exclusive()
+                .all(txn)
+                .await
+                .map_err(|_| {
+                    ApplicationError::internal_error(
+                        "failed to snapshot organization member principals",
+                    )
+                })?;
+            let mut principals = Vec::with_capacity(members.len());
+            for member in members {
+                rustycog::permission::PrincipalRef::new(&member.issuer, member.user_id).map_err(
+                    |_| {
+                        ApplicationError::Domain(DomainError::invalid_input(
+                            "EVENT_PRINCIPAL_UNRESOLVED",
+                        ))
+                    },
+                )?;
+                principals.push(hive_domain::MemberPrincipal {
+                    issuer: member.issuer,
+                    user_id: member.user_id,
+                });
+            }
+            event.organization_id = organization_id;
+            event.owner_user_id = organization.owner_user_id;
+            event.owner_issuer = Some(owner_issuer);
+            event.member_user_ids = principals.iter().map(|member| member.user_id).collect();
+            event.member_principals = Some(principals);
+            let change = Change::deletion(txn, organization_id).await?;
+            MemberRoleWriteRepositoryImpl::delete_by_organization_with_connection(
+                txn,
+                &organization_id,
+            )
+            .await?;
+            OrganizationMemberWriteRepositoryImpl::delete_by_organization_with_connection(
+                txn,
+                &organization_id,
+            )
+            .await?;
+            OrganizationWriteRepositoryImpl::delete_by_id_with_connection(txn, &organization_id)
+                .await?;
+            let deleted = hive_domain::HiveDomainEvent::OrganizationDeleted(event);
+            change.record(txn, &self.outbox, &deleted).await?;
+            Ok(())
+        }
+        .await;
+        self.finish_scoped_and_wake(scoped, result).await
+    }
+
+    async fn ensure_delete_actor_is_owner(
+        txn: &DatabaseTransaction,
+        organization: &crate::repository::entity::organizations::Model,
+        actor: Option<(Uuid, &str)>,
+    ) -> Result<(), ApplicationError> {
+        let Some((actor_id, actor_issuer)) = actor else {
+            return Ok(());
+        };
+        if organization.owner_user_id == actor_id
+            && organization.owner_issuer.as_deref() == Some(actor_issuer)
+        {
+            return Ok(());
+        }
+        let member = OrganizationMemberReadRepositoryImpl::find_by_organization_issuer_and_user_with_connection(
+            txn,
+            &organization.id,
+            actor_issuer,
+            &actor_id,
+        )
+        .await
+        .map_err(ApplicationError::Domain)?
+        .ok_or_else(|| {
+            ApplicationError::Domain(DomainError::permission_denied(
+                "Only organization owners can delete an organization",
+            ))
+        })?;
+        let domain_org = crate::repository::organization_repository::OrganizationMapper::to_domain(
+            organization.clone(),
+        );
+        if member.status != hive_domain::entity::MemberStatus::Active
+            || Self::tier_of_member(&domain_org, &member) < 2
+        {
+            return Err(ApplicationError::Domain(DomainError::permission_denied(
+                "Only organization owners can delete an organization",
+            )));
+        }
+        Ok(())
+    }
+
+    async fn ensure_no_pending_directory_enrollment(
+        txn: &DatabaseTransaction,
+        organization_id: Uuid,
+    ) -> Result<(), ApplicationError> {
+        if txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT 1 FROM hive_directory_enrollments
+             WHERE organization_id=$1 AND phase IN ('reserved','iam_fenced')",
+                [organization_id.into()],
+            ))
+            .await
+            .map_err(|_| ApplicationError::internal_error("failed to read directory enrollment"))?
+            .is_some()
+        {
+            return Err(ApplicationError::Domain(
+                DomainError::business_rule_violation(PENDING_DELETION_RULE),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -719,22 +944,23 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         }
         organization.settings =
             serde_json::json!({"visibility":"Private","protection":protection.mode});
-        let txn = self.begin().await?;
+        let scoped = self.begin_for_org(organization.id).await?;
+        let txn = scoped.transaction();
         let result = async {
             if let Some(previous) =
-                creation::reserve(&txn, &organization, &issuer, protection).await?
+                creation::reserve(txn, &organization, &issuer, protection).await?
             {
                 return Ok(previous);
             }
-            let saved = Self::persist_new_organization(&txn, &organization, &issuer).await?;
-            creation::initialize(&txn, &saved, &issuer, protection).await?;
+            let saved = Self::persist_new_organization(txn, &organization, &issuer).await?;
+            creation::initialize(txn, &saved, &issuer, protection).await?;
             Change::created(saved.id)
-                .record(&txn, &self.outbox, event.as_ref())
+                .record(txn, &self.outbox, event.as_ref())
                 .await?;
             Ok(saved)
         }
         .await;
-        self.finish_and_wake(txn, result).await
+        self.finish_scoped_and_wake(scoped, result).await
     }
 
     async fn update_organization(
@@ -742,9 +968,10 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         organization: Organization,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<Organization, ApplicationError> {
-        let txn = self.begin().await?;
+        let scoped = self.begin_for_org(organization.id).await?;
+        let txn = scoped.transaction();
         let result = async {
-            let current = Self::lock_organization_exclusive(&txn, organization.id).await?;
+            let current = Self::lock_organization_exclusive(txn, organization.id).await?;
             if (current.owner_user_id, &current.owner_issuer)
                 != (organization.owner_user_id, &organization.owner_issuer)
             {
@@ -753,109 +980,31 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
                 )));
             }
             let saved =
-                OrganizationWriteRepositoryImpl::save_with_connection(&txn, &organization).await?;
-            self.record(&txn, event.as_ref()).await?;
+                OrganizationWriteRepositoryImpl::save_with_connection(txn, &organization).await?;
+            self.record(txn, event.as_ref()).await?;
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        Self::finish_scoped(scoped, result).await
     }
 
     async fn delete_organization(
         &self,
         organization_id: Uuid,
-        mut event: hive_domain::OrganizationDeletedEvent,
+        event: hive_domain::OrganizationDeletedEvent,
     ) -> Result<(), ApplicationError> {
-        let txn = self.begin().await?;
-        let result = async {
-            use crate::repository::entity::{organization_members, organizations};
-            let organization = organizations::Entity::find_by_id(organization_id)
-                .lock_exclusive()
-                .one(&txn)
-                .await
-                .map_err(|_| {
-                    ApplicationError::internal_error("failed to lock organization writer")
-                })?
-                .ok_or_else(|| {
-                    ApplicationError::Domain(DomainError::entity_not_found(
-                        "Organization",
-                        &organization_id.to_string(),
-                    ))
-                })?;
-            if txn
-                .query_one_raw(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT 1 FROM hive_directory_enrollments
-                 WHERE organization_id=$1 AND phase IN ('reserved','iam_fenced')",
-                    [organization_id.into()],
-                ))
-                .await
-                .map_err(|_| {
-                    ApplicationError::internal_error("failed to read directory enrollment")
-                })?
-                .is_some()
-            {
-                return Err(ApplicationError::Domain(
-                    DomainError::business_rule_violation(PENDING_DELETION_RULE),
-                ));
-            }
-            let owner_issuer = organization.owner_issuer.ok_or_else(|| {
-                ApplicationError::Domain(DomainError::invalid_input("EVENT_PRINCIPAL_UNRESOLVED"))
-            })?;
-            rustycog::permission::PrincipalRef::new(&owner_issuer, organization.owner_user_id)
-                .map_err(|_| {
-                    ApplicationError::Domain(DomainError::invalid_input(
-                        "EVENT_PRINCIPAL_UNRESOLVED",
-                    ))
-                })?;
-            let members = organization_members::Entity::find()
-                .filter(organization_members::Column::OrganizationId.eq(organization_id))
-                .lock_exclusive()
-                .all(&txn)
-                .await
-                .map_err(|_| {
-                    ApplicationError::internal_error(
-                        "failed to snapshot organization member principals",
-                    )
-                })?;
-            let mut principals = Vec::with_capacity(members.len());
-            for member in members {
-                rustycog::permission::PrincipalRef::new(&member.issuer, member.user_id).map_err(
-                    |_| {
-                        ApplicationError::Domain(DomainError::invalid_input(
-                            "EVENT_PRINCIPAL_UNRESOLVED",
-                        ))
-                    },
-                )?;
-                principals.push(hive_domain::MemberPrincipal {
-                    issuer: member.issuer,
-                    user_id: member.user_id,
-                });
-            }
-            event.organization_id = organization_id;
-            event.owner_user_id = organization.owner_user_id;
-            event.owner_issuer = Some(owner_issuer);
-            event.member_user_ids = principals.iter().map(|member| member.user_id).collect();
-            event.member_principals = Some(principals);
-            let change = Change::deletion(&txn, organization_id).await?;
-            MemberRoleWriteRepositoryImpl::delete_by_organization_with_connection(
-                &txn,
-                &organization_id,
-            )
-            .await?;
-            OrganizationMemberWriteRepositoryImpl::delete_by_organization_with_connection(
-                &txn,
-                &organization_id,
-            )
-            .await?;
-            OrganizationWriteRepositoryImpl::delete_by_id_with_connection(&txn, &organization_id)
-                .await?;
-            let deleted = hive_domain::HiveDomainEvent::OrganizationDeleted(event);
-            change.record(&txn, &self.outbox, &deleted).await?;
-            Ok(())
-        }
-        .await;
-        self.finish_and_wake(txn, result).await
+        self.delete_organization_inner(organization_id, None, event)
+            .await
+    }
+
+    async fn delete_organization_as_actor(
+        &self,
+        organization_id: Uuid,
+        actor: (Uuid, &str),
+        event: hive_domain::OrganizationDeletedEvent,
+    ) -> Result<(), ApplicationError> {
+        self.delete_organization_inner(organization_id, Some(actor), event)
+            .await
     }
 
     async fn add_member(
@@ -867,10 +1016,11 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         added_by_user_id: Option<Uuid>,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<OrganizationMember, ApplicationError> {
-        let txn = self.begin().await?;
+        let scoped = self.begin_for_org(organization_id).await?;
+        let txn = scoped.transaction();
         let result = async {
             let saved = Self::persist_new_member(
-                &txn,
+                txn,
                 organization_id,
                 user_id,
                 &issuer,
@@ -879,12 +1029,12 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             )
             .await?;
             Change::joined(&saved)
-                .record(&txn, &self.outbox, event.as_ref())
+                .record(txn, &self.outbox, event.as_ref())
                 .await?;
             Ok(saved)
         }
         .await;
-        self.finish_and_wake(txn, result).await
+        self.finish_scoped_and_wake(scoped, result).await
     }
 
     async fn replace_member_roles(

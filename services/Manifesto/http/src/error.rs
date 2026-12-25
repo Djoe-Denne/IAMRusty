@@ -154,12 +154,30 @@ mod tests {
     async fn step_up_required_error_emits_canonical_403_contract() {
         use axum::http::{header, HeaderMap};
         use browser_session_proof::step_up::{
-            HighBlastRadiusAction, STEP_UP_MAX_AGE_SECS, STEP_UP_REQUIRED_CODE,
-            STEP_UP_VERIFIED_AT_HEADER,
+            check_header_step_up_mode, HighBlastRadiusAction, STEP_UP_MAX_AGE_SECS,
+            STEP_UP_REQUIRED_CODE, STEP_UP_VERIFIED_AT_HEADER,
         };
 
         let direct = HeaderMap::new();
-        assert!(super::require_step_up(&direct, HighBlastRadiusAction::MakeProjectPublic).is_ok());
+        assert!(check_header_step_up_mode(
+            HighBlastRadiusAction::MakeProjectPublic,
+            false,
+            0,
+            None,
+            chrono::Utc::now(),
+            false
+        )
+        .is_ok());
+        assert!(check_header_step_up_mode(
+            HighBlastRadiusAction::MakeProjectPublic,
+            false,
+            0,
+            None,
+            chrono::Utc::now(),
+            true
+        )
+        .is_err());
+        let _ = direct;
 
         let mut fresh = HeaderMap::new();
         fresh.insert(

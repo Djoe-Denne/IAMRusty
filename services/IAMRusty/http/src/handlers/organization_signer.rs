@@ -239,12 +239,15 @@ impl From<OrganizationSignerResult> for SignerResponse {
 ///
 /// Returns a mapped HTTP error if the internal token is rejected or configure fails.
 pub async fn configure_organization_signer(
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     Path(org_id): Path<Uuid>,
     Extension(ctx): Extension<Arc<SignerRouteContext>>,
     Json(body): Json<ConfigureSignerBody>,
 ) -> Result<Json<SignerResponse>, SignerHttpError> {
-    require_internal_service_token(&headers)?;
+    if admitted.is_none() {
+        require_internal_service_token(&headers)?;
+    }
     let result = ctx
         .facade
         .configure(
@@ -269,11 +272,14 @@ pub async fn configure_organization_signer(
 ///
 /// Returns a mapped HTTP error if the internal token is rejected or the probe fails.
 pub async fn test_organization_signer(
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     Path(org_id): Path<Uuid>,
     Extension(ctx): Extension<Arc<SignerRouteContext>>,
 ) -> Result<Json<SignerResponse>, StatusCode> {
-    require_internal_service_token(&headers)?;
+    if admitted.is_none() {
+        require_internal_service_token(&headers)?;
+    }
     let result = ctx.facade.test(org_id).await.map_err(|e| {
         // Preserve probe BAD_GATEWAY vs BAD_REQUEST distinction for challenge failures.
         match &e {
@@ -299,11 +305,14 @@ pub async fn test_organization_signer(
 ///
 /// Returns a mapped HTTP error if the internal token is rejected or rotate fails.
 pub async fn rotate_organization_signer(
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     Path(org_id): Path<Uuid>,
     Extension(ctx): Extension<Arc<SignerRouteContext>>,
 ) -> Result<Json<SignerResponse>, SignerHttpError> {
-    require_internal_service_token(&headers)?;
+    if admitted.is_none() {
+        require_internal_service_token(&headers)?;
+    }
     let result = ctx
         .facade
         .rotate(org_id)
@@ -318,11 +327,14 @@ pub async fn rotate_organization_signer(
 ///
 /// Returns a mapped HTTP error if the internal token is rejected or disable fails.
 pub async fn disable_organization_signer(
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     Path(org_id): Path<Uuid>,
     Extension(ctx): Extension<Arc<SignerRouteContext>>,
 ) -> Result<Json<SignerResponse>, StatusCode> {
-    require_internal_service_token(&headers)?;
+    if admitted.is_none() {
+        require_internal_service_token(&headers)?;
+    }
     let result = ctx
         .facade
         .disable(org_id)
@@ -337,12 +349,15 @@ pub async fn disable_organization_signer(
 ///
 /// Returns a mapped HTTP error if the internal token is rejected or identity creation fails.
 pub async fn create_organization_managed_identity(
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     Path(org_id): Path<Uuid>,
     Extension(ctx): Extension<Arc<SignerRouteContext>>,
     Json(body): Json<CreateOrganizationIdentityBody>,
 ) -> Result<Json<OrganizationIdentityResponse>, StatusCode> {
-    require_internal_service_token(&headers)?;
+    if admitted.is_none() {
+        require_internal_service_token(&headers)?;
+    }
     let keys = ctx
         .registry
         .find_by_organization(org_id)
@@ -1066,6 +1081,7 @@ mod tests {
                 }),
             );
             let err = configure_organization_signer(
+                None,
                 internal_headers(),
                 Path(org),
                 Extension(ctx),
@@ -1099,6 +1115,7 @@ mod tests {
             }),
         );
         let err = configure_organization_signer(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx),
@@ -1130,6 +1147,7 @@ mod tests {
         );
         let oversized = "x".repeat(16 * 1024 + 1);
         let err = configure_organization_signer(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx),
@@ -1181,9 +1199,10 @@ mod tests {
             rotator,
         );
 
-        let response = rotate_organization_signer(internal_headers(), Path(org_id), Extension(ctx))
-            .await
-            .expect("rotate 200");
+        let response =
+            rotate_organization_signer(None, internal_headers(), Path(org_id), Extension(ctx))
+                .await
+                .expect("rotate 200");
         assert_eq!(response.0.status, "active");
         assert_ne!(response.0.kid, active.kid);
 
@@ -1209,6 +1228,7 @@ mod tests {
             }),
         );
         let err = create_organization_managed_identity(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx),
@@ -1273,6 +1293,7 @@ mod tests {
         );
         let user = Uuid::new_v4();
         let first = create_organization_managed_identity(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx.clone()),
@@ -1281,6 +1302,7 @@ mod tests {
         .await
         .expect("create");
         let second = create_organization_managed_identity(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx),
@@ -1347,6 +1369,7 @@ mod tests {
         );
 
         let platform = configure_organization_signer(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx.clone()),
@@ -1364,6 +1387,7 @@ mod tests {
         assert_eq!(platform.status(), StatusCode::BAD_REQUEST);
 
         let foreign = configure_organization_signer(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx.clone()),
@@ -1381,6 +1405,7 @@ mod tests {
         assert_eq!(foreign.status(), StatusCode::BAD_REQUEST);
 
         let traversal = configure_organization_signer(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx),
@@ -1414,6 +1439,7 @@ mod tests {
         );
 
         let err = configure_organization_signer(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx),
@@ -1447,6 +1473,7 @@ mod tests {
         );
 
         let err = configure_organization_signer(
+            None,
             internal_headers(),
             Path(org_id),
             Extension(ctx),
@@ -1462,5 +1489,37 @@ mod tests {
         .await
         .expect_err("cosign key name");
         assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn mtls_admitted_test_and_disable_bypass_static_internal_header() {
+        let org_id = Uuid::new_v4();
+        let registry = Arc::new(FakeRegistry::default());
+        let ctx = test_signer_ctx(
+            registry.clone(),
+            Arc::new(FakeIdentityRepo::default()),
+            Arc::new(StubRotator {
+                registry,
+                next_public_key: "x".into(),
+            }),
+        );
+        let admitted = Some(Extension(crate::MtlsAdmitted::for_test()));
+        assert_eq!(
+            test_organization_signer(
+                admitted,
+                HeaderMap::new(),
+                Path(org_id),
+                Extension(ctx.clone())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            disable_organization_signer(admitted, HeaderMap::new(), Path(org_id), Extension(ctx))
+                .await
+                .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

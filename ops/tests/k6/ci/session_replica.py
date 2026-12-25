@@ -23,11 +23,6 @@ class SessionReplica:
         self.read_password = secrets.token_hex(32)
         self.replay_password = secrets.token_hex(32)
         self.challenge_key = secrets.token_urlsafe(32)
-        self.checkpoint_token = secrets.token_hex(32)
-        self.internal_service_token = secrets.token_hex(32)
-        self.fallback_token = secrets.token_hex(32)
-        require(len({self.checkpoint_token, self.internal_service_token, self.fallback_token}) == 3,
-                "E2E_REPLICA_CAPABILITIES")
 
     def postgres_options(self, item):
         """Tighten only rendered resources, before creating them in this run."""
@@ -62,8 +57,6 @@ class SessionReplica:
 
     def iam_secret(self):
         return {
-            "K6_IAM_CHECKPOINT_TOKEN": self.checkpoint_token,
-            "K6_IAM_FALLBACK_TOKEN": self.fallback_token,
             "IAM_BROWSER__CHALLENGE_KEY": self.challenge_key,
             "IAM_BROWSER__CHALLENGE_GENERATION": self.generation,
             "IAM_BROWSER__REPLAY_DSN": self.replay_dsn(),
@@ -81,9 +74,7 @@ class SessionReplica:
                 f"{self.subscriber}?sslmode=verify-full&sslrootcert=/app/certs/ca.crt",
             "EXT_AUTHZ_REPLICA_GENERATION": self.generation,
             "EXT_AUTHZ_CHECKPOINT_URL": IAM_AUTH_URL + "/session-liveness/checkpoint",
-            "EXT_AUTHZ_CHECKPOINT_TOKEN": self.checkpoint_token,
             "EXT_AUTHZ_RESERVED_FALLBACK_URL": IAM_AUTH_URL + "/browser-session/fallback",
-            "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN": self.fallback_token,
             "EXT_AUTHZ_BROWSER_CHALLENGE_KEY": self.challenge_key,
             "EXT_AUTHZ_BROWSER_CHALLENGE_GENERATION": self.generation,
             "EXT_AUTHZ_BROWSER_REPLAY_DSN": self.replay_dsn(),

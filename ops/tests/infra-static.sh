@@ -64,11 +64,12 @@ expected = {
     'ops/deploy/p4/knative',
     'ops/deploy/third-party/calico',
     'ops/deploy/third-party/calico/base',
+    'ops/deploy/security/ids',
 }
 actual = [p.parent.as_posix() for p in Path('ops/deploy').rglob('*')
           if p.name in {'kustomization.yaml', 'kustomization.yml'}]
 if set(actual) != expected or len(actual) != len(expected):
-    raise SystemExit('Deployment kustomization inventory differs from the eight declared renders')
+    raise SystemExit('Deployment kustomization inventory differs from the nine declared renders')
 PY
 renders=0
 while IFS= read -r -d '' manifest; do
@@ -88,7 +89,7 @@ print("OK rendered resource identities:", len(docs))
   printf 'OK offline render: %s\n' "$directory"
   renders=$((renders + 1))
 done < <(find ops/deploy -type f \( -name kustomization.yaml -o -name kustomization.yml \) -print0)
-[ "$renders" -eq 8 ] || { echo 'Expected exactly eight Kustomize renders (including pinned Calico)' >&2; exit 1; }
+[ "$renders" -eq 9 ] || { echo 'Expected exactly nine Kustomize renders (including pinned Calico and IDS overlay)' >&2; exit 1; }
 chart=ops/deploy/charts/kind-minimal
 flags=(-f ops/deploy/build/targets.json)
 for setting in applications.enabled=true buildTag=offline-static openbao.create=true postgres.create=true postgres.initialize=true redis.create=true openfga.create=true openfga.inspect=true openfga.initialize=true localstack.create=true localstack.initialize=true network.create=true zot.create=true; do

@@ -36,6 +36,15 @@ pub trait HiveOutboxUnitOfWork: Send + Sync {
         event: hive_events::OrganizationDeletedEvent,
     ) -> Result<(), ApplicationError>;
 
+    async fn delete_organization_as_actor(
+        &self,
+        organization_id: Uuid,
+        _actor: (Uuid, &str),
+        event: hive_events::OrganizationDeletedEvent,
+    ) -> Result<(), ApplicationError> {
+        self.delete_organization(organization_id, event).await
+    }
+
     async fn add_member(
         &self,
         organization_id: Uuid,

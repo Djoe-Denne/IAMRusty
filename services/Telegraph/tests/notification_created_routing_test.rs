@@ -152,7 +152,8 @@ mod sentinel_principal_delivery {
     async fn sentinel_principal_legacy_owner_is_failed_without_effects() {
         let (fixture, client) = classifier_client(200, serde_json::json!({})).await;
         let ledger = Arc::new(DeliveryLedger::default());
-        let handler = SyncEventHandler::new(translators(), ledger.clone(), client);
+        let handler = SyncEventHandler::new(translators(), ledger.clone(), client)
+            .allow_unordered_for_tests();
         let event = event("organization_created", None);
         let error = handler
             .handle_event(Box::new(event.clone()))
@@ -180,7 +181,8 @@ mod sentinel_principal_delivery {
     async fn sentinel_principal_legacy_deletion_is_failed_without_effects() {
         let (fixture, client) = classifier_client(200, serde_json::json!({})).await;
         let ledger = Arc::new(DeliveryLedger::default());
-        let handler = SyncEventHandler::new(translators(), ledger.clone(), client);
+        let handler = SyncEventHandler::new(translators(), ledger.clone(), client)
+            .allow_unordered_for_tests();
         let mut event = event("organization_deleted", Some(ORGANIZATION));
         event.payload["member_user_ids"] = serde_json::json!([Uuid::new_v4()]);
         event.payload["deleted_by_user_id"] = serde_json::json!(Uuid::new_v4());
@@ -206,7 +208,8 @@ mod sentinel_principal_delivery {
     async fn sentinel_principal_qualified_event_writes_and_replay_is_idempotent() {
         let (fixture, client) = classifier_client(200, serde_json::json!({})).await;
         let ledger = Arc::new(DeliveryLedger::default());
-        let handler = SyncEventHandler::new(translators(), ledger.clone(), client);
+        let handler = SyncEventHandler::new(translators(), ledger.clone(), client)
+            .allow_unordered_for_tests();
         let event = event("organization_created", Some(ORGANIZATION));
         handler.handle_event(Box::new(event.clone())).await.unwrap();
         handler.handle_event(Box::new(event.clone())).await.unwrap();
@@ -287,7 +290,8 @@ mod sentinel_principal_delivery {
         )
         .await;
         let ledger = Arc::new(DeliveryLedger::default());
-        let handler = SyncEventHandler::new(translators(), ledger.clone(), client);
+        let handler = SyncEventHandler::new(translators(), ledger.clone(), client)
+            .allow_unordered_for_tests();
         let event = event("organization_created", Some(ORGANIZATION));
         let error = handler
             .handle_event(Box::new(event.clone()))

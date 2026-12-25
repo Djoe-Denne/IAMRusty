@@ -74,7 +74,6 @@ def provision(campaign):
     private, public, fingerprint = receiver_keys(campaign.r)
     campaign.secret(name + "-delivery-private", {"key": private})
     campaign.secret(name + "-delivery-public", {"key": public})
-    campaign.secret(name + "-reset-delivery", {"token": secrets.token_hex(32)})
     campaign.create({"apiVersion": "v1", "kind": "ConfigMap", "immutable": True,
                      "metadata": {"name": name + "-mail-resources"}, "data": files})
     return Mailbox(campaign, subjects, fingerprint)

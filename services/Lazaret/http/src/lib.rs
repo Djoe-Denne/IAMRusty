@@ -75,6 +75,7 @@ pub fn create_router(
         .layer(Extension(identity))
         .layer(Extension(invoke))
         .layer(axum::middleware::from_fn(map_peer_client_certificate))
+        .merge(readiness::honey::router())
 }
 
 /// Composition-root seam. A configured runtime deployment must attach the
@@ -212,8 +213,9 @@ mod tests {
         use uuid::Uuid;
 
         struct NoopNonces;
+        #[async_trait::async_trait]
         impl EnrollmentNonceRegistrar for NoopNonces {
-            fn issue_nonce(
+            async fn issue_nonce(
                 &self,
                 _nonce: &str,
                 _binding: Uuid,

@@ -299,8 +299,9 @@ impl OperatorNonceStore {
     }
 }
 
+#[async_trait]
 impl EnrollmentNonceRegistrar for OperatorNonceStore {
-    fn issue_nonce(
+    async fn issue_nonce(
         &self,
         nonce: &str,
         binding: Uuid,
@@ -312,13 +313,172 @@ impl EnrollmentNonceRegistrar for OperatorNonceStore {
     }
 }
 
+/// Async single-use nonce consumption port (in-memory in tests, Postgres in production).
+#[async_trait]
+pub trait NonceStore: EnrollmentNonceRegistrar {
+    /// Atomically validate and consume a single-use nonce for `(binding, generation, pod_uid)`.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if unknown, expired, mismatched, or replayed.
+    async fn consume_nonce(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+    ) -> Result<(), IdentityError>;
+}
+
+#[async_trait]
+impl NonceStore for OperatorNonceStore {
+    async fn consume_nonce(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+    ) -> Result<(), IdentityError> {
+        self.consume(nonce, binding, generation, pod_uid)
+    }
+}
+
+/// Durable PostgreSQL-backed single-use nonce store safe across restarts and replicas.
+#[derive(Clone)]
+pub struct PostgresOperatorNonceStore {
+    db: Arc<sea_orm::DatabaseConnection>,
+}
+
+impl PostgresOperatorNonceStore {
+    #[must_use]
+    pub fn from_arc(db: &Arc<sea_orm::DatabaseConnection>) -> Self {
+        Self { db: Arc::clone(db) }
+    }
+}
+
+#[async_trait]
+impl EnrollmentNonceRegistrar for PostgresOperatorNonceStore {
+    async fn issue_nonce(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+        ttl: Duration,
+    ) -> Result<(), IdentityError> {
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        if nonce.len() < 16 || nonce.len() > 256 || ttl.is_zero() || ttl > MAX_NONCE_TTL {
+            return Err(IdentityError::AttestationRejected(
+                "invalid operator nonce parameters".into(),
+            ));
+        }
+        let digest = Sha256::digest(nonce.as_bytes()).to_vec();
+        let ttl_secs = i64::try_from(ttl.as_secs().max(1)).unwrap_or(600);
+        let expires_at = chrono::Utc::now() + chrono::Duration::seconds(ttl_secs);
+        let rejected =
+            || IdentityError::AttestationRejected("operator nonce store unavailable".into());
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "DELETE FROM apparatus_enrollment_nonces WHERE expires_at <= now()",
+                [],
+            ))
+            .await
+            .map_err(|_| rejected())?;
+        let count_row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT COUNT(*)::bigint AS cnt FROM apparatus_enrollment_nonces",
+                [],
+            ))
+            .await
+            .map_err(|_| rejected())?
+            .ok_or_else(rejected)?;
+        let count: i64 = count_row.try_get("", "cnt").map_err(|_| rejected())?;
+        if count >= i64::try_from(MAX_PENDING_NONCES).unwrap_or(4096) {
+            return Err(IdentityError::AttestationRejected(
+                "operator nonce store at capacity".into(),
+            ));
+        }
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "INSERT INTO apparatus_enrollment_nonces (nonce_digest, binding_id, generation, pod_uid, expires_at)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (nonce_digest) DO UPDATE
+                 SET binding_id = EXCLUDED.binding_id,
+                     generation = EXCLUDED.generation,
+                     pod_uid = EXCLUDED.pod_uid,
+                     expires_at = EXCLUDED.expires_at",
+                [
+                    digest.into(),
+                    binding.into(),
+                    generation.into(),
+                    pod_uid.into(),
+                    expires_at.into(),
+                ],
+            ))
+            .await
+            .map_err(|_| rejected())?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl NonceStore for PostgresOperatorNonceStore {
+    async fn consume_nonce(
+        &self,
+        nonce: &str,
+        binding: Uuid,
+        generation: i64,
+        pod_uid: Uuid,
+    ) -> Result<(), IdentityError> {
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        let digest = Sha256::digest(nonce.as_bytes()).to_vec();
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "DELETE FROM apparatus_enrollment_nonces
+                 WHERE nonce_digest = $1
+                 RETURNING binding_id, generation, pod_uid, expires_at > now() AS fresh",
+                [digest.into()],
+            ))
+            .await
+            .map_err(|_| {
+                IdentityError::AttestationRejected("operator nonce store unavailable".into())
+            })?
+            .ok_or_else(|| {
+                IdentityError::AttestationRejected("unknown or replayed operator nonce".into())
+            })?;
+        let row_binding: Uuid = row
+            .try_get("", "binding_id")
+            .map_err(|_| IdentityError::AttestationRejected("invalid nonce row".into()))?;
+        let row_gen: i64 = row
+            .try_get("", "generation")
+            .map_err(|_| IdentityError::AttestationRejected("invalid nonce row".into()))?;
+        let row_pod: Uuid = row
+            .try_get("", "pod_uid")
+            .map_err(|_| IdentityError::AttestationRejected("invalid nonce row".into()))?;
+        let fresh: bool = row
+            .try_get("", "fresh")
+            .map_err(|_| IdentityError::AttestationRejected("invalid nonce row".into()))?;
+        if !fresh || row_binding != binding || row_gen != generation || row_pod != pod_uid {
+            return Err(IdentityError::AttestationRejected(
+                "expired or mismatched operator nonce binding".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Production ADR-0010 workload attestor pairing cluster `TokenReview` with operator nonces.
 pub struct ClusterWorkloadAttestor {
     expected_namespace: String,
     expected_service_account: Option<String>,
     audience: String,
     reviewer: Arc<dyn TokenReviewClient>,
-    nonces: Arc<OperatorNonceStore>,
+    nonces: Arc<dyn NonceStore>,
 }
 
 impl ClusterWorkloadAttestor {
@@ -327,6 +487,16 @@ impl ClusterWorkloadAttestor {
         expected_namespace: impl Into<String>,
         reviewer: Arc<dyn TokenReviewClient>,
         nonces: Arc<OperatorNonceStore>,
+    ) -> Self {
+        Self::with_nonce_store(expected_namespace, reviewer, nonces)
+    }
+
+    /// Construct with any durable or in-memory [`NonceStore`].
+    #[must_use]
+    pub fn with_nonce_store(
+        expected_namespace: impl Into<String>,
+        reviewer: Arc<dyn TokenReviewClient>,
+        nonces: Arc<dyn NonceStore>,
     ) -> Self {
         Self {
             expected_namespace: expected_namespace.into(),
@@ -382,12 +552,14 @@ impl WorkloadAttestor for ClusterWorkloadAttestor {
                 "TokenReview identity mismatch or unauthenticated token".into(),
             ));
         }
-        self.nonces.consume(
-            &attestation.operator_nonce,
-            binding,
-            generation,
-            attestation.pod_uid,
-        )?;
+        self.nonces
+            .consume_nonce(
+                &attestation.operator_nonce,
+                binding,
+                generation,
+                attestation.pod_uid,
+            )
+            .await?;
         Ok(AttestedWorkload {
             namespace: review.namespace,
             service_account: review.service_account,

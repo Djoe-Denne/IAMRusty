@@ -40,7 +40,7 @@ use std::{
 use uuid::Uuid;
 
 async fn authorize(openfga: &common::TestOpenFga, user: Uuid, org: Uuid) {
-    for permission in [Permission::Read, Permission::Write] {
+    for permission in [Permission::Read, Permission::Admin] {
         openfga
             .allow(
                 common::browser_subject(user),

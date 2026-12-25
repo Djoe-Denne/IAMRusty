@@ -1201,7 +1201,8 @@ async fn sentinel_applies_v2_grant_from_flat_payload() {
         vec![Arc::new(ManifestoTranslator::new())],
         ledger,
         OpenFgaWriteClient::new(openfga.client_config()).expect("fga client"),
-    );
+    )
+    .allow_unordered_for_tests();
     let granted = PermissionGrantedEvent::new(
         project_id,
         Uuid::new_v4(),

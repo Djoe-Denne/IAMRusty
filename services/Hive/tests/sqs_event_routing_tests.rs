@@ -213,7 +213,7 @@ async fn invitation_is_sealed_for_telegraph_and_absent_from_authorization_queues
     openfga
         .allow(
             common::browser_subject(owner),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
         .await
@@ -309,7 +309,7 @@ async fn routes_organization_updated_to_sentinel_sync_queue() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Admin,
+            Permission::Owner,
             ResourceRef::new("organization", org.id),
         )
         .await
@@ -364,7 +364,7 @@ async fn routes_member_joined_to_sentinel_sync_queue() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
         .await
@@ -419,7 +419,7 @@ async fn routes_member_removed_to_sentinel_sync_queue() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
         .await
@@ -457,7 +457,7 @@ async fn routes_organization_deleted_to_sentinel_sync_queue() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Admin,
+            Permission::Owner,
             ResourceRef::new("organization", org.id),
         )
         .await
@@ -492,7 +492,7 @@ async fn routes_member_roles_updated_to_sentinel_sync_queue() {
     openfga
         .allow(
             common::browser_subject(owner_id),
-            Permission::Write,
+            Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
         .await

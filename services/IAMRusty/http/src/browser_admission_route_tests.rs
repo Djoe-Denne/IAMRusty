@@ -110,6 +110,7 @@ async fn internal_peer_san_guard_rejects_unverified_callers_even_with_valid_toke
         hive: vec!["hive-service".into()],
         ext_authz: vec!["ext-authz".into()],
         telegraph: vec!["telegraph-service".into()],
+        provider_token: Vec::new(),
     };
     let issuer = PlatformIssuer::new(ISSUER.to_owned()).expect("issuer");
     let checkpoint = Arc::new(

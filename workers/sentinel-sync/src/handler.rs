@@ -20,6 +20,7 @@ pub struct SyncEventHandler {
     ledger: Arc<dyn EventLedger>,
     fga: OpenFgaWriteClient,
     ordered: Option<Arc<Ordered>>,
+    require_ordered: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +40,16 @@ impl SyncEventHandler {
             ledger,
             fga,
             ordered: None,
+            require_ordered: true,
         }
+    }
+
+    /// Explicitly opt out of the ordered-journal requirement for isolated
+    /// translator test fixtures that do not boot the durable recovery worker.
+    #[must_use]
+    pub const fn allow_unordered_for_tests(mut self) -> Self {
+        self.require_ordered = false;
+        self
     }
 
     /// The live worker requires both writer capabilities. Existing translator
@@ -148,6 +158,27 @@ impl SyncEventHandler {
         self.complete_event(event_id).await?;
         Ok(false)
     }
+
+    async fn reject_unbound_authorization(
+        &self,
+        event_id: Uuid,
+        event_type: &str,
+        raw: &serde_json::Value,
+    ) -> Result<(), ServiceError> {
+        if !unbound_authorization(event_type, raw) {
+            return Ok(());
+        }
+        if self.require_ordered && self.ordered.is_none() {
+            self.fail_delivery(event_id, "JOURNAL_UNAVAILABLE").await;
+            return Err(ServiceError::infrastructure("JOURNAL_UNAVAILABLE"));
+        }
+        if self.ordered.is_some() {
+            self.fail_delivery(event_id, "UNBOUND_AUTHORIZATION_EVENT")
+                .await;
+            return Err(ServiceError::internal("UNBOUND_AUTHORIZATION_EVENT"));
+        }
+        Ok(())
+    }
 }
 
 /// Rebuild `{ event_type, data }` when the transport delivered a flat payload.
@@ -237,11 +268,8 @@ impl EventHandler for SyncEventHandler {
                 .map_err(|e| ServiceError::internal(format!("event json decode: {e}")))
         })?;
         let raw = canonical_event_envelope(&event_type, raw);
-        if self.ordered.is_some() && unbound_authorization(&event_type, &raw) {
-            self.fail_delivery(event_id, "UNBOUND_AUTHORIZATION_EVENT")
-                .await;
-            return Err(ServiceError::internal("UNBOUND_AUTHORIZATION_EVENT"));
-        }
+        self.reject_unbound_authorization(event_id, &event_type, &raw)
+            .await?;
         let visibility_order = lifecycle_order(&raw)?;
         if !self
             .gate_lifecycle(event_id, visibility_order.as_ref())
@@ -513,7 +541,8 @@ mod tests {
             vec![Arc::new(ManifestoTranslator::new())],
             ledger.clone(),
             fga,
-        );
+        )
+        .allow_unordered_for_tests();
         (handler, ledger)
     }
 
@@ -624,5 +653,27 @@ mod tests {
         let event_id = event.event_id();
         assert!(handler.handle_event(Box::new(event)).await.is_err());
         assert!(ledger.begin(event_id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn ordered_requirement_rejects_unbound_authorization_event() {
+        let ledger = Arc::new(InMemoryEventLedger::new());
+        let fga = OpenFgaWriteClient::new(OpenFgaClientConfig {
+            scheme: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            store_id: "test-store".to_string(),
+            authorization_model_id: None,
+            api_token: None,
+            cache_ttl_seconds: Some(0),
+        })
+        .expect("dummy fga");
+        let handler = SyncEventHandler::new(vec![], ledger, fga);
+        let event_id = Uuid::new_v4();
+        let err = handler
+            .reject_unbound_authorization(event_id, "member_joined", &serde_json::json!({}))
+            .await
+            .expect_err("must fail closed without ordered journal");
+        assert!(err.to_string().contains("JOURNAL_UNAVAILABLE"));
     }
 }

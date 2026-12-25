@@ -477,17 +477,29 @@ pub async fn push_and_sign_envelope(
 fn allow_insecure_local_registry() -> bool {
     let run_env = std::env::var("RUN_ENV").ok();
     let in_k8s = std::env::var_os("KUBERNETES_SERVICE_HOST").is_some();
-    allow_insecure_for_env(run_env.as_deref(), in_k8s)
+    let explicit_opt_in = std::env::var("APPARATUS_ALLOW_INSECURE_LOCAL_DEV")
+        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    allow_insecure_for_env_with_opt_in(run_env.as_deref(), in_k8s, explicit_opt_in)
 }
 
+fn allow_insecure_for_env_with_opt_in(
+    run_env: Option<&str>,
+    in_kubernetes: bool,
+    explicit_opt_in: bool,
+) -> bool {
+    let Some(env) = run_env.map(str::trim).filter(|e| !e.is_empty()) else {
+        return false;
+    };
+    let is_local = env.eq_ignore_ascii_case("development")
+        || env.eq_ignore_ascii_case("dev")
+        || env.eq_ignore_ascii_case("test")
+        || env.eq_ignore_ascii_case("local");
+    is_local && (!in_kubernetes || explicit_opt_in)
+}
+
+#[cfg(test)]
 fn allow_insecure_for_env(run_env: Option<&str>, in_kubernetes: bool) -> bool {
-    run_env.map_or(!in_kubernetes, |env| {
-        let trimmed = env.trim();
-        trimmed.eq_ignore_ascii_case("development")
-            || trimmed.eq_ignore_ascii_case("dev")
-            || trimmed.eq_ignore_ascii_case("test")
-            || trimmed.eq_ignore_ascii_case("local")
-    })
+    allow_insecure_for_env_with_opt_in(run_env, in_kubernetes, false)
 }
 
 fn oras_blob_fetch_args(username: &str, reference: &str, allow_insecure: bool) -> Vec<String> {
@@ -925,10 +937,14 @@ mod security_args_tests {
             assert!(!allow_insecure_for_env(Some(env), true), "{env:?}");
         }
         assert!(!allow_insecure_for_env(None, true));
-        assert!(allow_insecure_for_env(None, false));
+        assert!(!allow_insecure_for_env(None, false));
         for local in ["development", "dev", "test", "local"] {
-            assert!(allow_insecure_for_env(Some(local), true), "{local:?}");
+            assert!(!allow_insecure_for_env(Some(local), true), "{local:?}");
             assert!(allow_insecure_for_env(Some(local), false), "{local:?}");
+            assert!(
+                super::allow_insecure_for_env_with_opt_in(Some(local), true, true),
+                "{local:?}"
+            );
         }
 
         let sign = cosign_sign_args("signer", "hashivault://k", "reg/repo@sha256:abc", false);

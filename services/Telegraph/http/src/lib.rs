@@ -47,6 +47,7 @@ pub fn create_router(state: AppState) -> Router {
         .authenticated()
         .with_permission_on(Permission::Write, "notification")
         .into_router()
+        .merge(readiness::honey::router())
 }
 
 /// Create the Telegraph router under its bounded-context prefix.

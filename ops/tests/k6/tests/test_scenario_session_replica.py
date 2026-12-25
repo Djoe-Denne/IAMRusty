@@ -69,19 +69,19 @@ class SessionReplicaTests(unittest.TestCase):
         self.assertIn(f"/{self.replica.subscriber}?", dsn)
         self.assertIn("sslmode=verify-full", dsn)
         self.assertNotIn(self.replica.replication_password, dsn)
-        self.assertEqual(gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"],
-                         self.replica.iam_secret()["K6_IAM_CHECKPOINT_TOKEN"])
-        self.assertNotEqual(gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"],
-                            gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"])
+        self.assertNotIn("EXT_AUTHZ_CHECKPOINT_TOKEN", gateway)
+        self.assertNotIn("EXT_AUTHZ_RESERVED_FALLBACK_TOKEN", gateway)
+        self.assertNotIn("K6_IAM_CHECKPOINT_TOKEN", self.replica.iam_secret())
+        self.assertNotIn("K6_IAM_FALLBACK_TOKEN", self.replica.iam_secret())
 
     def test_browser_gateway_uses_a_separate_fallback_and_shares_only_the_replay_inputs(self):
         gateway = self.replica.browser_gateway_secret(b"fixture-identity", "a" * 64)
         iam = self.replica.iam_secret()
         self.assertNotIn("EXT_AUTHZ_LIVENESS_URL", gateway)
         self.assertNotIn("K6_EXT_AUTHZ_LIVENESS_TOKEN", gateway)
-        self.assertEqual(gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"], iam["K6_IAM_FALLBACK_TOKEN"])
+        self.assertNotIn("EXT_AUTHZ_RESERVED_FALLBACK_TOKEN", gateway)
+        self.assertNotIn("K6_IAM_FALLBACK_TOKEN", iam)
         self.assertTrue(gateway["EXT_AUTHZ_RESERVED_FALLBACK_URL"].endswith("/iam/internal/auth/browser-session/fallback"))
-        self.assertNotEqual(gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"], gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"])
         for field in ("CHALLENGE_KEY", "CHALLENGE_GENERATION", "REPLAY_DSN"):
             self.assertEqual(gateway["EXT_AUTHZ_BROWSER_" + field], iam["IAM_BROWSER__" + field])
         self.assertIn("iam_session_replay:", gateway["EXT_AUTHZ_BROWSER_REPLAY_DSN"])

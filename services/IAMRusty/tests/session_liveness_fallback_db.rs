@@ -17,7 +17,7 @@ mod common {
         config.internal_service_token = super::ORDINARY_TOKEN.into();
         config.session_checkpoint_token_env = Some(checkpoint_env.into());
         config.session_fallback = Some(iam_configuration::SessionFallbackConfig {
-            token_env: token_env.into(),
+            token_env: Some(token_env.into()),
             max_connections: 1,
             concurrency: 1,
             spacing_ms: 1,

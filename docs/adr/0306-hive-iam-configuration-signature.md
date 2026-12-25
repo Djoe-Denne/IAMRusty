@@ -2,7 +2,7 @@
 
 - Statut : Accepted
 - Réalité : Partial
-- Date : 2026-09-26 (amendement transport : 2026-09-27)
+- Date : 2026-09-26 (amendement transport : 2026-09-27 ; amendement mTLS-only : 2026-12-25)
 - Décideurs : Djoé Denne (acceptation humaine 2026-09-26 ; amendement transport accepté 2026-09-27)
 - Jalon concerné : architecture actuelle / AuthN signature org (complète 0304 / 0305 ; hors P-Apparatus)
 - SuperSède : aucune
@@ -25,7 +25,8 @@ Le dual runtime ([0404](0404-runtime-microservices-et-monolithe.md)) impose deux
 4. **Transport choisi au composition root** : **InProcess** si Hive et IAM tournent dans le **même process** (monolithe) ; **HTTP** sinon (microservices / standalones). **Pas de gRPC obligatoire.** **Pas de crate partagée Hive+IAM** pour ce flux.
 5. **Confiance par mode** :
    - **InProcess** : capability `Arc<dyn IamOrganizationSignerClient>` injectée à la construction — **pas** de token interne.
-   - **HTTP** (standalone Hive→IAM, et routes `/iam/internal/...` nestées dans le monolithe) : token `x-iam-internal-token` **obligatoire**, fail-closed. Credential HTTP = WorkloadIdentity / StaticCredential ([0307](0307-workload-identity-port.md)) — **0307 n’est pas** le mode InProcess.
+   - **HTTP (mTLS active / `Verified` mode)**: authorized strictly via TLS 1.3 client certificate DNS SAN (`PeerSanGuard`, non-gateway `hive` allowlist). Static `x-iam-internal-token` headers are retired and rejected (`403 Forbidden`) on mTLS-authenticated routes.
+   - **HTTP (non-mTLS `IsolatedTest` / plain local monolith without client CA)**: `x-iam-internal-token` remains required fail-closed via WorkloadIdentity / StaticCredential ([0307](0307-workload-identity-port.md)) only when TLS client CA verification is not configured. [0307](0307-workload-identity-port.md) is not the InProcess mode.
 6. **Composition** : [0102](0102-setup-composition-root.md) — `hive-setup` reste le composition root **du service** Hive ; défaut = client HTTP. **Politique de transport inchangée** (InProcess si même process ; HTTP sinon ; capability vs token fail-closed — points 4–5). Le setter actuel `with_iam_organization_signer_client` est l’**instance** Hive→IAM (injection `Option` / `Arc`). Le **motif plateforme** (sac typé `*OutboundOverrides` / `with_outbound`) est [0104](0104-outbound-overrides-composition-root.md) — Proposed / Partial ; 0306 ne le SuperSède pas et n’est pas SuperSédée. Overlay monolithe autorisé pour adapters **cross-hexagone** : l’hôte [0404](0404-runtime-microservices-et-monolithe.md) peut connaître les deux hexagones. **InProcess vit uniquement dans `oodhive-monolith`.** Interdit : dépendances `hive-application` / `hive-infra` / `hive-setup` → crates `iam-*`.
 7. **Commandes conceptuelles** (réponse synchrone) : `ConfigureOrganizationSigner`, `TestOrganizationSigner`, `RotateOrganizationSigner`, `DisableOrganizationSigner`. IAM valide provider, credentials, public key, éventuel challenge ; crée `SigningKey` + `kid` ; stocke le secret éventuel dans OpenBao.
 8. **Hive ne stocke pas les secrets cloud.** Métadonnées UX seulement : `signing_profile_id`, `signing_status`. IAM stocke `SigningKey`, provider refs, `credential_ref`, issuer, `kid`, status. DB = référence ; secret dans OpenBao.

@@ -11,6 +11,7 @@ lazaret-application = { path = "../application" }
 lazaret-configuration = { path = "../configuration" }
 lazaret-domain = { path = "../domain" }
 apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
+async-trait = { workspace = true }
 axum = { workspace = true }
 readiness = { path = "../../../crates/readiness" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }

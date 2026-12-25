@@ -1,5 +1,5 @@
-//! Private RPC. A shared credential alone cannot identify Hive.
-use crate::rate_limit::{constant_time_token_eq, peer_has_san};
+//! Private RPC authenticated strictly by the verified mTLS Hive peer SAN.
+use crate::{has_static_s2s_header, rate_limit::peer_has_san};
 use axum::{
     extract::{Extension, FromRequest, Path, Request, State},
     http::{header, StatusCode},
@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 pub struct HivePeer {
     pub san: String,
-    pub token: String,
 }
 
 #[derive(Deserialize)]
@@ -59,11 +58,8 @@ pub async fn dispatch(
             .is_some_and(|cert| peer_has_san(&cert.der, &expected.san));
     if headers.contains_key(header::AUTHORIZATION)
         || headers.contains_key(header::COOKIE)
-        || headers.get_all("x-iam-internal-token").iter().count() != 1
+        || has_static_s2s_header(headers)
         || !peer_matches
-        || !headers.get("x-iam-internal-token").is_some_and(|value| {
-            constant_time_token_eq(value.as_bytes(), expected.token.as_bytes())
-        })
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -113,12 +109,8 @@ mod tests {
             UserIdExtractor::from_resolved_secret("synthetic-work-admin-test").expect("extractor"),
             Arc::new(InMemoryPermissionChecker::new()),
         );
-        let peer = Arc::new(HivePeer {
-            san: "hive".into(),
-            token: "test-internal-token".into(),
-        });
+        let peer = Arc::new(HivePeer { san: "hive".into() });
         let req = Request::post("/internal/work-admin")
-            .header("x-iam-internal-token", "test-internal-token")
             .body(Body::empty())
             .expect("req");
         let err = dispatch(State(state), Path(Uuid::new_v4()), Extension(peer), req)

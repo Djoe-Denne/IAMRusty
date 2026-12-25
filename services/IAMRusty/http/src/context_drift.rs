@@ -207,6 +207,55 @@ impl Default for ContextDriftDetector {
     }
 }
 
+/// Alert-only middleware that observes ASN/JA4 drift per browser session digest
+/// without locking out legitimate mobile/VPN network transitions.
+///
+/// Only trusts `x-oodhive-client-asn` / `x-oodhive-client-ja4` from a verified
+/// `envoy-mesh` TLS peer so untrusted callers cannot poison session baselines.
+pub async fn observe_request_context(
+    axum::extract::State(detector): axum::extract::State<std::sync::Arc<ContextDriftDetector>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let from_gateway = request
+        .extensions()
+        .get::<std::sync::Arc<rustycog::http::PeerWorkloadIdentity>>()
+        .is_some_and(|id| {
+            id.dns_sans()
+                .iter()
+                .any(|san| san.eq_ignore_ascii_case("envoy-mesh"))
+        });
+    observe_with_peer(&detector, from_gateway, request.headers());
+    next.run(request).await
+}
+
+fn observe_with_peer(
+    detector: &ContextDriftDetector,
+    from_gateway: bool,
+    headers: &axum::http::HeaderMap,
+) {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    if !from_gateway {
+        return;
+    }
+    let observation = SessionContextObservation::from_headers(headers);
+    if observation.is_empty() {
+        return;
+    }
+    if let Some(session_key) = headers
+        .get("x-principal-sub")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.trim().is_empty())
+        .map(|sub| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(sub.as_bytes()))
+        })
+    {
+        let _ = detector.evaluate(&session_key, &observation, Instant::now());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -293,5 +342,38 @@ mod tests {
                 DriftVerdict::Consistent
             );
         }
+    }
+
+    #[tokio::test]
+    async fn middleware_observes_only_verified_gateway_peers() {
+        use axum::{body::Body, http::Request, middleware, routing::get, Router};
+        use std::sync::Arc;
+        use tower::ServiceExt;
+
+        let detector = Arc::new(ContextDriftDetector::default());
+        let app =
+            Router::new()
+                .route("/", get(|| async { "ok" }))
+                .layer(middleware::from_fn_with_state(
+                    detector.clone(),
+                    super::observe_request_context,
+                ));
+        let req = Request::get("/")
+            .header(CLIENT_ASN_HEADER, "AS13335")
+            .header("x-principal-sub", "user-123")
+            .body(Body::empty())
+            .expect("req");
+        let resp = app.clone().oneshot(req).await.expect("resp");
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert!(detector.state.lock().expect("lock").entries.is_empty());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(CLIENT_ASN_HEADER, HeaderValue::from_static("AS13335"));
+        headers.insert("x-principal-sub", HeaderValue::from_static("user-123"));
+        super::observe_with_peer(&detector, false, &headers);
+        assert!(detector.state.lock().expect("lock").entries.is_empty());
+
+        super::observe_with_peer(&detector, true, &headers);
+        assert_eq!(detector.state.lock().expect("lock").entries.len(), 1);
     }
 }

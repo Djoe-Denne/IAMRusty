@@ -480,10 +480,13 @@ pub async fn internal_provider_token(
     State(state): State<AppState>,
     Extension(idp): Extension<Arc<IdpConfig>>,
     Path(provider_path): Path<ProviderPath>,
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     auth_user: AuthUser,
 ) -> Result<Json<InternalProviderTokenResponse>, AuthError> {
-    require_provider_capability(&headers, "internal_token")?;
+    if admitted.is_none() {
+        require_provider_capability(&headers, "internal_token")?;
+    }
     let provider = parse_provider_slug(&provider_path.provider_name, "internal_token")?;
     require_registered_provider(&idp, &provider, "internal_token")?;
     let slug = provider.as_str().to_string();
@@ -523,10 +526,13 @@ pub async fn revoke_provider_token(
     State(state): State<AppState>,
     Extension(idp): Extension<Arc<IdpConfig>>,
     Path(provider_path): Path<ProviderPath>,
+    admitted: Option<Extension<crate::MtlsAdmitted>>,
     headers: HeaderMap,
     auth_user: AuthUser,
 ) -> Result<Json<RevokeProviderTokenResponse>, AuthError> {
-    require_provider_capability(&headers, "revoke_provider_token")?;
+    if admitted.is_none() {
+        require_provider_capability(&headers, "revoke_provider_token")?;
+    }
     let provider = parse_provider_slug(&provider_path.provider_name, "revoke_provider_token")?;
     require_registered_provider(&idp, &provider, "revoke_provider_token")?;
     let slug = provider.as_str().to_string();

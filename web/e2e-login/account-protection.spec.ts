@@ -109,10 +109,14 @@ async function signIn(page: Page) {
 test("008: opening a link is passive, a refusal is neutral, and retry requires explicit confirmation", { tag: ["@STORY-008"] }, async ({ page }) => {
   const observed = await fixture(page, "mail");
   await page.goto(`/account/settings#${emailProof}`);
-  await page.getByRole("link", { name: "Se connecter et reprendre" }).click();
+  await page.getByRole("link", { name: "Se connecter", exact: true }).last().click();
   expect(page.url()).not.toContain(emailProof);
   await signIn(page);
+  await expect(page).toHaveURL(/\/account\/settings$/);
   const confirm = page.getByRole("button", { name: "Confirmer l’adresse" });
+  await expect(confirm).toHaveCount(0);
+  // Verification tokens are never persisted in browser storage; reopen the email link.
+  await page.goto(`/account/settings#${emailProof}`);
   await expect(confirm).toBeVisible();
   expect(observed.confirmations).toBe(0);
   await confirm.click();
@@ -120,6 +124,9 @@ test("008: opening a link is passive, a refusal is neutral, and retry requires e
   await expect(page.getByText("camille.travail@example.invalid")).toHaveCount(0);
   await page.getByRole("link", { name: "Utiliser un autre compte" }).click();
   await signIn(page);
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(confirm).toHaveCount(0);
+  await page.goto(`/account/settings#${emailProof}`);
   await confirm.click();
   await expect(page.getByText("Adresse e-mail vérifiée.")).toBeVisible();
   expect(observed.confirmations).toBe(2);

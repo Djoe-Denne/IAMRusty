@@ -53,7 +53,7 @@ class DirectoryFixtureTests(unittest.TestCase):
             campaign.directory_material = material
             iam = {"k6.toml": "", "development.toml": ""}
             material.iam(iam)
-            self.assertEqual(set(iam), {"k6.toml", "development.toml", "close-token", "link-token"})
+            self.assertEqual(set(iam), {"k6.toml", "development.toml"})
             config = tomllib.loads(iam["k6.toml"])
             self.assertEqual(config["directory_enrollment"]["http"]["hive_client_san"], material.fence_san)
             slots = {"second": dict(connection=uid(9), issuer="https://work.example/nova"),

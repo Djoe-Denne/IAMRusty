@@ -1,6 +1,4 @@
-use super::{
-    matches_peer, DirectoryEnrollment, EnrollmentPeer, CLOSE_PATH, MAX_BODY, TOKEN_HEADER,
-};
+use super::{matches_peer, DirectoryEnrollment, EnrollmentPeer, CLOSE_PATH, MAX_BODY};
 use async_trait::async_trait;
 use axum::{
     body::{to_bytes, Body, Bytes, HttpBody},
@@ -44,18 +42,15 @@ impl DirectoryEnrollmentFence for Fence {
 }
 
 #[tokio::test]
-async fn link_lookup_requires_its_own_action_credential_and_verified_peer() {
+async fn link_lookup_requires_verified_pinned_peer_and_rejects_static_headers() {
     let fence = Arc::new(Fence::default());
-    let token = Uuid::new_v4().simple().to_string();
-    let other = Uuid::new_v4().simple().to_string();
     let leaf = certificate(&[SAN]);
     let router = DirectoryEnrollment {
         fence: fence.clone(),
         peer: Some(Arc::new(EnrollmentPeer {
             san: SAN.to_owned(),
             leaf_sha256: Sha256::digest(&leaf).into(),
-            token: other.clone(),
-            link_token: Some(token.clone()),
+            link_enabled: true,
             fence: fence.clone(),
         })),
     }
@@ -69,15 +64,19 @@ async fn link_lookup_requires_its_own_action_credential_and_verified_peer() {
         subject: Uuid::new_v4(),
     };
     let payload = serde_json::to_vec(&lookup).expect("fixture query");
-    let link = |leaf, header, token| {
-        let mut request = call(payload.clone(), leaf, header, token);
+    let link = |leaf, extra: Option<(&str, &str)>| {
+        let mut request = call(payload.clone(), leaf, extra);
         *request.uri_mut() = super::LINK_PATH.parse().expect("fixed path");
         request
     };
     for denied in [
-        link(None, super::LINK_HEADER, &token),
-        link(Some(&leaf), TOKEN_HEADER, &other),
-        link(Some(&leaf), super::LINK_HEADER, &other),
+        link(None, None),
+        link(Some(&leaf), Some(("x-iam-directory-link-token", "legacy"))),
+        link(
+            Some(&leaf),
+            Some(("x-iam-directory-enrollment-token", "legacy")),
+        ),
+        link(Some(&leaf), Some(("x-iam-internal-token", "legacy"))),
     ] {
         assert_eq!(
             router.clone().oneshot(denied).await.unwrap().status(),
@@ -85,19 +84,15 @@ async fn link_lookup_requires_its_own_action_credential_and_verified_peer() {
         );
     }
     assert_eq!(fence.0.load(Ordering::SeqCst), 0);
-    let success = router
-        .oneshot(link(Some(&leaf), super::LINK_HEADER, &token))
-        .await
-        .unwrap();
+    let success = router.oneshot(link(Some(&leaf), None)).await.unwrap();
     assert_eq!(success.status(), StatusCode::OK);
     assert_eq!(success.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(fence.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn close_route_requires_its_exact_peer_and_credential_before_dispatch() {
+async fn close_route_requires_exact_pinned_peer_and_rejects_static_headers() {
     let fence = Arc::new(Fence::default());
-    let token = Uuid::new_v4().simple().to_string();
     let intent = CloseS01 {
         organization_id: Uuid::new_v4(),
         enrollment_id: Uuid::new_v4(),
@@ -112,7 +107,7 @@ async fn close_route_requires_its_exact_peer_and_credential_before_dispatch() {
     let another_leaf = certificate(&[SAN]);
     let sign_in_leaf = certificate(&[OTHER_SAN]);
     let gateway = certificate(&["envoy-mesh"]);
-    let valid = || call(body.clone(), Some(&dedicated), TOKEN_HEADER, &token);
+    let valid = || call(body.clone(), Some(&dedicated), None);
     assert_eq!(
         absent
             .standalone_router()
@@ -125,26 +120,28 @@ async fn close_route_requires_its_exact_peer_and_credential_before_dispatch() {
     let router = DirectoryEnrollment {
         fence: fence.clone(),
         peer: Some(Arc::new(EnrollmentPeer {
-            link_token: None,
+            link_enabled: false,
             san: SAN.to_owned(),
             leaf_sha256: Sha256::digest(&dedicated).into(),
-            token: token.clone(),
             fence: fence.clone(),
         })),
     }
     .standalone_router();
     for denied in [
-        call(body.clone(), None, TOKEN_HEADER, &token),
-        call(body.clone(), Some(&another_leaf), TOKEN_HEADER, &token),
-        call(body.clone(), Some(&sign_in_leaf), TOKEN_HEADER, &token),
-        call(body.clone(), Some(&gateway), TOKEN_HEADER, &token),
+        call(body.clone(), None, None),
+        call(body.clone(), Some(&another_leaf), None),
+        call(body.clone(), Some(&sign_in_leaf), None),
+        call(body.clone(), Some(&gateway), None),
         call(
             body.clone(),
             Some(&dedicated),
-            "x-iam-internal-token",
-            &token,
+            Some(("x-iam-internal-token", "legacy")),
         ),
-        call(body.clone(), Some(&dedicated), TOKEN_HEADER, "wrong"),
+        call(
+            body.clone(),
+            Some(&dedicated),
+            Some(("x-iam-directory-enrollment-token", "legacy")),
+        ),
     ] {
         assert_eq!(
             router.clone().oneshot(denied).await.unwrap().status(),
@@ -186,10 +183,9 @@ async fn close_route_requires_its_exact_peer_and_credential_before_dispatch() {
 fn a_pinned_leaf_must_still_have_only_the_dedicated_san() {
     let multiple_sans = certificate(&[SAN, OTHER_SAN]);
     let peer = EnrollmentPeer {
-        link_token: None,
+        link_enabled: false,
         san: SAN.to_owned(),
         leaf_sha256: Sha256::digest(&multiple_sans).into(),
-        token: Uuid::new_v4().simple().to_string(),
         fence: Arc::new(Fence::default()),
     };
     assert!(!matches_peer(&multiple_sans, &peer));
@@ -199,16 +195,14 @@ fn a_pinned_leaf_must_still_have_only_the_dedicated_san() {
 async fn close_refuses_an_admitted_peer_with_an_incomplete_body() {
     let fence = Arc::new(Fence::default());
     let leaf = certificate(&[SAN]);
-    let token = Uuid::new_v4().simple().to_string();
-    let mut request = call(Vec::new(), Some(&leaf), TOKEN_HEADER, &token);
+    let mut request = call(Vec::new(), Some(&leaf), None);
     *request.body_mut() = Body::new(IncompleteBody);
     let router = DirectoryEnrollment {
         fence: fence.clone(),
         peer: Some(Arc::new(EnrollmentPeer {
-            link_token: None,
+            link_enabled: false,
             san: SAN.to_owned(),
             leaf_sha256: Sha256::digest(&leaf).into(),
-            token,
             fence: fence.clone(),
         })),
     }
@@ -247,16 +241,47 @@ fn certificate(dns_names: &[&str]) -> Vec<u8> {
 
 // Inject the marker installed by RustyCog after TLS validation. This is
 // a route gate test, not evidence that a TLS handshake occurred.
-fn call(body: Vec<u8>, leaf: Option<&[u8]>, header_name: &str, token: &str) -> Request<Body> {
-    let mut request = Request::post(CLOSE_PATH)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header_name, token)
-        .body(Body::from(body))
-        .unwrap();
+fn call(body: Vec<u8>, leaf: Option<&[u8]>, extra: Option<(&str, &str)>) -> Request<Body> {
+    let mut builder = Request::post(CLOSE_PATH).header(header::CONTENT_TYPE, "application/json");
+    if let Some((name, value)) = extra {
+        builder = builder.header(name, value);
+    }
+    let mut request = builder.body(Body::from(body)).unwrap();
     if let Some(leaf) = leaf {
         request
             .extensions_mut()
             .insert(PeerClientCertificate { der: leaf.to_vec() });
     }
     request
+}
+
+#[test]
+fn directory_enrollment_new_enforces_mtls_and_unique_san() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use iam_configuration::{directory_enrollment::DirectoryEnrollmentHttpConfig, AppConfig};
+
+    let fence = Arc::new(Fence::default());
+    assert!(DirectoryEnrollment::new(&AppConfig::default(), fence.clone()).is_ok());
+
+    let pin = URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let mut cfg = AppConfig::default();
+    cfg.server.tls_enabled = false;
+    cfg.directory_enrollment.http = Some(DirectoryEnrollmentHttpConfig {
+        hive_client_san: SAN.into(),
+        hive_client_leaf_sha256: pin,
+        token_file: None,
+        link_token_file: None,
+        link_enabled: true,
+    });
+    assert!(DirectoryEnrollment::new(&cfg, fence.clone()).is_err());
+
+    cfg.server.tls_enabled = true;
+    cfg.server.tls_client_ca_path = "/app/certs/ca.crt".into();
+    cfg.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
+    cfg.work_administration_hive_san = Some(SAN.into());
+    assert!(DirectoryEnrollment::new(&cfg, fence.clone()).is_err());
+
+    cfg.work_administration_hive_san = Some(OTHER_SAN.into());
+    let enrollment = DirectoryEnrollment::new(&cfg, fence).expect("valid enrollment config");
+    assert!(enrollment.peer.is_some());
 }
