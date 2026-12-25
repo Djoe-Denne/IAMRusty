@@ -22,6 +22,7 @@ mod provider_link_map;
 pub mod session_liveness;
 pub mod signing_key_registry;
 pub mod signup_transaction;
+pub mod token_cipher;
 pub mod token_read;
 pub mod token_write;
 pub mod user_email_read;

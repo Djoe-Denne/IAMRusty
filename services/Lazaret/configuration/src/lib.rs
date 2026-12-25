@@ -228,7 +228,7 @@ pub struct ConnectorEntry {
     /// Admitted base URL.
     pub url: String,
     /// Optional operator-admitted `OpenBao` secret paths/prefixes (segment-matched).
-    /// When empty, only binding-scoped secrets (`bindings/{binding_id}/...`) are allowed.
+    /// When empty, only connector-scoped binding secrets (`bindings/{binding_id}/connectors/{name}/...`) are allowed.
     #[serde(default)]
     pub allowed_secret_prefixes: Vec<String>,
 }
@@ -406,15 +406,7 @@ impl AppConfig {
     }
 }
 
-fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
-        return true;
-    };
-    !(env.eq_ignore_ascii_case("development")
-        || env.eq_ignore_ascii_case("dev")
-        || env.eq_ignore_ascii_case("test")
-        || env.eq_ignore_ascii_case("local"))
-}
+use security_invariants::is_hardened_runtime;
 
 #[cfg(test)]
 mod plugin_namespace_tests {

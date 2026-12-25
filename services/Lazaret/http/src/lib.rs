@@ -140,7 +140,7 @@ pub async fn create_app_routes(
     identity: Arc<IdentityService>,
     invoke: Arc<InvokeService>,
 ) -> anyhow::Result<()> {
-    rustycog::http::serve_router(
+    security_invariants::serve_hardened_router(
         create_prefixed_router(state, probe, identity, invoke),
         config,
     )

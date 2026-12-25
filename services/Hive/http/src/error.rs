@@ -83,6 +83,25 @@ pub(crate) fn step_up_denial(
         .map(|err| HttpError::StepUpRequired(err).into_response())
 }
 
+/// Enforce step-up freshness whenever an organization role assignment grants `Admin`.
+///
+/// # Errors
+/// Returns [`HttpError::StepUpRequired`] if `roles` includes `Admin` and step-up proof is missing/stale.
+pub(crate) fn require_admin_role_step_up(
+    headers: &HeaderMap,
+    roles: &[hive_application::dto::MemberRole],
+) -> Result<(), HttpError> {
+    if roles.iter().any(|role| {
+        matches!(
+            role.permissions,
+            hive_application::dto::MemberRolePermission::Admin
+        )
+    }) {
+        require_step_up(headers, HighBlastRadiusAction::ElevateOrganizationRole)?;
+    }
+    Ok(())
+}
+
 fn error_body(error_type: &str, message: impl Into<String>) -> ApiErrorResponse {
     ApiErrorResponse {
         error_type: error_type.to_string(),

@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{
-    Container, ContainerPort, EnvVar, KeyToPath, Pod, PodSpec, Probe, ResourceRequirements,
-    SecretVolumeSource, Service, ServicePort, ServiceSpec, TCPSocketAction, Volume, VolumeMount,
+    Capabilities, Container, ContainerPort, EnvVar, KeyToPath, Pod, PodSecurityContext, PodSpec,
+    Probe, ResourceRequirements, SeccompProfile, SecretVolumeSource, SecurityContext, Service,
+    ServicePort, ServiceSpec, TCPSocketAction, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -24,6 +25,7 @@ use kube::core::{ApiResource, GroupVersionKind, ResourceExt};
 use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Client, Config};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 
 use crate::admission::{
     admission_store_path_from_env, validate_cri_pin as validate_admitted_cri_pin, AdmissionRecord,
@@ -54,6 +56,33 @@ pub const BINDING_LABEL: &str = "apparatus.aiforall.dev/binding";
 pub const INSTANCE_LABEL: &str = "app.kubernetes.io/instance";
 /// Phase cluster écrite uniquement par admit.
 pub const VALID_PHASE: &str = "VALID";
+
+fn build_plugin_pod(
+    pod_name: &str,
+    namespace: &str,
+    labels: &BTreeMap<String, String>,
+    spec: PodSpec,
+) -> Pod {
+    Pod {
+        metadata: ObjectMeta {
+            name: Some(pod_name.to_owned()),
+            namespace: Some(namespace.to_owned()),
+            labels: Some(labels.clone()),
+            ..ObjectMeta::default()
+        },
+        spec: Some(spec),
+        ..Pod::default()
+    }
+}
+
+struct ExistingPodCheck<'a> {
+    pod_name: &'a str,
+    isolation: &'a IsolationLabels,
+    digest: &'a ReleaseDigest,
+    enroll_url: Option<&'a str>,
+    workload_ca: Option<&'a PluginWorkloadCa>,
+    labels: &'a BTreeMap<String, String>,
+}
 
 /// Labels d'isolation par projet et par binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,30 +453,35 @@ impl WorkloadReconciler {
             Ok(iso) => iso,
             Err(refuse) => return Ok(ReconcileOutcome::Refused(refuse)),
         };
-        let pod_name = pod_name_for(&digest);
+        let pod_name = pod_name_for_binding(&digest, &isolation);
         let pods: Api<Pod> = Api::namespaced(self.client.clone(), &self.namespaces.plugins);
         let labels = plugin_pod_labels(&isolation, &pod_name);
         let enroll_url = std::env::var("APPARATUS_PLUGIN_ENROLL_URL").ok();
         let workload_ca = PluginWorkloadCa::from_env()?;
-        if let Ok(existing) = pods.get(&pod_name).await {
-            if existing_plugin_pod_matches(
-                &existing,
-                &isolation,
-                &digest,
-                enroll_url.as_deref(),
-                &pod_name,
-            ) && workload_ca.as_ref().is_none_or(|ca| ca.matches(&existing))
-            {
-                self.ensure_plugin_service(&pod_name, labels).await?;
-                return Ok(ReconcileOutcome::Scheduled { pod_name });
-            }
-            self.delete_plugin_pod(&pod_name).await?;
-        }
-        if let Err(refuse) =
-            gate_schedule_signature(product.envelope_reference.as_deref(), self.admit_target())
-        {
+        if let Err(refuse) = gate_schedule_envelope(
+            product.envelope_reference.as_deref(),
+            &digest,
+            cri_image,
+            self.admit_target(),
+        ) {
             eprintln!("apparatus-controller: SignatureUnverified digest={digest_str}");
             return Ok(ReconcileOutcome::Refused(refuse));
+        }
+        if self
+            .reuse_or_evict_existing_pod(
+                &pods,
+                ExistingPodCheck {
+                    pod_name: &pod_name,
+                    isolation: &isolation,
+                    digest: &digest,
+                    enroll_url: enroll_url.as_deref(),
+                    workload_ca: workload_ca.as_ref(),
+                    labels: &labels,
+                },
+            )
+            .await?
+        {
+            return Ok(ReconcileOutcome::Scheduled { pod_name });
         }
         let mut spec = envelope_to_podspec(cri_image, &isolation)?;
         inject_plugin_workload_env(&mut spec, &isolation, &digest, enroll_url.as_deref());
@@ -456,16 +490,7 @@ impl WorkloadReconciler {
         }
         let (nonce_client, pending_nonce) =
             prepare_enrollment_attestation(&mut spec, &isolation, obj.metadata.generation)?;
-        let pod = Pod {
-            metadata: ObjectMeta {
-                name: Some(pod_name.clone()),
-                namespace: Some(self.namespaces.plugins.clone()),
-                labels: Some(labels.clone()),
-                ..ObjectMeta::default()
-            },
-            spec: Some(spec),
-            ..Pod::default()
-        };
+        let pod = build_plugin_pod(&pod_name, &self.namespaces.plugins, &labels, spec);
         self.create_and_register_plugin_pod(
             &pods,
             &pod,
@@ -475,6 +500,30 @@ impl WorkloadReconciler {
             pending_nonce,
         )
         .await
+    }
+
+    async fn reuse_or_evict_existing_pod(
+        &self,
+        pods: &Api<Pod>,
+        check: ExistingPodCheck<'_>,
+    ) -> Result<bool, ControllerError> {
+        let Ok(existing) = pods.get(check.pod_name).await else {
+            return Ok(false);
+        };
+        if existing_plugin_pod_matches(
+            &existing,
+            check.isolation,
+            check.digest,
+            check.enroll_url,
+            check.pod_name,
+        ) && check.workload_ca.is_none_or(|ca| ca.matches(&existing))
+        {
+            self.ensure_plugin_service(check.pod_name, check.labels.clone())
+                .await?;
+            return Ok(true);
+        }
+        self.delete_plugin_pod(check.pod_name).await?;
+        Ok(false)
     }
 
     async fn create_and_register_plugin_pod(
@@ -713,7 +762,22 @@ impl WorkloadReconciler {
     }
 }
 
-/// Convertit l'image CRI pinée en `PodSpec` (jamais `latest`).
+/// Default sandbox `RuntimeClass` for plugin workloads in hardened runtimes.
+pub const DEFAULT_HARDENED_RUNTIME_CLASS: &str = "apparatus-gvisor";
+/// Optional env override for the plugin `RuntimeClass` name.
+pub const PLUGIN_RUNTIME_CLASS_ENV: &str = "APPARATUS_PLUGIN_RUNTIME_CLASS";
+
+fn resolved_plugin_runtime_class(explicit: Option<&str>, run_env: Option<&str>) -> Option<String> {
+    if let Some(value) = explicit.map(str::trim).filter(|v| !v.is_empty()) {
+        return Some(value.to_owned());
+    }
+    if security_invariants::is_hardened_runtime(run_env) {
+        return Some(DEFAULT_HARDENED_RUNTIME_CLASS.to_owned());
+    }
+    None
+}
+
+/// Convertit l'image CRI pinée en `PodSpec` durci PSS-Restricted (jamais `latest`).
 ///
 /// # Errors
 ///
@@ -722,6 +786,25 @@ pub fn envelope_to_podspec(
     cri_image: &str,
     isolation: &IsolationLabels,
 ) -> Result<PodSpec, ControllerError> {
+    envelope_to_podspec_with_runtime(
+        cri_image,
+        isolation,
+        std::env::var(PLUGIN_RUNTIME_CLASS_ENV).ok().as_deref(),
+        std::env::var("RUN_ENV").ok().as_deref(),
+    )
+}
+
+/// Deterministic variant of [`envelope_to_podspec`] for explicit runtime-class testing.
+///
+/// # Errors
+///
+/// Isolation vide, image non pinée `@sha256`, ou tag `latest`.
+pub fn envelope_to_podspec_with_runtime(
+    cri_image: &str,
+    isolation: &IsolationLabels,
+    runtime_class_override: Option<&str>,
+    run_env: Option<&str>,
+) -> Result<PodSpec, ControllerError> {
     if isolation.project.is_empty() || isolation.binding.is_empty() {
         return Err(ControllerError::new(
             "missing isolation labels project+binding",
@@ -729,10 +812,36 @@ pub fn envelope_to_podspec(
     }
     validate_cri_pin(cri_image)?;
     Ok(PodSpec {
+        runtime_class_name: resolved_plugin_runtime_class(runtime_class_override, run_env),
+        security_context: Some(PodSecurityContext {
+            run_as_non_root: Some(true),
+            run_as_user: Some(65_532),
+            run_as_group: Some(65_532),
+            fs_group: Some(65_532),
+            seccomp_profile: Some(SeccompProfile {
+                type_: "RuntimeDefault".to_owned(),
+                localhost_profile: None,
+            }),
+            ..PodSecurityContext::default()
+        }),
         containers: vec![Container {
             name: "plugin".to_owned(),
             image: Some(cri_image.to_owned()),
             image_pull_policy: Some("IfNotPresent".to_owned()),
+            security_context: Some(SecurityContext {
+                run_as_non_root: Some(true),
+                read_only_root_filesystem: Some(true),
+                allow_privilege_escalation: Some(false),
+                capabilities: Some(Capabilities {
+                    drop: Some(vec!["ALL".to_owned()]),
+                    add: None,
+                }),
+                seccomp_profile: Some(SeccompProfile {
+                    type_: "RuntimeDefault".to_owned(),
+                    localhost_profile: None,
+                }),
+                ..SecurityContext::default()
+            }),
             resources: Some(ResourceRequirements {
                 requests: Some(BTreeMap::from([
                     ("cpu".to_owned(), Quantity("100m".to_owned())),
@@ -858,6 +967,58 @@ mod pod_budget_tests {
         );
         assert_eq!(spec.automount_service_account_token, Some(false));
         assert_eq!(container.image.as_deref(), Some(image.as_str()));
+        let pod_sc = spec.security_context.as_ref().expect("pod securityContext");
+        assert_eq!(pod_sc.run_as_non_root, Some(true));
+        assert_eq!(pod_sc.run_as_user, Some(65_532));
+        assert_eq!(
+            pod_sc.seccomp_profile.as_ref().map(|p| p.type_.as_str()),
+            Some("RuntimeDefault")
+        );
+        let c_sc = container
+            .security_context
+            .as_ref()
+            .expect("container securityContext");
+        assert_eq!(c_sc.run_as_non_root, Some(true));
+        assert_eq!(c_sc.read_only_root_filesystem, Some(true));
+        assert_eq!(c_sc.allow_privilege_escalation, Some(false));
+        assert_eq!(
+            c_sc.capabilities.as_ref().and_then(|c| c.drop.as_ref()),
+            Some(&vec!["ALL".to_owned()])
+        );
+
+        let hardened =
+            envelope_to_podspec_with_runtime(&image, &isolation, None, Some("production"))
+                .expect("hardened podspec");
+        assert_eq!(
+            hardened.runtime_class_name.as_deref(),
+            Some(DEFAULT_HARDENED_RUNTIME_CLASS)
+        );
+        let custom = envelope_to_podspec_with_runtime(
+            &image,
+            &isolation,
+            Some("apparatus-kata"),
+            Some("development"),
+        )
+        .expect("custom runtime");
+        assert_eq!(custom.runtime_class_name.as_deref(), Some("apparatus-kata"));
+        let dev = envelope_to_podspec_with_runtime(&image, &isolation, None, Some("development"))
+            .expect("dev runtime");
+        assert_eq!(dev.runtime_class_name, None);
+
+        let digest = ReleaseDigest::new(&format!("sha256:{}", "a".repeat(64))).unwrap();
+        let iso_b = IsolationLabels::try_new("project-b", "binding").unwrap();
+        assert_ne!(
+            pod_name_for_binding(&digest, &isolation),
+            pod_name_for_binding(&digest, &iso_b)
+        );
+        assert_eq!(
+            gate_schedule_envelope(None, &digest, &image, None),
+            Err(ScheduleRefuse::SignatureUnverified)
+        );
+        assert_eq!(
+            gate_schedule_envelope(Some("   "), &digest, &image, None),
+            Err(ScheduleRefuse::SignatureUnverified)
+        );
     }
 }
 
@@ -867,12 +1028,26 @@ pub fn cr_name_for(digest: &ReleaseDigest) -> String {
     format!("sha256-{}", digest.hex_part())
 }
 
-/// Nom DNS-1123 du Pod plugin.
+/// Nom DNS-1123 du Pod plugin scopé par digest seul (hérité).
 #[must_use]
 pub fn pod_name_for(digest: &ReleaseDigest) -> String {
     let hex = digest.hex_part();
     let take = hex.len().min(32);
     format!("plugin-{}", &hex[..take])
+}
+
+/// Nom DNS-1123 du Pod/Service plugin isolé par `(digest, project, binding)`.
+#[must_use]
+pub fn pod_name_for_binding(digest: &ReleaseDigest, isolation: &IsolationLabels) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"urn:aiforall:apparatus:plugin-pod:v1\0");
+    hasher.update(digest.as_str().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(isolation.project.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(isolation.binding.as_bytes());
+    let hex = hex::encode(hasher.finalize());
+    format!("plugin-{}", &hex[..32])
 }
 
 fn plugin_pod_labels(isolation: &IsolationLabels, pod_name: &str) -> BTreeMap<String, String> {
@@ -1313,6 +1488,37 @@ fn isolation_from_labels(
         })
     } else {
         Err(ScheduleRefuse::MissingIsolation)
+    }
+}
+
+/// Gate complet avant `pods.create` ou réutilisation : vérifie Cosign,
+/// intégrité manifeste/blob OCI, liaison `descriptor_digest` + `cri_image`
+/// et signatures post-quantiques si configurées.
+///
+/// # Errors
+///
+/// Renvoie [`ScheduleRefuse::SignatureUnverified`] si la référence est absente,
+/// l'environnement incomplet, la signature invalide ou la liaison enveloppe↔image rompue.
+pub fn gate_schedule_envelope(
+    envelope_reference: Option<&str>,
+    digest: &ReleaseDigest,
+    cri_image: &str,
+    injected: Option<&crate::admit::AdmitTarget>,
+) -> Result<(), ScheduleRefuse> {
+    let Some(reference) = envelope_reference
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Err(ScheduleRefuse::SignatureUnverified);
+    };
+    if let Some(target) = injected {
+        crate::admit::verify_materialization_envelope(target, reference, digest, cri_image)
+            .map_err(|_| ScheduleRefuse::SignatureUnverified)
+    } else {
+        let target = crate::admit::AdmitTarget::from_schedule_env()
+            .map_err(|_| ScheduleRefuse::SignatureUnverified)?;
+        crate::admit::verify_materialization_envelope(&target, reference, digest, cri_image)
+            .map_err(|_| ScheduleRefuse::SignatureUnverified)
     }
 }
 

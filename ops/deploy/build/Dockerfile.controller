@@ -4,13 +4,13 @@ ARG BUILD_IMAGE=local/build-artifacts:latest
 FROM ${BUILD_IMAGE} AS artifacts
 FROM debian:bookworm-slim AS tools
 ARG COSIGN_VERSION=2.4.3
+ARG COSIGN_SHA256=caaad125acef1cb81d58dcdc454a1e429d09a750d1e9e2b3ed1aed8964454708
 WORKDIR /tmp
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64" -o cosign-linux-amd64 \
-    && curl -fsSL "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign_checksums.txt" -o cosign_checksums.txt \
-    && grep -E '  cosign-linux-amd64$' cosign_checksums.txt > cosign.sha \
-    && test -s cosign.sha && sha256sum -c cosign.sha && chmod 0555 cosign-linux-amd64
+    && printf '%s  cosign-linux-amd64\n' "${COSIGN_SHA256}" | sha256sum -c - \
+    && chmod 0555 cosign-linux-amd64
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
     && rm -rf /var/lib/apt/lists/* \

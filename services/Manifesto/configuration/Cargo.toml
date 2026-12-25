@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 # Configuration utilities
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
+security-invariants = { workspace = true }
 
 # Serialization
 serde = { workspace = true }

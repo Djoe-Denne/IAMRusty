@@ -305,15 +305,7 @@ async fn wait_for_stop(stop: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
-fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
-        return true;
-    };
-    !(env.eq_ignore_ascii_case("development")
-        || env.eq_ignore_ascii_case("dev")
-        || env.eq_ignore_ascii_case("test")
-        || env.eq_ignore_ascii_case("local"))
-}
+use security_invariants::is_hardened_runtime;
 
 fn is_loopback_smtp_host(host: &str) -> bool {
     let trimmed = host.trim().trim_matches(|c| c == '[' || c == ']');

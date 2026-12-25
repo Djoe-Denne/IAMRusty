@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -66,10 +67,11 @@ impl EmailVerification {
         Utc::now() >= self.expires_at
     }
 
-    /// Checks if this verification token matches the provided token
+    /// Checks if this verification token matches the provided token in constant time.
     #[must_use]
     pub fn matches_token(&self, token: &str) -> bool {
-        self.token_digest == Self::digest(token)
+        let candidate = Self::digest(token);
+        bool::from(self.token_digest.as_bytes().ct_eq(candidate.as_bytes()))
     }
 }
 

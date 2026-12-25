@@ -37,19 +37,27 @@ describe("emailVerificationLoader and EmailVerificationPage", () => {
     expect(await emailVerificationLoader(loaderArgs("https://app.test/verify-email"))).toEqual({ kind: "invalid" });
     expect(await emailVerificationLoader(loaderArgs("https://app.test/verify-email?email=a&email=b&token=t"))).toEqual({ kind: "invalid" });
 
-    vi.spyOn(globalThis, "fetch")
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ message: "verified" }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: { error_code: "verification_token_expired" } }), { status: 400 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: { error_code: "invalid_token" } }), { status: 400 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: "boom" }), { status: 500 }))
       .mockRejectedValueOnce(new Error("network"));
 
-    const validUrl = "https://app.test/verify-email?email=alice%40example.test&token=tok123";
-    expect(await emailVerificationLoader(loaderArgs(validUrl))).toEqual({ kind: "confirmed" });
-    expect(await emailVerificationLoader(loaderArgs(validUrl))).toEqual({ kind: "expired", email: "alice@example.test" });
-    expect(await emailVerificationLoader(loaderArgs(validUrl))).toEqual({ kind: "invalid" });
-    expect(await emailVerificationLoader(loaderArgs(validUrl))).toEqual({ kind: "unavailable" });
-    expect(await emailVerificationLoader(loaderArgs(validUrl))).toEqual({ kind: "unavailable" });
+    const validFragmentUrl = "https://app.test/verify-email#email=alice%40example.test&token=tok123";
+    expect(await emailVerificationLoader(loaderArgs(validFragmentUrl))).toEqual({ kind: "confirmed" });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/iam/api/auth/verify",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ email: "alice@example.test", token: "tok123" }),
+      }),
+    );
+    const validLegacyUrl = "https://app.test/verify-email?email=alice%40example.test&token=tok123";
+    expect(await emailVerificationLoader(loaderArgs(validLegacyUrl))).toEqual({ kind: "expired", email: "alice@example.test" });
+    expect(await emailVerificationLoader(loaderArgs(validFragmentUrl))).toEqual({ kind: "invalid" });
+    expect(await emailVerificationLoader(loaderArgs(validFragmentUrl))).toEqual({ kind: "unavailable" });
+    expect(await emailVerificationLoader(loaderArgs(validFragmentUrl))).toEqual({ kind: "unavailable" });
   });
 
   it("renders confirmed, expired, invalid, and unavailable views", async () => {
@@ -75,7 +83,7 @@ describe("emailVerificationLoader and EmailVerificationPage", () => {
         expect(container.textContent).toContain(expectedText);
       }
 
-      window.history.replaceState(null, "", "/verify-email?email=alice%40example.test&token=secret-token");
+      window.history.replaceState(null, "", "/verify-email#email=alice%40example.test&token=secret-token");
       const router = createMemoryRouter(
         [{ path: "/verify-email", loader: () => ({ kind: "confirmed" as const }), element: <EmailVerificationPage /> }],
         { initialEntries: ["/verify-email"] },
@@ -84,6 +92,7 @@ describe("emailVerificationLoader and EmailVerificationPage", () => {
         root?.render(<UiAppearanceProvider><RouterProvider router={router} /></UiAppearanceProvider>);
       });
       expect(window.location.search).toBe("");
+      expect(window.location.hash).toBe("");
       expect(window.location.pathname).toBe("/verify-email");
     } finally {
       await flush(() => { root?.unmount(); });

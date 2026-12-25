@@ -188,7 +188,7 @@ pub async fn create_app_routes(
     budget: SharedBudget,
 ) -> anyhow::Result<()> {
     let routes = create_prefixed_router(state, probe).layer(Extension(budget));
-    rustycog::http::serve_router(routes, config).await
+    security_invariants::serve_hardened_router(routes, config).await
 }
 
 /// # Errors
@@ -239,5 +239,5 @@ pub async fn serve_with_private(
         );
         routes = routes.merge(extra);
     }
-    rustycog::http::serve_router(routes, config).await
+    security_invariants::serve_hardened_router(routes, config).await
 }

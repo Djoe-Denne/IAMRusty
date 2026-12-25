@@ -66,7 +66,7 @@ issue_leaf() {
   if [ -f "$crt" ] || [ -f "$key" ]; then
     check_pair "$CERTS/${name}"
     existing_san=$(extension_value "$crt" subjectAltName 2>/dev/null || true)
-    if printf ',%s,' "$existing_san" | grep -qiE ',DNS:(envoy-mesh|envoy-mesh\.aiforall-local-full\.svc\.cluster\.local|hive-address|iam-service|hive-service|telegraph-service|manifesto-service|ext-authz),'; then
+    if printf ',%s,' "$existing_san" | grep -qiE ',DNS:(envoy-mesh|envoy-mesh\.aiforall-local-full\.svc\.cluster\.local|hive-address|iam-service|hive-service|telegraph-service|manifesto-service|ext-authz|web),'; then
       refuse "reserved workload SAN in ${name}"
     fi
   fi
@@ -224,6 +224,7 @@ if [ -n "${HIVE_VERIFIED_ADDRESS_DIR:-}" ]; then
   issue_workload "hive-address" "$HIVE_VERIFIED_ADDRESS_DIR"
 fi
 issue_workload "ext-authz" "$CERTS" "DNS:ext-authz.aiforall-gateway.svc.cluster.local"
+issue_workload "web" "$CERTS" "DNS:web.aiforall-gateway.svc.cluster.local"
 issue_leaf "mesh-client"
 
 # This volume is separate from the platform mesh directory, which other

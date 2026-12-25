@@ -73,6 +73,7 @@ required-features = ["admit", "controller"]
 
 [dependencies]
 apparatus-contracts = { path = "../../crates/apparatus-contracts" }
+security-invariants = { workspace = true }
 transit-transport = { path = "../../crates/transit-transport", optional = true }
 hex = { workspace = true }
 sha2 = { workspace = true, features = ["oid"] }

@@ -95,6 +95,17 @@ pub trait LoginUseCase: Send + Sync {
             "Browser authentication is unavailable".into(),
         ))
     }
+    /// Session-owner-bound browser password preparation for step-up; fails closed by default.
+    async fn prepare_browser_password_for_user(
+        &self,
+        _expected_user_id: Uuid,
+        _email: &str,
+        _password: &str,
+    ) -> Result<PreparedPasswordAuthentication, LoginError> {
+        Err(LoginError::AuthServiceError(
+            "Browser authentication is unavailable".into(),
+        ))
+    }
     async fn prepare_browser_password_factor(
         &self,
         _snapshot: &PreparedPasswordAuthentication,
@@ -182,6 +193,18 @@ where
     ) -> Result<PreparedPasswordAuthentication, LoginError> {
         self.auth_service
             .prepare_browser_password(email, password)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn prepare_browser_password_for_user(
+        &self,
+        expected_user_id: Uuid,
+        email: &str,
+        password: &str,
+    ) -> Result<PreparedPasswordAuthentication, LoginError> {
+        self.auth_service
+            .prepare_browser_password_for_user(expected_user_id, email, password)
             .await
             .map_err(Into::into)
     }

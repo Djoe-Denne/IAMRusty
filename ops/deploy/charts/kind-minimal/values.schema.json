@@ -60,9 +60,10 @@
       "required": ["inspect", "initialize", "cliImage", "caSecret", "modelConfigMap"],
       "properties": {
         "create": {"type": "boolean"},
-        "image": {"type": "string"},
+        "image": {"type": "string", "pattern": "^openfga/openfga:v1\\.11\\.4@sha256:[a-f0-9]{64}$"},
         "tlsSecret": {"type": "string"},
         "datastoreSecret": {"type": "string"},
+        "authSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},
         "inspect": {"type": "boolean"},
         "initialize": {"type": "boolean"},
         "cliImage": {"type": "string", "pattern": "^openfga/cli:v0\\.8\\.2@sha256:[a-f0-9]{64}$"},
@@ -76,7 +77,7 @@
       "required": ["create", "image", "tlsSecret", "caSecret", "aclSecret", "storageClass", "storageSize"],
       "properties": {
         "create": {"type": "boolean"},
-        "image": {"type": "string", "pattern": "^redis:7\\.2\\.7-alpine@sha256:[a-f0-9]{64}$"},
+        "image": {"type": "string", "pattern": "^redis:7\\.2\\.13-alpine@sha256:[a-f0-9]{64}$"},
         "tlsSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},
         "caSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},
         "aclSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},

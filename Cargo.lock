@@ -254,10 +254,11 @@ dependencies = [
  "lazaret-http",
  "lazaret-infra",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustls",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "serde_jcs",
  "serde_json",
@@ -279,7 +280,7 @@ dependencies = [
  "apparatus-contracts",
  "axum 0.8.9",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -784,7 +785,7 @@ dependencies = [
  "futures",
  "rcgen",
  "redis",
- "reqwest 0.12.28",
+ "reqwest",
  "rustls",
  "rustycog-framework",
  "sea-orm",
@@ -1123,9 +1124,9 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
- "h2 0.4.14",
+ "h2",
  "http 1.4.1",
- "hyper 1.13.0",
+ "hyper",
  "hyper-rustls",
  "hyper-util",
  "pin-project-lite",
@@ -1294,7 +1295,7 @@ dependencies = [
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "itoa",
  "matchit 0.7.3",
@@ -1307,7 +1308,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
- "sync_wrapper 1.0.2",
+ "sync_wrapper",
  "tokio",
  "tower 0.5.3",
  "tower-layer",
@@ -1329,7 +1330,7 @@ dependencies = [
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "itoa",
  "matchit 0.8.4",
@@ -1341,7 +1342,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
- "sync_wrapper 1.0.2",
+ "sync_wrapper",
  "tokio",
  "tower 0.5.3",
  "tower-layer",
@@ -1364,7 +1365,7 @@ dependencies = [
  "mime",
  "pin-project-lite",
  "rustversion",
- "sync_wrapper 1.0.2",
+ "sync_wrapper",
  "tower-layer",
  "tower-service",
  "tracing",
@@ -1383,7 +1384,7 @@ dependencies = [
  "http-body-util",
  "mime",
  "pin-project-lite",
- "sync_wrapper 1.0.2",
+ "sync_wrapper",
  "tower-layer",
  "tower-service",
  "tracing",
@@ -1411,11 +1412,11 @@ dependencies = [
  "fs-err",
  "http 1.4.1",
  "http-body 1.0.1",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "pin-project-lite",
  "rustls",
- "rustls-pemfile 2.2.0",
+ "rustls-pemfile",
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",
@@ -1435,7 +1436,7 @@ dependencies = [
  "cookie",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "mime",
  "pretty_assertions",
@@ -1465,7 +1466,7 @@ dependencies = [
  "cookie",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "mime",
  "pretty_assertions",
@@ -1851,7 +1852,7 @@ dependencies = [
  "home",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-named-pipe",
  "hyper-rustls",
  "hyper-util",
@@ -1860,7 +1861,7 @@ dependencies = [
  "pin-project-lite",
  "rustls",
  "rustls-native-certs 0.8.3",
- "rustls-pemfile 2.2.0",
+ "rustls-pemfile",
  "rustls-pki-types",
  "serde",
  "serde_derive",
@@ -1946,6 +1947,7 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "rand 0.8.6",
  "rcgen",
+ "security-invariants",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3387,7 +3389,7 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "rate-admission",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "rustix",
  "rustls",
  "rustycog-framework",
@@ -3492,21 +3494,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "foreign-types"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6f339eb8adc052cd2ca78910fda869aefa38d22d5cb648e6485e4d3fc06f3b1"
-dependencies = [
- "foreign-types-shared",
-]
-
-[[package]]
-name = "foreign-types-shared"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "form_urlencoded"
@@ -3814,25 +3801,6 @@ dependencies = [
 
 [[package]]
 name = "h2"
-version = "0.3.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0beca50380b1fc32983fc1cb4587bfa4bb9e78fc259aad4a0032d2080309222d"
-dependencies = [
- "bytes",
- "fnv",
- "futures-core",
- "futures-sink",
- "futures-util",
- "http 0.2.12",
- "indexmap 2.14.2",
- "slab",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "h2"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "171fefbc92fe4a4de27e0698d6a5b392d6a0e333506bc49133760b3bcf948733"
@@ -4037,6 +4005,7 @@ dependencies = [
  "hive-domain",
  "readiness",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4068,7 +4037,7 @@ dependencies = [
  "rate-admission",
  "rcgen",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rustycog-framework",
  "sea-orm",
  "serde",
@@ -4130,13 +4099,13 @@ dependencies = [
  "hive-infra",
  "hive-migration",
  "hive-setup",
- "hyper 1.13.0",
+ "hyper",
  "jsonwebtoken 12.0.0",
  "libc",
  "rand 0.10.4",
  "rcgen",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustls",
  "rustycog-framework",
@@ -4179,7 +4148,7 @@ dependencies = [
  "platform-user-auth",
  "rcgen",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rustycog-framework",
  "sea-orm",
  "sea-orm-migration",
@@ -4359,30 +4328,6 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "0.14.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41dfc780fdec9373c01bae43289ea34c972e40ee3c9f6b3c8801a35f35586ce7"
-dependencies = [
- "bytes",
- "futures-channel",
- "futures-core",
- "futures-util",
- "h2 0.3.27",
- "http 0.2.12",
- "http-body 0.4.6",
- "httparse",
- "httpdate",
- "itoa",
- "pin-project-lite",
- "socket2 0.5.10",
- "tokio",
- "tower-service",
- "tracing",
- "want",
-]
-
-[[package]]
-name = "hyper"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
@@ -4391,7 +4336,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-core",
- "h2 0.4.14",
+ "h2",
  "http 1.4.1",
  "http-body 1.0.1",
  "httparse",
@@ -4410,7 +4355,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73b7d8abf35697b81a825e386fc151e0d503e8cb5fcb93cc8669c376dfd6f278"
 dependencies = [
  "hex",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "pin-project-lite",
  "tokio",
@@ -4425,7 +4370,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ca68d021ef39cf6463ab54c1d0f5daf03377b70561305bb89a8f83aab66e0f"
 dependencies = [
  "http 1.4.1",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "log",
  "rustls",
@@ -4442,39 +4387,10 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0"
 dependencies = [
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "pin-project-lite",
  "tokio",
- "tower-service",
-]
-
-[[package]]
-name = "hyper-tls"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6183ddfa99b85da61a140bea0efc93fdf56ceaa041b37d553518030827f9905"
-dependencies = [
- "bytes",
- "hyper 0.14.32",
- "native-tls",
- "tokio",
- "tokio-native-tls",
-]
-
-[[package]]
-name = "hyper-tls"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
-dependencies = [
- "bytes",
- "http-body-util",
- "hyper 1.13.0",
- "hyper-util",
- "native-tls",
- "tokio",
- "tokio-native-tls",
  "tower-service",
 ]
 
@@ -4490,17 +4406,15 @@ dependencies = [
  "futures-util",
  "http 1.4.1",
  "http-body 1.0.1",
- "hyper 1.13.0",
+ "hyper",
  "ipnet",
  "libc",
  "percent-encoding",
  "pin-project-lite",
  "socket2 0.6.4",
- "system-configuration 0.7.0",
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry",
 ]
 
 [[package]]
@@ -4511,7 +4425,7 @@ checksum = "986c5ce3b994526b3cd75578e62554abd09f0899d6206de48b3e96ab34ccc8c7"
 dependencies = [
  "hex",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "pin-project-lite",
  "tokio",
@@ -4589,6 +4503,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tokio-test",
@@ -4626,7 +4541,7 @@ dependencies = [
  "browser-session-proof",
  "chrono",
  "hmac 0.12.1",
- "hyper 1.13.0",
+ "hyper",
  "iam-application",
  "iam-configuration",
  "iam-domain",
@@ -4640,6 +4555,7 @@ dependencies = [
  "rsa",
  "rustls",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4684,13 +4600,13 @@ dependencies = [
  "rand 0.8.6",
  "rcgen",
  "readiness",
- "reqwest 0.11.27",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustls",
  "rustycog-framework",
  "sea-orm",
  "sea-orm-migration",
+ "security-invariants",
  "serde",
  "serde_json",
  "serial_test",
@@ -4738,7 +4654,7 @@ dependencies = [
  "delivery-envelope",
  "dotenvy",
  "futures",
- "hyper 1.13.0",
+ "hyper",
  "iam-application",
  "iam-configuration",
  "iam-domain",
@@ -4754,8 +4670,7 @@ dependencies = [
  "rand 0.8.6",
  "rcgen",
  "readiness",
- "reqwest 0.11.27",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustls",
  "rustycog-framework",
@@ -5514,7 +5429,7 @@ dependencies = [
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-rustls",
  "hyper-timeout",
  "hyper-util",
@@ -5600,7 +5515,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "lazaret-domain",
- "reqwest 0.12.28",
+ "reqwest",
  "rustycog-framework",
  "serde",
  "serde_json",
@@ -5615,6 +5530,7 @@ version = "0.1.0"
 dependencies = [
  "lazaret-domain",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5651,6 +5567,7 @@ dependencies = [
  "lazaret-domain",
  "readiness",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "serde_json",
  "tokio",
@@ -5677,7 +5594,7 @@ dependencies = [
  "rcgen",
  "readiness",
  "redis",
- "reqwest 0.12.28",
+ "reqwest",
  "rustls",
  "rustycog-framework",
  "sea-orm",
@@ -5692,6 +5609,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "x509-parser 0.16.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -5717,7 +5635,7 @@ dependencies = [
  "config 0.15.27",
  "dotenvy",
  "futures",
- "hyper 1.13.0",
+ "hyper",
  "jsonwebtoken 12.0.0",
  "lazaret-application",
  "lazaret-configuration",
@@ -5730,7 +5648,7 @@ dependencies = [
  "rcgen",
  "readiness",
  "redis",
- "reqwest 0.12.28",
+ "reqwest",
  "rustls",
  "rustycog-framework",
  "sea-orm",
@@ -5768,9 +5686,10 @@ dependencies = [
  "lazaret-infra",
  "lazaret-migration",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rustycog-framework",
  "sea-orm",
+ "security-invariants",
  "tokio",
  "tracing",
  "uuid",
@@ -5865,14 +5784,15 @@ dependencies = [
  "httpdate",
  "idna",
  "mime",
- "native-tls",
  "nom 8.0.0",
  "percent-encoding",
  "quoted_printable",
+ "rustls",
  "socket2 0.6.4",
  "tokio",
- "tokio-native-tls",
+ "tokio-rustls",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -5969,7 +5889,6 @@ version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
 dependencies = [
- "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -6056,6 +5975,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap 2.14.2",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -6104,6 +6024,7 @@ dependencies = [
  "manifesto-infra",
  "readiness",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -6132,7 +6053,7 @@ dependencies = [
  "manifesto-events",
  "rate-admission",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustycog-framework",
  "sea-orm",
@@ -6180,7 +6101,7 @@ dependencies = [
  "ctrlc",
  "dotenvy",
  "futures",
- "hyper 1.13.0",
+ "hyper",
  "iam-events",
  "jsonwebtoken 12.0.0",
  "libc",
@@ -6196,7 +6117,7 @@ dependencies = [
  "rand 0.8.6",
  "rcgen",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustycog-framework",
  "sea-orm",
@@ -6230,7 +6151,7 @@ dependencies = [
  "authorization-journal",
  "axum 0.8.9",
  "base64 0.22.1",
- "hyper 1.13.0",
+ "hyper",
  "manifesto-application",
  "manifesto-configuration",
  "manifesto-domain",
@@ -6432,23 +6353,6 @@ dependencies = [
  "smallvec",
  "tagptr",
  "uuid",
-]
-
-[[package]]
-name = "native-tls"
-version = "0.2.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465500e14ea162429d264d44189adc38b199b62b1c21eea9f69e4b73cb03bbf2"
-dependencies = [
- "libc",
- "log",
- "openssl",
- "openssl-probe 0.2.1",
- "openssl-sys",
- "schannel",
- "security-framework 3.7.0",
- "security-framework-sys",
- "tempfile",
 ]
 
 [[package]]
@@ -6658,7 +6562,7 @@ dependencies = [
  "oauth-connect-configuration",
  "oauth-connect-infra",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rustycog-framework",
  "serde_json",
  "tokio",
@@ -6684,7 +6588,7 @@ dependencies = [
  "oauth-connect-domain",
  "openidconnect",
  "rand 0.10.4",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustycog-framework",
  "serde",
@@ -6706,7 +6610,7 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "oauth-connect-configuration",
  "oauth-connect-setup",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustycog-framework",
  "serde_json",
@@ -6734,10 +6638,11 @@ dependencies = [
  "oauth-connect-infra",
  "rcgen",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustls",
  "rustycog-framework",
+ "security-invariants",
  "serde_json",
  "tempfile",
  "tokio",
@@ -6759,7 +6664,7 @@ dependencies = [
  "getrandom 0.2.17",
  "http 1.4.1",
  "rand 0.8.6",
- "reqwest 0.12.28",
+ "reqwest",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -6910,31 +6815,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openssl"
-version = "0.10.80"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a45fa2aa886c42762255da344f0a0d313e254066c46aad76f300c3d3da62d967"
-dependencies = [
- "bitflags 2.11.1",
- "cfg-if",
- "foreign-types",
- "libc",
- "openssl-macros",
- "openssl-sys",
-]
-
-[[package]]
-name = "openssl-macros"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
 name = "openssl-probe"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6945,18 +6825,6 @@ name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
-
-[[package]]
-name = "openssl-sys"
-version = "0.9.116"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f28a22dc7140cda5f096e5e7724a6962ca81a7f8bfd2979f9b18c11af56318c4"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
- "vcpkg",
-]
 
 [[package]]
 name = "ordered-float"
@@ -7930,7 +7798,7 @@ dependencies = [
  "pin-project-lite",
  "rustls",
  "rustls-native-certs 0.7.3",
- "rustls-pemfile 2.2.0",
+ "rustls-pemfile",
  "rustls-pki-types",
  "ryu",
  "sha1_smol",
@@ -8031,46 +7899,6 @@ dependencies = [
 
 [[package]]
 name = "reqwest"
-version = "0.11.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd67538700a17451e7cba03ac727fb961abb7607553461627b97de0b89cf4a62"
-dependencies = [
- "base64 0.21.7",
- "bytes",
- "encoding_rs",
- "futures-core",
- "futures-util",
- "h2 0.3.27",
- "http 0.2.12",
- "http-body 0.4.6",
- "hyper 0.14.32",
- "hyper-tls 0.5.0",
- "ipnet",
- "js-sys",
- "log",
- "mime",
- "native-tls",
- "once_cell",
- "percent-encoding",
- "pin-project-lite",
- "rustls-pemfile 1.0.4",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "sync_wrapper 0.1.2",
- "system-configuration 0.5.1",
- "tokio",
- "tokio-native-tls",
- "tower-service",
- "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "winreg",
-]
-
-[[package]]
-name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
@@ -8082,18 +7910,16 @@ dependencies = [
  "encoding_rs",
  "futures-core",
  "futures-util",
- "h2 0.4.14",
+ "h2",
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-rustls",
- "hyper-tls 0.6.0",
  "hyper-util",
  "js-sys",
  "log",
  "mime",
- "native-tls",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -8102,9 +7928,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
- "sync_wrapper 1.0.2",
+ "sync_wrapper",
  "tokio",
- "tokio-native-tls",
  "tokio-rustls",
  "tokio-util",
  "tower 0.5.3",
@@ -8404,7 +8229,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5bfb394eeed242e909609f56089eecfe5fda225042e8b171791b9c95f5931e5"
 dependencies = [
  "openssl-probe 0.1.6",
- "rustls-pemfile 2.2.0",
+ "rustls-pemfile",
  "rustls-pki-types",
  "schannel",
  "security-framework 2.11.1",
@@ -8420,15 +8245,6 @@ dependencies = [
  "rustls-pki-types",
  "schannel",
  "security-framework 3.7.0",
-]
-
-[[package]]
-name = "rustls-pemfile"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c74cae0a4cf6ccbbf5f359f08efdf8ee7e1dc532573bf0db71968cb56b1448c"
-dependencies = [
- "base64 0.21.7",
 ]
 
 [[package]]
@@ -8514,14 +8330,14 @@ dependencies = [
  "ctrlc",
  "dotenvy",
  "futures",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "inventory",
  "jsonwebtoken 10.4.0",
  "libc",
  "moka",
  "rand 0.9.4",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustls",
  "sea-orm",
@@ -8731,29 +8547,12 @@ dependencies = [
  "glob",
  "indoc",
  "regex",
- "sea-orm-codegen",
  "sea-schema",
  "sqlx",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "url",
-]
-
-[[package]]
-name = "sea-orm-codegen"
-version = "2.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1419e7cb642571df02f711b0016044adfe455d85ef405c27d22eb0f54a7204b7"
-dependencies = [
- "heck 0.5.0",
- "pluralizer",
- "prettyplease",
- "proc-macro2",
- "quote",
- "sea-query",
- "syn 2.0.117",
- "tracing",
 ]
 
 [[package]]
@@ -8918,6 +8717,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-invariants"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum 0.8.9",
+ "rustycog-framework",
+ "tokio",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8938,7 +8747,7 @@ dependencies = [
  "manifesto-events",
  "proptest",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "rustycog-framework",
  "sea-orm",
  "serde",
@@ -9487,7 +9296,6 @@ dependencies = [
  "indexmap 2.14.2",
  "log",
  "memchr",
- "native-tls",
  "percent-encoding",
  "rust_decimal",
  "rustls",
@@ -9745,12 +9553,6 @@ dependencies = [
 
 [[package]]
 name = "sync_wrapper"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2047c6ded9c721764247e62cd3b03c09ffc529b2ba5b10ec482ae507a4a70160"
-
-[[package]]
-name = "sync_wrapper"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
@@ -9767,48 +9569,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "system-configuration"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba3a3adc5c275d719af8cb4272ea1c4a6d668a777f37e115f6d11ddbc1c8e0e7"
-dependencies = [
- "bitflags 1.3.2",
- "core-foundation 0.9.4",
- "system-configuration-sys 0.5.0",
-]
-
-[[package]]
-name = "system-configuration"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
-dependencies = [
- "bitflags 2.11.1",
- "core-foundation 0.9.4",
- "system-configuration-sys 0.6.0",
-]
-
-[[package]]
-name = "system-configuration-sys"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a75fb188eb626b924683e3b95e3a48e63551fcfb51949de2f06a9d91dbee93c9"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
-
-[[package]]
-name = "system-configuration-sys"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
-dependencies = [
- "core-foundation-sys",
- "libc",
 ]
 
 [[package]]
@@ -9908,6 +9668,7 @@ dependencies = [
  "readiness",
  "rstest",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "serde_json",
  "telegraph-application",
@@ -9937,7 +9698,7 @@ dependencies = [
  "lettre",
  "mockall",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rstest",
  "rustycog-framework",
  "sea-orm",
@@ -9984,7 +9745,7 @@ dependencies = [
  "dotenvy",
  "futures",
  "hive-events",
- "hyper 1.13.0",
+ "hyper",
  "iam-configuration",
  "iam-domain",
  "iam-events",
@@ -9995,7 +9756,7 @@ dependencies = [
  "rand 0.8.6",
  "rcgen",
  "readiness",
- "reqwest 0.12.28",
+ "reqwest",
  "rustls",
  "rustycog-framework",
  "sea-orm",
@@ -10040,6 +9801,7 @@ dependencies = [
  "platform-user-auth",
  "readiness",
  "rustycog-framework",
+ "security-invariants",
  "serde",
  "telegraph-application",
  "telegraph-configuration",
@@ -10344,16 +10106,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokio-native-tls"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbae76ab933c85776efabc971569dd6119c580d8f5d448769dec1764bf796ef2"
-dependencies = [
- "native-tls",
- "tokio",
-]
-
-[[package]]
 name = "tokio-rustls"
 version = "0.26.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10530,7 +10282,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "pin-project-lite",
- "sync_wrapper 1.0.2",
+ "sync_wrapper",
  "tokio",
  "tokio-util",
  "tower-layer",
@@ -10688,7 +10440,7 @@ version = "0.1.0"
 dependencies = [
  "ml-dsa",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "rustls",
  "slh-dsa",
  "tokio",
@@ -11205,17 +10957,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
-name = "windows-registry"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
-dependencies = [
- "windows-link",
- "windows-result",
- "windows-strings",
-]
-
-[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11409,16 +11150,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "winreg"
-version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "524e57b2c537c0f9b1e69f1965311ec12182b4122e45035b1508cd24d2adadb1"
-dependencies = [
- "cfg-if",
- "windows-sys 0.48.0",
-]
-
-[[package]]
 name = "wiremock"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11430,7 +11161,7 @@ dependencies = [
  "futures",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.13.0",
+ "hyper",
  "hyper-util",
  "log",
  "once_cell",
@@ -11652,7 +11383,7 @@ dependencies = [
  "oauth-connect-infra",
  "rand 0.10.4",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "rsa",
  "rustls",
  "rustycog-framework",

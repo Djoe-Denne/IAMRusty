@@ -455,6 +455,54 @@ where
         )
     }
 
+    /// Verify a password strictly for an already-authenticated session owner (`step-up`).
+    ///
+    /// Rejects non-matching email ownership before running Argon2id or debiting
+    /// any account's failure counter, eliminating cross-account credential oracles,
+    /// victim lockouts, and unowned KDF work.
+    ///
+    /// # Errors
+    /// Returns [`AuthError::InvalidCredentials`] on email mismatch or bad password.
+    pub async fn prepare_browser_password_for_user(
+        &self,
+        expected_user_id: Uuid,
+        email: &str,
+        password: &str,
+    ) -> Result<super::password_authentication::PreparedPasswordAuthentication, AuthError> {
+        if !super::password_authentication::accepts_password_input(password) {
+            return Err(AuthError::InvalidCredentials);
+        }
+        let Some(user_email) = self
+            .user_email_repository
+            .email_by_address(email)
+            .await
+            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
+        else {
+            return Err(AuthError::InvalidCredentials);
+        };
+        if user_email.user_id != expected_user_id {
+            return Err(AuthError::InvalidCredentials);
+        }
+        let writer = self.session_writer()?;
+        let Some(mut user) = writer.find_password_user(expected_user_id).await? else {
+            return Err(AuthError::InvalidCredentials);
+        };
+        if !Self::verify_login_password(&self.password_service, writer, &mut user, password).await?
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
+        self.check_browser_registration_stage(&user, &user_email)
+            .await?;
+        Ok(
+            super::password_authentication::PreparedPasswordAuthentication {
+                user_id: user.id,
+                auth_epoch: user.auth_epoch,
+                verified_email_id: user_email.id,
+                password_hash: user.password_hash.ok_or(AuthError::InvalidCredentials)?,
+            },
+        )
+    }
+
     async fn check_browser_registration_stage(
         &self,
         user: &User,
@@ -631,3 +679,7 @@ where
         })
     }
 }
+
+#[cfg(test)]
+#[path = "tests/step_up_owner.rs"]
+mod step_up_owner_tests;

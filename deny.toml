@@ -36,10 +36,14 @@ wildcards = "deny"
 highlight = "all"
 deny = [
     { crate = "openssl-sys", reason = "Use rustls + aws-lc-rs for TLS and cryptography (STORY-022 / ADR 0511)" },
+    { crate = "native-tls", reason = "Use rustls + aws-lc-rs for TLS and cryptography (ADR 0511)" },
 ]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/Djoe-Denne/rustycog"]
+allow-git = [
+    "https://github.com/Djoe-Denne/rustycog",
+    "https://github.com/ramosbugs/openidconnect-rs",
+]

@@ -14,6 +14,7 @@ apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 async-trait = { workspace = true }
 axum = { workspace = true }
 readiness = { path = "../../../crates/readiness" }
+security-invariants = { workspace = true, features = ["http"] }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 anyhow = { workspace = true }
 serde = { workspace = true }

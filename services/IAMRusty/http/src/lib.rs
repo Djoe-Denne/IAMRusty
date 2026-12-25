@@ -51,6 +51,7 @@ pub use handlers::{
     auth::{
         check_username, internal_provider_token, jwks, oauth_callback, oauth_signup_callback,
         oauth_test_callback, resend_verification_email, revoke_provider_token, verify_email,
+        verify_email_post,
     },
     organization_signer::{
         configure_organization_signer, create_organization_managed_identity,
@@ -96,6 +97,8 @@ pub fn create_router(
             "/internal/organizations/{org_id}/work-connections/v1",
             post(handlers::work_administration::dispatch)
                 .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(4096))
+                .route_layer(middleware::from_fn(mtls_only_guard))
+                .route_layer(PeerSanGuard::new(&[peer.san.as_str()]))
                 .layer(Extension(peer)),
         )
     } else {
@@ -182,7 +185,10 @@ fn attach_security_context(router: Router, security: &IamHttpSecurityContext) ->
 fn auth_routes(builder: RouteBuilder) -> RouteBuilder {
     builder
         .get("/.well-known/jwks.json", jwks)
-        .get("/api/auth/verify", verify_email)
+        .route(
+            "/api/auth/verify",
+            axum::routing::get(verify_email).post(verify_email_post),
+        )
         .post("/api/auth/resend-verification", resend_verification_email)
         .get("/api/auth/username/check", check_username)
         .post("/api/auth/password/reset-request", request_password_reset)
@@ -405,7 +411,7 @@ pub async fn create_app_routes(
     } else {
         app
     };
-    rustycog::http::serve_router(app, config).await
+    security_invariants::serve_hardened_router(app, config).await
 }
 
 #[cfg(test)]

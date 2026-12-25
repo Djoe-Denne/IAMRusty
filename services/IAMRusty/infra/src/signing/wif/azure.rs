@@ -33,6 +33,9 @@ impl AzureWif {
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &AzureWorkloadConfig) -> Result<Self, DomainError> {
         let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .min_tls_version(reqwest::tls::Version::TLS_1_2)
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|_| {

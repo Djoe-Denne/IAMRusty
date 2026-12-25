@@ -12,7 +12,9 @@ use axum::{
 };
 use rustycog::command::{CommandContext, GenericCommandService};
 use serde_json::json;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use work_connect_application::command::ScimCommand;
@@ -26,11 +28,16 @@ use work_connect_domain::{
 
 const CONTENT: &str = "application/scim+json";
 const PREFIX: &str = "/work-connect/scim/v2";
+const SCIM_RATE_WINDOW: Duration = Duration::from_secs(60);
+const SCIM_MAX_REQUESTS_PER_WINDOW: u32 = 120;
+const SCIM_MAX_AUTH_FAILURES_PER_WINDOW: u32 = 30;
 
-/// Runtime binding with a digest of a dedicated random workload secret.
+/// Runtime binding with a digest of a dedicated random workload secret
+/// and an optional overlap previous secret for zero-downtime dual-token rotation.
 pub struct Registration {
     binding: Binding,
     verifier: String,
+    previous_verifier: Option<String>,
 }
 
 impl Registration {
@@ -40,7 +47,102 @@ impl Registration {
         is_digest(token).then(|| Self {
             binding,
             verifier: digest(token),
+            previous_verifier: None,
         })
+    }
+
+    /// Attach an overlap previous 256-bit token during dual-token rotation.
+    #[must_use]
+    pub fn with_previous_token(mut self, previous: &str) -> Option<Self> {
+        if !is_digest(previous) {
+            return None;
+        }
+        let prev_digest = digest(previous);
+        if bool::from(prev_digest.as_bytes().ct_eq(self.verifier.as_bytes())) {
+            return None;
+        }
+        self.previous_verifier = Some(prev_digest);
+        Some(self)
+    }
+
+    fn matches(&self, candidate_verifier: &str) -> bool {
+        let primary = bool::from(
+            self.verifier
+                .as_bytes()
+                .ct_eq(candidate_verifier.as_bytes()),
+        );
+        let secondary = self
+            .previous_verifier
+            .as_deref()
+            .is_some_and(|prev| bool::from(prev.as_bytes().ct_eq(candidate_verifier.as_bytes())));
+        primary || secondary
+    }
+}
+
+struct RateCounter {
+    window_start: Instant,
+    count: u32,
+}
+
+impl RateCounter {
+    fn hit(&mut self, now: Instant, limit: u32) -> bool {
+        if now.duration_since(self.window_start) >= SCIM_RATE_WINDOW {
+            self.window_start = now;
+            self.count = 0;
+        }
+        if self.count >= limit {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+struct RateLimiter {
+    by_binding: HashMap<Uuid, RateCounter>,
+    auth_failures: RateCounter,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            by_binding: HashMap::new(),
+            auth_failures: RateCounter {
+                window_start: now,
+                count: 0,
+            },
+        }
+    }
+
+    fn allow_auth_attempt(&mut self) -> bool {
+        let now = Instant::now();
+        if now.duration_since(self.auth_failures.window_start) >= SCIM_RATE_WINDOW {
+            self.auth_failures.window_start = now;
+            self.auth_failures.count = 0;
+        }
+        self.auth_failures.count < SCIM_MAX_AUTH_FAILURES_PER_WINDOW
+    }
+
+    fn record_auth_failure(&mut self) {
+        let _ = self
+            .auth_failures
+            .hit(Instant::now(), SCIM_MAX_AUTH_FAILURES_PER_WINDOW);
+    }
+
+    fn allow_binding(&mut self, binding_id: Uuid) -> bool {
+        let now = Instant::now();
+        if self.by_binding.len() > 256 {
+            self.by_binding
+                .retain(|_, c| now.duration_since(c.window_start) < SCIM_RATE_WINDOW);
+        }
+        self.by_binding
+            .entry(binding_id)
+            .or_insert(RateCounter {
+                window_start: now,
+                count: 0,
+            })
+            .hit(now, SCIM_MAX_REQUESTS_PER_WINDOW)
     }
 }
 
@@ -48,6 +150,7 @@ struct Service {
     commands: Arc<GenericCommandService>,
     origin: String,
     registrations: Vec<Registration>,
+    limiter: Mutex<RateLimiter>,
 }
 
 /// Build only the private provisioning routes for the configured sources.
@@ -70,7 +173,22 @@ pub fn router(
             commands,
             origin,
             registrations,
+            limiter: Mutex::new(RateLimiter::new()),
         }))
+}
+
+enum ScimRejection {
+    Problem(Problem),
+    Throttled,
+}
+
+impl ScimRejection {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Problem(problem) => error(problem),
+            Self::Throttled => too_many_requests(),
+        }
+    }
 }
 
 async fn create(
@@ -81,7 +199,7 @@ async fn create(
     service
         .serve(&collection, None, request)
         .await
-        .unwrap_or_else(error)
+        .unwrap_or_else(ScimRejection::into_response)
 }
 
 async fn item(
@@ -92,7 +210,7 @@ async fn item(
     service
         .serve(&collection, Some(&id), request)
         .await
-        .unwrap_or_else(error)
+        .unwrap_or_else(ScimRejection::into_response)
 }
 
 fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -102,25 +220,58 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 impl Service {
-    fn authorize(&self, headers: &HeaderMap) -> Result<Binding, Problem> {
-        if headers.contains_key(header::COOKIE) || headers.contains_key(header::ORIGIN) {
-            return Err(Problem::Denied);
+    fn authorize(&self, headers: &HeaderMap) -> Result<Binding, ScimRejection> {
+        {
+            let mut limiter = self
+                .limiter
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !limiter.allow_auth_attempt() {
+                return Err(ScimRejection::Throttled);
+            }
         }
-        let token = single(headers, "authorization")
+        if headers.contains_key(header::COOKIE) || headers.contains_key(header::ORIGIN) {
+            self.record_auth_failure();
+            return Err(ScimRejection::Problem(Problem::Denied));
+        }
+        let Some(token) = single(headers, "authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
             .filter(|v| is_digest(v))
-            .ok_or(Problem::Denied)?;
+        else {
+            self.record_auth_failure();
+            return Err(ScimRejection::Problem(Problem::Denied));
+        };
         let verifier = digest(token);
         let mut selected = None;
         for registration in &self.registrations {
-            if bool::from(registration.verifier.as_bytes().ct_eq(verifier.as_bytes())) {
+            if registration.matches(&verifier) {
                 if selected.is_some() {
-                    return Err(Problem::Denied);
+                    self.record_auth_failure();
+                    return Err(ScimRejection::Problem(Problem::Denied));
                 }
                 selected = Some(registration.binding);
             }
         }
-        selected.ok_or(Problem::Denied)
+        let Some(binding) = selected else {
+            self.record_auth_failure();
+            return Err(ScimRejection::Problem(Problem::Denied));
+        };
+        let allowed = self
+            .limiter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .allow_binding(binding.scope.organization);
+        if !allowed {
+            return Err(ScimRejection::Throttled);
+        }
+        Ok(binding)
+    }
+
+    fn record_auth_failure(&self) {
+        self.limiter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_auth_failure();
     }
 
     async fn serve(
@@ -128,23 +279,27 @@ impl Service {
         collection: &str,
         id: Option<&str>,
         request: Request,
-    ) -> Result<Response, Problem> {
+    ) -> Result<Response, ScimRejection> {
         let binding = self.authorize(request.headers())?;
         if request.uri().query().is_some() {
-            return Err(Problem::Invalid);
+            return Err(ScimRejection::Problem(Problem::Invalid));
         }
         let kind = match collection {
             "Users" => Kind::User,
             "Groups" => Kind::Group,
-            _ => return Err(Problem::Missing),
+            _ => return Err(ScimRejection::Problem(Problem::Missing)),
         };
-        let operation = parse(binding, kind, id, request).await?;
+        let operation = parse(binding, kind, id, request)
+            .await
+            .map_err(ScimRejection::Problem)?;
         let reply = self
             .commands
             .execute_once(ScimCommand::new(binding, operation), CommandContext::new())
             .await
-            .map_err(|_| Problem::Unavailable)??;
+            .map_err(|_| ScimRejection::Problem(Problem::Unavailable))?
+            .map_err(ScimRejection::Problem)?;
         self.respond(binding, collection, reply)
+            .map_err(ScimRejection::Problem)
     }
 
     fn respond(
@@ -246,6 +401,18 @@ async fn parse(
     Ok(Operation::Write(operation, change))
 }
 
+fn too_many_requests() -> Response {
+    let value = json!({"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"status":"429"});
+    let mut response = (StatusCode::TOO_MANY_REQUESTS, Json(value)).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT));
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    response
+}
+
 fn error(problem: Problem) -> Response {
     let status = match problem {
         Problem::Denied => StatusCode::UNAUTHORIZED,
@@ -267,4 +434,186 @@ fn error(problem: Problem) -> Response {
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     }
     response
+}
+
+#[cfg(test)]
+mod rotation_and_rate_limit_tests {
+    use super::{
+        too_many_requests, RateLimiter, Registration, SCIM_MAX_AUTH_FAILURES_PER_WINDOW,
+        SCIM_MAX_REQUESTS_PER_WINDOW,
+    };
+    use axum::http::StatusCode;
+    use uuid::Uuid;
+    use work_connect_domain::{
+        digest,
+        provisioning::{Binding, ConfigRevision, Epoch, Scope, SourceKind},
+    };
+
+    fn sample_binding() -> Binding {
+        Binding {
+            scope: Scope {
+                organization: Uuid::new_v4(),
+                population: Uuid::new_v4(),
+                source: Uuid::new_v4(),
+            },
+            kind: SourceKind::Scim,
+            fingerprint: [1; 32],
+            epoch: Epoch(1),
+            config: ConfigRevision(1),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn dual_token_registration_accepts_primary_and_previous_and_rejects_duplicate() {
+        let primary = digest("primary-scim-secret");
+        let previous = digest("previous-scim-secret");
+        let other = digest("other-scim-secret");
+        let reg = Registration::new(sample_binding(), &primary)
+            .expect("primary")
+            .with_previous_token(&previous)
+            .expect("previous");
+        assert!(reg.matches(&digest(&primary)));
+        assert!(reg.matches(&digest(&previous)));
+        assert!(!reg.matches(&digest(&other)));
+        assert!(Registration::new(sample_binding(), &primary)
+            .expect("primary")
+            .with_previous_token(&primary)
+            .is_none());
+        assert!(Registration::new(sample_binding(), &primary)
+            .expect("primary")
+            .with_previous_token("not-a-valid-256-bit-token")
+            .is_none());
+    }
+
+    #[test]
+    fn rate_limiter_bounds_auth_failures_and_per_binding_requests() {
+        let mut limiter = RateLimiter::new();
+        let org = Uuid::new_v4();
+        for _ in 0..SCIM_MAX_REQUESTS_PER_WINDOW {
+            assert!(limiter.allow_binding(org));
+        }
+        assert!(!limiter.allow_binding(org));
+
+        for _ in 0..SCIM_MAX_AUTH_FAILURES_PER_WINDOW {
+            assert!(limiter.allow_auth_attempt());
+            limiter.record_auth_failure();
+        }
+        assert!(!limiter.allow_auth_attempt());
+        assert_eq!(too_many_requests().status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn scim_router_enforces_dual_token_rotation_headers_and_rate_limits() {
+        use axum::http::header::{AUTHORIZATION, COOKIE, ORIGIN, RETRY_AFTER};
+        use rustycog::command::{CommandRegistry, GenericCommandService};
+        use std::sync::Arc;
+
+        let primary = digest("router-primary-scim-secret");
+        let previous = digest("router-previous-scim-secret");
+        let binding = sample_binding();
+        let reg = Registration::new(binding, &primary)
+            .expect("primary")
+            .with_previous_token(&previous)
+            .expect("previous");
+        let commands = Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new())));
+        let server = axum_test::TestServer::new(super::router(
+            commands,
+            "https://work-connect.example".into(),
+            vec![reg],
+        ))
+        .expect("test server");
+
+        let with_cookie = server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
+            .add_header(AUTHORIZATION, format!("Bearer {primary}"))
+            .add_header(COOKIE, "session=bad")
+            .await;
+        assert_eq!(with_cookie.status_code(), StatusCode::UNAUTHORIZED);
+
+        let with_origin = server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
+            .add_header(AUTHORIZATION, format!("Bearer {primary}"))
+            .add_header(ORIGIN, "https://evil.example")
+            .await;
+        assert_eq!(with_origin.status_code(), StatusCode::UNAUTHORIZED);
+
+        let with_query = server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111?filter=bad")
+            .add_header(AUTHORIZATION, format!("Bearer {previous}"))
+            .await;
+        assert_eq!(with_query.status_code(), StatusCode::BAD_REQUEST);
+
+        let bad_collection = server
+            .post("/scim/v2/Roles")
+            .add_header(AUTHORIZATION, format!("Bearer {primary}"))
+            .await;
+        assert_eq!(bad_collection.status_code(), StatusCode::NOT_FOUND);
+
+        let valid_user_read = server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
+            .add_header(AUTHORIZATION, format!("Bearer {previous}"))
+            .await;
+        assert_eq!(
+            valid_user_read.status_code(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let unknown = digest("router-unknown-scim-secret");
+        for _ in 0..SCIM_MAX_AUTH_FAILURES_PER_WINDOW {
+            let _ = server
+                .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
+                .add_header(AUTHORIZATION, format!("Bearer {unknown}"))
+                .await;
+        }
+        let throttled = server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
+            .add_header(AUTHORIZATION, format!("Bearer {primary}"))
+            .await;
+        assert_eq!(throttled.status_code(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(throttled.header(RETRY_AFTER), "60");
+    }
+
+    #[tokio::test]
+    async fn scim_router_rejects_ambiguous_tokens_and_throttles_binding_flood() {
+        use axum::http::header::AUTHORIZATION;
+        use rustycog::command::{CommandRegistry, GenericCommandService};
+        use std::sync::Arc;
+
+        let shared = digest("router-shared-scim-secret");
+        let commands = Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new())));
+        let dup_server = axum_test::TestServer::new(super::router(
+            commands.clone(),
+            "https://work-connect.example".into(),
+            vec![
+                Registration::new(sample_binding(), &shared).expect("r1"),
+                Registration::new(sample_binding(), &shared).expect("r2"),
+            ],
+        ))
+        .expect("dup server");
+        let ambig = dup_server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
+            .add_header(AUTHORIZATION, format!("Bearer {shared}"))
+            .await;
+        assert_eq!(ambig.status_code(), StatusCode::UNAUTHORIZED);
+
+        let flood_server = axum_test::TestServer::new(super::router(
+            commands,
+            "https://work-connect.example".into(),
+            vec![Registration::new(sample_binding(), &shared).expect("r1")],
+        ))
+        .expect("flood server");
+        for _ in 0..SCIM_MAX_REQUESTS_PER_WINDOW {
+            let resp = flood_server
+                .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111?x=1")
+                .add_header(AUTHORIZATION, format!("Bearer {shared}"))
+                .await;
+            assert_eq!(resp.status_code(), StatusCode::BAD_REQUEST);
+        }
+        let limited = flood_server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111?x=1")
+            .add_header(AUTHORIZATION, format!("Bearer {shared}"))
+            .await;
+        assert_eq!(limited.status_code(), StatusCode::TOO_MANY_REQUESTS);
+    }
 }

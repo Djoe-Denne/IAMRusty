@@ -580,3 +580,22 @@ async fn v2_complete_real_ten_second_timeout_has_one_request_and_generic_error()
         "generous scheduling ceiling; no unbounded wait"
     );
 }
+
+#[test]
+fn parse_certificate_pem_rejects_malformed_inputs_and_wrong_tags() {
+    use super::parse_certificate_pem;
+
+    assert!(parse_certificate_pem(&[0xff, 0xfe]).is_err());
+    assert!(parse_certificate_pem(b"not-a-pem").is_err());
+    assert!(
+        parse_certificate_pem(b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----").is_err()
+    );
+    assert!(parse_certificate_pem(
+        b"-----BEGIN CERTIFICATE-----\n!!!invalid-b64!!!\n-----END CERTIFICATE-----"
+    )
+    .is_err());
+    assert!(
+        parse_certificate_pem(b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----")
+            .is_err()
+    );
+}

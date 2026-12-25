@@ -10,6 +10,7 @@ description = "Minimal OAuthConnect startup secrets and OAuth client composition
 workspace = true
 
 [dependencies]
+security-invariants = { workspace = true }
 oauth-connect-application = { path = "../application" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["core", "secrets", "http"] }
 oauth-connect-configuration = { path = "../configuration" }

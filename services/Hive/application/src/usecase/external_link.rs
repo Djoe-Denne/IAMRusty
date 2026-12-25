@@ -177,7 +177,7 @@ impl ExternalLinkUseCase for ExternalLinkUseCaseImpl {
             provider_id: request.provider_id,
             sync_enabled: false,
             provider_name: provider_source,
-            provider_config: external_link.provider_config,
+            provider_config: redact_provider_config(&external_link.provider_config),
             sync_settings: external_link.sync_settings,
             last_sync_at: external_link.last_sync_at,
             last_sync_status: external_link
@@ -219,5 +219,72 @@ impl ExternalLinkUseCase for ExternalLinkUseCaseImpl {
             message: "Connection test successful".to_string(),
             details: None,
         })
+    }
+}
+
+fn is_sensitive_config_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "private_key",
+        "credential",
+        "authorization",
+        "bearer",
+        "hmac",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Recursively redact secret-bearing fields from external provider configs before API output.
+#[must_use]
+pub fn redact_provider_config(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, val) in map {
+                if is_sensitive_config_key(key) {
+                    out.insert(key.clone(), serde_json::Value::String("[REDACTED]".into()));
+                } else {
+                    out.insert(key.clone(), redact_provider_config(val));
+                }
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(redact_provider_config).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::redact_provider_config;
+    use serde_json::json;
+
+    #[test]
+    fn redacts_nested_provider_config_secrets_and_preserves_non_secret_metadata() {
+        let raw = json!({
+            "org_slug": "acme",
+            "api_token": "ghp_super_secret",
+            "nested": {
+                "webhook_secret": "whsec_123",
+                "base_url": "https://gitlab.example.test"
+            }
+        });
+        let redacted = redact_provider_config(&raw);
+        assert_eq!(redacted["org_slug"], "acme");
+        assert_eq!(redacted["api_token"], "[REDACTED]");
+        assert_eq!(redacted["nested"]["webhook_secret"], "[REDACTED]");
+        assert_eq!(
+            redacted["nested"]["base_url"],
+            "https://gitlab.example.test"
+        );
     }
 }

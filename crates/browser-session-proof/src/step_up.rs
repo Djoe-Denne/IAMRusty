@@ -16,7 +16,7 @@ pub const STEP_UP_VERIFIED_AT_HEADER: &str = "x-principal-step-up-verified-at";
 /// Small bounded tolerance for clock skew between replicated IAM session storage and service nodes.
 const MAX_FUTURE_SKEW_SECS: i64 = 5;
 
-/// Closed catalog of the six high-blast-radius mutations requiring fresh step-up (`< 300 s`).
+/// Closed catalog of high-blast-radius mutations requiring fresh step-up (`< 300 s`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HighBlastRadiusAction {
@@ -24,7 +24,7 @@ pub enum HighBlastRadiusAction {
     DeleteOrArchiveOrganization,
     /// Organization custody key rotation, mode change, or KMS withdrawal (`Hive`).
     OrganizationCustodyChange,
-    /// Changing project visibility to `Public` (`Manifesto`).
+    /// Changing project visibility to `Public` or publishing/creating a public project (`Manifesto`).
     MakeProjectPublic,
     /// Creating, updating, or disabling enterprise SSO / directory connections (`Hive` / `IAMRusty`).
     EnterpriseDirectoryMutation,
@@ -32,17 +32,26 @@ pub enum HighBlastRadiusAction {
     ChangePrimaryEmailOrPassword,
     /// Replacing or disabling MFA / recovery factors (`IAMRusty`).
     ChangeMfaOrRecoveryFactors,
+    /// Deleting a project (`Manifesto`).
+    DeleteProject,
+    /// Transferring project ownership to another member (`Manifesto`).
+    TransferProjectOwnership,
+    /// Assigning or elevating an organization `Admin`/`Owner` role (`Hive`).
+    ElevateOrganizationRole,
 }
 
 impl HighBlastRadiusAction {
-    /// Closed list of all six protected high-blast-radius operations.
-    pub const ALL: [Self; 6] = [
+    /// Closed list of all protected high-blast-radius operations.
+    pub const ALL: [Self; 9] = [
         Self::DeleteOrArchiveOrganization,
         Self::OrganizationCustodyChange,
         Self::MakeProjectPublic,
         Self::EnterpriseDirectoryMutation,
         Self::ChangePrimaryEmailOrPassword,
         Self::ChangeMfaOrRecoveryFactors,
+        Self::DeleteProject,
+        Self::TransferProjectOwnership,
+        Self::ElevateOrganizationRole,
     ];
 
     /// Stable machine identifier emitted in `403 step_up_required` payloads and telemetry.
@@ -55,6 +64,9 @@ impl HighBlastRadiusAction {
             Self::EnterpriseDirectoryMutation => "enterprise_directory_mutation",
             Self::ChangePrimaryEmailOrPassword => "change_primary_email_or_password",
             Self::ChangeMfaOrRecoveryFactors => "change_mfa_or_recovery_factors",
+            Self::DeleteProject => "delete_project",
+            Self::TransferProjectOwnership => "transfer_project_ownership",
+            Self::ElevateOrganizationRole => "elevate_organization_role",
         }
     }
 }
@@ -124,16 +136,7 @@ pub fn parse_step_up_verified_at(raw: Option<&str>) -> Option<DateTime<Utc>> {
 }
 
 /// Return `true` when `RUN_ENV` is unset or anything outside explicit local dev/test profiles.
-#[must_use]
-pub fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
-        return true;
-    };
-    !(env.eq_ignore_ascii_case("development")
-        || env.eq_ignore_ascii_case("dev")
-        || env.eq_ignore_ascii_case("test")
-        || env.eq_ignore_ascii_case("local"))
-}
+pub use security_invariants::is_hardened_runtime;
 
 /// Enforce `< 300 s` step-up freshness for gateway-admitted requests (`x-principal-iss`
 /// present) or any request supplying `x-principal-step-up-verified-at`.
@@ -198,7 +201,7 @@ mod tests {
     #[test]
     fn enforces_strict_sub_300s_step_up_across_all_six_high_blast_radius_actions() {
         let now = DateTime::from_timestamp(1_800_000_000, 0).expect("now");
-        assert_eq!(HighBlastRadiusAction::ALL.len(), 6);
+        assert_eq!(HighBlastRadiusAction::ALL.len(), 9);
         for action in HighBlastRadiusAction::ALL {
             assert_ne!(action.as_str(), "");
             // Missing timestamp fails closed.

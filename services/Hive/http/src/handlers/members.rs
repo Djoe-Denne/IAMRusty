@@ -66,9 +66,11 @@ fn member_command_error(error: &rustycog::command::CommandError) -> HttpError {
 pub async fn add_member(
     State(state): State<AppState>,
     Path(organization_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<AddMemberRequest>,
 ) -> Result<Json<MemberResponse>, HttpError> {
+    crate::error::require_admin_role_step_up(&headers, &request.roles)?;
     target_issuer(&actor, request.issuer.as_deref(), request.user_id)?;
     let command = AddMemberCommand::new(
         organization_id.id(),
@@ -172,9 +174,11 @@ pub async fn remove_member(
 pub async fn update_member(
     State(state): State<AppState>,
     Path((organization_id, user_id)): Path<(ResourceId, ResourceId)>,
+    headers: axum::http::HeaderMap,
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<UpdateMemberRolesRequest>,
 ) -> Result<Json<MemberResponse>, HttpError> {
+    crate::error::require_admin_role_step_up(&headers, &request.roles)?;
     target_issuer(&actor, request.issuer.as_deref(), user_id.id())?;
     let command = UpdateMemberCommand::new(
         organization_id.id(),
@@ -221,5 +225,115 @@ mod principal_error_tests {
                 .status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    async fn test_actor() -> AuthPrincipal {
+        use axum::extract::FromRequestParts;
+        use axum::http::Request;
+        use rustycog::http::JwtPrincipal;
+        use rustycog::permission::PrincipalPolicy;
+        use std::sync::Arc;
+
+        let (mut parts, ()) = Request::new(()).into_parts();
+        parts.extensions.insert(JwtPrincipal {
+            iss: "https://iam.example".into(),
+            sub: Uuid::new_v4(),
+            org: None,
+        });
+        parts.extensions.insert(Arc::new(
+            PrincipalPolicy::new("https://iam.example", false).unwrap(),
+        ));
+        AuthPrincipal::from_request_parts(&mut parts, &())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn add_and_update_member_require_step_up_for_admin_role_elevation() {
+        use axum::http::HeaderMap;
+        use hive_application::dto::{MemberRole, MemberRolePermission};
+        use rustycog::command::{CommandRegistry, GenericCommandService};
+        use rustycog::http::UserIdExtractor;
+        use rustycog::permission::InMemoryPermissionChecker;
+        use std::sync::Arc;
+
+        let org_id = Uuid::new_v4();
+        let target_id = Uuid::new_v4();
+        let state = State(AppState::new(
+            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+            UserIdExtractor::from_resolved_secret("hive-step-up-test").unwrap(),
+            Arc::new(InMemoryPermissionChecker::new()),
+        ));
+        let actor = test_actor().await;
+        let mut principal_headers = HeaderMap::new();
+        principal_headers.insert("x-principal-iss", "https://iam.example".parse().unwrap());
+        let admin_roles = vec![MemberRole {
+            organization_id: org_id,
+            resource: "organization".into(),
+            permissions: MemberRolePermission::Admin,
+        }];
+
+        let add_err = add_member(
+            state.clone(),
+            Path(ResourceId::new(org_id)),
+            principal_headers.clone(),
+            actor.clone(),
+            ValidatedJson(AddMemberRequest {
+                user_id: target_id,
+                issuer: None,
+                roles: admin_roles.clone(),
+            }),
+        )
+        .await
+        .expect_err("admin add without step-up must fail");
+        assert!(matches!(add_err, HttpError::StepUpRequired(_)));
+
+        let upd_err = update_member(
+            state.clone(),
+            Path((ResourceId::new(org_id), ResourceId::new(target_id))),
+            principal_headers.clone(),
+            actor.clone(),
+            ValidatedJson(UpdateMemberRolesRequest {
+                issuer: None,
+                roles: admin_roles.clone(),
+            }),
+        )
+        .await
+        .expect_err("admin update without step-up must fail");
+        assert!(matches!(upd_err, HttpError::StepUpRequired(_)));
+
+        let mut fresh_headers = principal_headers;
+        fresh_headers.insert(
+            browser_session_proof::step_up::STEP_UP_VERIFIED_AT_HEADER,
+            chrono::Utc::now().timestamp().to_string().parse().unwrap(),
+        );
+        let add_passed = add_member(
+            state.clone(),
+            Path(ResourceId::new(org_id)),
+            fresh_headers.clone(),
+            actor.clone(),
+            ValidatedJson(AddMemberRequest {
+                user_id: target_id,
+                issuer: None,
+                roles: admin_roles.clone(),
+            }),
+        )
+        .await
+        .expect_err("empty registry");
+        assert!(matches!(add_passed, HttpError::Internal { .. }));
+
+        let upd_passed = update_member(
+            state,
+            Path((ResourceId::new(org_id), ResourceId::new(target_id))),
+            fresh_headers,
+            actor,
+            ValidatedJson(UpdateMemberRolesRequest {
+                issuer: None,
+                roles: admin_roles,
+            }),
+        )
+        .await
+        .expect_err("empty registry");
+        assert!(matches!(upd_passed, HttpError::Internal { .. }));
     }
 }

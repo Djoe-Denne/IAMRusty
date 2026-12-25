@@ -14,9 +14,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SHORT_NAMES = {
     "ext_authz": "ext-authz", "iam": "iam-service", "hive": "hive-service",
     "telegraph": "telegraph-service", "manifesto": "manifesto-service",
+    "web": "web",
 }
 KIND_NAMES = {
     "ext_authz": "ext-authz.aiforall-gateway.svc.cluster.local",
+    "web": "web.aiforall-gateway.svc.cluster.local",
     **{name: name + ".aiforall-platform.svc.cluster.local"
        for name in ("iam", "hive", "telegraph", "manifesto")},
 }
@@ -63,15 +65,14 @@ class UpstreamServerIdentityTests(unittest.TestCase):
         config = yaml.safe_load((ROOT / "ops/deploy/mesh/envoy.yaml").read_text(encoding="utf-8"))
         clusters = config["static_resources"]["clusters"]
         web, = [cluster for cluster in clusters if cluster["name"] == "web"]
-        self.assertNotIn("transport_socket", web)
         endpoint = web["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
         self.assertEqual(endpoint["address"]["socket_address"], {"address": "web", "port_value": 8085})
-        clusters.remove(web)
         self.assert_identities(config, SHORT_NAMES)
 
     def test_kind_clusters_require_their_server_dns_identity(self):
         source = ROOT / "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml"
-        self.assert_identities(self.envoy_config(yaml.safe_load_all(source.read_text(encoding="utf-8"))), KIND_NAMES)
+        kind_without_web = {k: v for k, v in KIND_NAMES.items() if k != "web"}
+        self.assert_identities(self.envoy_config(yaml.safe_load_all(source.read_text(encoding="utf-8"))), kind_without_web)
 
     def test_expected_identities_are_issued_by_certificate_generators(self):
         source = (ROOT / "ops/scripts/generate-platform-mesh-certs.sh").read_text(encoding="utf-8")

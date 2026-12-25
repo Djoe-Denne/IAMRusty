@@ -349,6 +349,27 @@ static_resources:
     - name: web
       connect_timeout: 2s
       type: STRICT_DNS
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: web
+          common_tls_context:
+            tls_params:
+              tls_minimum_protocol_version: TLSv1_3
+              tls_maximum_protocol_version: TLSv1_3
+            tls_certificates:
+              - certificate_chain:
+                  filename: /etc/envoy/certs/envoy-mesh.crt
+                private_key:
+                  filename: /etc/envoy/certs/envoy-mesh.key
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/certs/ca.crt
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher:
+                    exact: web
       load_assignment:
         cluster_name: web
         endpoints:

@@ -39,7 +39,7 @@ spec:
             - count: 1
               entries:
                 - keyless:
-                    subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/master"
+                    subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/k6-images.yml@refs/heads/master"
                     issuer: "https://token.actions.githubusercontent.com"
                     rekor:
                       url: "https://rekor.sigstore.dev"
@@ -49,7 +49,7 @@ spec:
                 - count: 1
                   entries:
                     - keyless:
-                        subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/master"
+                        subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/k6-images.yml@refs/heads/master"
                         issuer: "https://token.actions.githubusercontent.com"
                         rekor:
                           url: "https://rekor.sigstore.dev"
@@ -138,3 +138,17 @@ spec:
               - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
             =(ephemeralContainers):
               - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
+    - name: require-plugin-sandbox-runtimeclass
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - aiforall-plugins
+                - apparatus-plugins
+      validate:
+        message: "Untrusted plugin workloads must execute inside an isolated sandbox RuntimeClass (apparatus-gvisor or apparatus-kata)."
+        pattern:
+          spec:
+            runtimeClassName: "apparatus-gvisor | apparatus-kata"

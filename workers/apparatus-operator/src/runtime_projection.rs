@@ -370,7 +370,7 @@ fn kube_error(error: kube::Error) -> RuntimeErrorCodeV1 {
 use crate::{
     admission::{validate_cri_pin, AdmissionStore},
     conformance::POLICY_ID,
-    controller::gate_schedule_signature,
+    controller::gate_schedule_envelope,
 };
 
 /// Configuration supplied only by the approved platform profile, never the
@@ -488,13 +488,13 @@ impl AdmittedServingImage {
         if &record.descriptor_digest != digest || record.policy_version != POLICY_ID {
             return Err(RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted);
         }
-        gate_schedule_signature(record.envelope_reference.as_deref(), target)
-            .map_err(|_| RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted)?;
         let image = record
             .cri_image
             .clone()
             .ok_or(RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted)?;
         validate_cri_pin(&image).map_err(|_| RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted)?;
+        gate_schedule_envelope(record.envelope_reference.as_deref(), digest, &image, target)
+            .map_err(|_| RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted)?;
         Ok(Self {
             image,
             descriptor: digest.as_str().to_owned(),

@@ -8,6 +8,7 @@ use tracing::debug;
 use uuid::Uuid;
 
 use super::entity::{prelude::ProviderTokens as ProviderTokensEntity, provider_tokens};
+use super::token_cipher::open_token_pair;
 
 /// `SeaORM` implementation of `TokenReadRepository`
 #[derive(Clone)]
@@ -22,13 +23,22 @@ impl TokenReadRepositoryImpl {
         Self { db }
     }
 
-    /// Convert a database model to domain `ProviderTokens`
-    fn to_domain(model: provider_tokens::Model) -> Option<ProviderTokens> {
-        Some(ProviderTokens {
-            access_token: model.access_token?,
-            refresh_token: model.refresh_token,
+    /// Convert a database model to domain `ProviderTokens`, decrypting sealed tokens.
+    fn to_domain(model: &provider_tokens::Model) -> Result<Option<ProviderTokens>, DbErr> {
+        let Some((access_token, refresh_token)) = open_token_pair(
+            model.user_id,
+            &model.provider,
+            model.access_token.as_deref(),
+            model.refresh_token.as_deref(),
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ProviderTokens {
+            access_token,
+            refresh_token,
             expires_in: model.expires_in.and_then(|e| u64::try_from(e).ok()),
-        })
+        }))
     }
 }
 
@@ -49,7 +59,11 @@ impl TokenReadRepository for TokenReadRepositoryImpl {
             .one(self.db.as_ref())
             .await?;
 
-        Ok(tokens.and_then(Self::to_domain))
+        tokens
+            .as_ref()
+            .map(Self::to_domain)
+            .transpose()
+            .map(Option::flatten)
     }
 
     async fn provider_link(
@@ -128,5 +142,31 @@ mod provider_link_mapping_tests {
         let err = crate::repository::provider_link_map::to_provider_link(model("not-github"))
             .expect_err("illegal slug");
         assert!(err.to_string().contains("invalid provider slug"));
+    }
+
+    #[test]
+    fn to_domain_decrypts_sealed_tokens_and_handles_missing_access() {
+        let mut row = model("github");
+        row.user_id = Uuid::new_v4();
+        let (acc, ref_tok) = crate::repository::token_cipher::seal_token_pair(
+            row.user_id,
+            "github",
+            "read-acc",
+            Some("read-ref"),
+        )
+        .expect("seal");
+        row.access_token = Some(acc);
+        row.refresh_token = ref_tok;
+        row.expires_in = Some(120);
+        let decoded = TokenReadRepositoryImpl::to_domain(&row)
+            .expect("open")
+            .expect("some");
+        assert_eq!(decoded.access_token, "read-acc");
+        assert_eq!(decoded.refresh_token.as_deref(), Some("read-ref"));
+        assert_eq!(decoded.expires_in, Some(120));
+        row.access_token = None;
+        assert!(TokenReadRepositoryImpl::to_domain(&row)
+            .expect("none")
+            .is_none());
     }
 }

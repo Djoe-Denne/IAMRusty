@@ -214,68 +214,194 @@ async fn private_admin_requires_both_hive_identity_and_credential_before_dispatc
         "request":{"kind":"issue_reference","reference_id":reference,
                    "expires_at":chrono::Utc::now().timestamp()+300}
     });
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mesh = LoopbackMtlsMesh::new();
+    let mut server = rustycog::http::start_router_owned(app.router(), mesh.server_config())
+        .await
+        .expect("start loopback mTLS server");
+    let base_url = format!("https://{}", server.local_addrs()[0]);
     let hive = Some("hive.example.invalid");
+
+    // Forged in-process PeerClientCertificate without TLS VerifiedPeer must fail closed.
+    let forged_status =
+        forged_oneshot_call(app.router(), &path, &call, "hive.example.invalid").await;
+    assert_eq!(forged_status, StatusCode::FORBIDDEN);
+
     for (peer, credential) in [
         (None, None),
         (Some("envoy-mesh"), None),
         (hive, Some("legacy-static-token")),
         (hive, Some(token.as_str())),
     ] {
-        let response = private_call(app.router(), &path, &call, peer, credential).await;
+        let response = private_call(&mesh, &base_url, &path, &call, peer, credential).await;
         assert_eq!(response.0, StatusCode::FORBIDDEN);
     }
     let mut forged = call.clone();
     forged["request"]["passed"] = json!(true);
     assert_eq!(
-        private_call(app.router(), &path, &forged, hive, None)
+        private_call(&mesh, &base_url, &path, &forged, hive, None)
             .await
             .0,
         StatusCode::BAD_REQUEST
     );
-    let (status, first) = private_call(app.router(), &path, &call, hive, None).await;
+    let (status, first) = private_call(&mesh, &base_url, &path, &call, hive, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(first["entry"].as_str().is_some_and(|s| s.len() == 43));
-    let (status, replay) = private_call(app.router(), &path, &call, hive, None).await;
+    let (status, replay) = private_call(&mesh, &base_url, &path, &call, hive, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replay["status"], "already_issued");
     assert!(replay.get("entry").is_none());
+
+    let now = tokio::time::Instant::now();
+    server.request_shutdown(
+        rustycog::http::HttpShutdownBudget::new(
+            now + std::time::Duration::from_secs(2),
+            now + std::time::Duration::from_secs(4),
+        )
+        .unwrap(),
+    );
+    assert!(!server.join().await.unwrap().forced);
 }
 
-// Inject the marker that RustyCog installs after mTLS. This tests IAM's
-// peer-only gate and rejection of retired static S2S headers.
-async fn private_call(
+struct LoopbackMtlsMesh {
+    dir: tempfile::TempDir,
+    ca: rcgen::Certificate,
+    ca_key: rcgen::KeyPair,
+}
+
+impl LoopbackMtlsMesh {
+    fn new() -> Self {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "iam-work-admin-test-ca");
+        params
+            .key_usages
+            .push(rcgen::KeyUsagePurpose::DigitalSignature);
+        params.key_usages.push(rcgen::KeyUsagePurpose::KeyCertSign);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca = params.self_signed(&ca_key).unwrap();
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            ca,
+            ca_key,
+        }
+    }
+
+    fn leaf(
+        &self,
+        sans: &[&str],
+        eku: rcgen::ExtendedKeyUsagePurpose,
+    ) -> (rcgen::Certificate, rcgen::KeyPair) {
+        let mut params = rcgen::CertificateParams::new(
+            sans.iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<String>>(),
+        )
+        .unwrap();
+        let start = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+        params.not_before = start.into();
+        params.not_after = (start + std::time::Duration::from_secs(3600)).into();
+        params
+            .key_usages
+            .push(rcgen::KeyUsagePurpose::DigitalSignature);
+        params.extended_key_usages.push(eku);
+        let key = rcgen::KeyPair::generate().unwrap();
+        (params.signed_by(&key, &self.ca, &self.ca_key).unwrap(), key)
+    }
+
+    fn server_config(&self) -> rustycog::config::ServerConfig {
+        let (cert, key) = self.leaf(
+            &["localhost", "127.0.0.1"],
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+        );
+        let dir = self.dir.path();
+        let cert_path = dir.join("server.crt");
+        let key_path = dir.join("server.key");
+        let ca_path = dir.join("ca.crt");
+        std::fs::write(&cert_path, cert.pem()).unwrap();
+        std::fs::write(&key_path, key.serialize_pem()).unwrap();
+        std::fs::write(&ca_path, self.ca.pem()).unwrap();
+        rustycog::config::ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            tls_enabled: true,
+            tls_port: 0,
+            tls_cert_path: cert_path.to_string_lossy().into_owned(),
+            tls_key_path: key_path.to_string_lossy().into_owned(),
+            tls_client_ca_path: ca_path.to_string_lossy().into_owned(),
+            tls_require_client_cert: false,
+        }
+    }
+
+    fn client(&self, peer_san: Option<&str>) -> reqwest::Client {
+        let mut builder = reqwest::Client::builder()
+            .use_rustls_tls()
+            .tls_built_in_root_certs(false)
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .add_root_certificate(reqwest::Certificate::from_der(self.ca.der()).unwrap());
+        if let Some(san) = peer_san {
+            let (cert, key) = self.leaf(&[san], rcgen::ExtendedKeyUsagePurpose::ClientAuth);
+            let pem = format!("{}{}", cert.pem(), key.serialize_pem()).into_bytes();
+            builder = builder.identity(reqwest::Identity::from_pem(&pem).unwrap());
+        }
+        builder.build().unwrap()
+    }
+}
+
+async fn forged_oneshot_call(
     app: axum::Router,
+    path: &str,
+    call: &serde_json::Value,
+    peer_san: &str,
+) -> axum::http::StatusCode {
+    use axum::{
+        body::Body,
+        http::{header, Request},
+    };
+    use tower::ServiceExt as _;
+    let cert = rcgen::generate_simple_self_signed(vec![peer_san.to_owned()]).unwrap();
+    let mut request = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(call.to_string()))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(rustycog::http::PeerClientCertificate {
+            der: cert.cert.der().to_vec(),
+        });
+    app.oneshot(request).await.unwrap().status()
+}
+
+async fn private_call(
+    mesh: &LoopbackMtlsMesh,
+    base_url: &str,
     path: &str,
     call: &serde_json::Value,
     peer: Option<&str>,
     legacy_token: Option<&str>,
 ) -> (axum::http::StatusCode, serde_json::Value) {
-    use axum::{
-        body::{to_bytes, Body},
-        http::{header, Request},
-    };
-    use tower::ServiceExt as _;
-    let mut builder = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    let client = mesh.client(peer);
+    let mut req = client
+        .post(format!("{base_url}{path}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(call.to_string());
     if let Some(token) = legacy_token {
-        builder = builder.header("x-iam-internal-token", token);
+        req = req.header("x-iam-internal-token", token);
     }
-    let mut request = builder.body(Body::from(call.to_string())).unwrap();
-    if let Some(name) = peer {
-        let cert = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
-        request
-            .extensions_mut()
-            .insert(rustycog::http::PeerClientCertificate {
-                der: cert.cert.der().to_vec(),
-            });
-    }
-    let response = app.oneshot(request).await.unwrap();
-    let status = response.status();
+    let response = req.send().await.unwrap();
+    let status = axum::http::StatusCode::from_u16(response.status().as_u16()).unwrap();
     if !status.is_success() {
         return (status, serde_json::Value::Null);
     }
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    assert_eq!(
+        response.headers()[reqwest::header::CACHE_CONTROL],
+        "no-store"
+    );
+    let body = response.json::<serde_json::Value>().await.unwrap();
+    (status, body)
 }
 
 #[tokio::test]

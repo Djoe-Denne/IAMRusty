@@ -96,10 +96,21 @@ fn list_query_decodes_numeric_limits_alongside_owner_and_cursor() {
 /// Returns [`HttpError`] if the command fails (authorization, validation, or persistence).
 pub async fn create_project(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthUser,
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<ProjectResponse>), HttpError> {
+    if request
+        .visibility
+        .as_deref()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("public"))
+    {
+        crate::error::require_step_up(
+            &headers,
+            browser_session_proof::step_up::HighBlastRadiusAction::MakeProjectPublic,
+        )?;
+    }
     tracing::info!("Creating project");
 
     let command = CreateProjectCommand::new(request, actor.principal);
@@ -217,9 +228,14 @@ pub async fn update_project(
 pub async fn delete_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthUser,
     actor: AuthPrincipal,
 ) -> Result<StatusCode, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::DeleteProject,
+    )?;
     tracing::info!("Deleting project: {}", project_id);
 
     let command = DeleteProjectCommand::new(project_id.id(), actor.principal);
@@ -361,9 +377,14 @@ pub async fn suspend_project(
 pub async fn resume_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthUser,
     actor: AuthPrincipal,
 ) -> Result<Json<ProjectResponse>, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::MakeProjectPublic,
+    )?;
     tracing::info!("Resuming project: {}", project_id);
     let command = ResumeProjectCommand::new(project_id.id(), actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
@@ -373,4 +394,124 @@ pub async fn resume_project(
         .await
         .map_err(error_mapper)?;
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod step_up_tests {
+    use super::*;
+    use axum::extract::FromRequestParts;
+    use axum::http::{HeaderMap, Request};
+    use rustycog::command::{CommandRegistry, GenericCommandService};
+    use rustycog::http::{JwtPrincipal, UserIdExtractor};
+    use rustycog::permission::{InMemoryPermissionChecker, PrincipalPolicy};
+    use std::sync::Arc;
+
+    fn test_state() -> State<AppState> {
+        State(AppState::new(
+            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+            UserIdExtractor::from_resolved_secret("manifesto-step-up-test").unwrap(),
+            Arc::new(InMemoryPermissionChecker::new()),
+        ))
+    }
+
+    async fn test_actor(user_id: Uuid) -> AuthPrincipal {
+        let (mut parts, ()) = Request::new(()).into_parts();
+        parts.extensions.insert(JwtPrincipal {
+            iss: "https://iam.example".into(),
+            sub: user_id,
+            org: None,
+        });
+        parts.extensions.insert(Arc::new(
+            PrincipalPolicy::new("https://iam.example", false).unwrap(),
+        ));
+        AuthPrincipal::from_request_parts(&mut parts, &())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn public_create_delete_and_resume_require_fresh_step_up() {
+        let user_id = Uuid::new_v4();
+        let auth_user = AuthUser { user_id };
+        let actor = test_actor(user_id).await;
+        let state = test_state();
+        let project_id = ResourceId::new(Uuid::new_v4());
+
+        let mut base = HeaderMap::new();
+        base.insert("x-principal-iss", "https://iam.example".parse().unwrap());
+        let mut fresh = base.clone();
+        fresh.insert(
+            browser_session_proof::step_up::STEP_UP_VERIFIED_AT_HEADER,
+            chrono::Utc::now().timestamp().to_string().parse().unwrap(),
+        );
+
+        let public_req = CreateProjectRequest {
+            name: "Public".into(),
+            description: None,
+            owner_type: "personal".into(),
+            owner_id: None,
+            visibility: Some("public".into()),
+        };
+        assert!(matches!(
+            create_project(
+                state.clone(),
+                base.clone(),
+                auth_user.clone(),
+                actor.clone(),
+                ValidatedJson(public_req.clone()),
+            )
+            .await,
+            Err(HttpError::StepUpRequired(_))
+        ));
+        assert!(matches!(
+            create_project(
+                state.clone(),
+                fresh.clone(),
+                auth_user.clone(),
+                actor.clone(),
+                ValidatedJson(public_req),
+            )
+            .await,
+            Err(HttpError::Internal { .. })
+        ));
+
+        assert!(matches!(
+            delete_project(
+                state.clone(),
+                Path(project_id),
+                base.clone(),
+                auth_user.clone(),
+                actor.clone(),
+            )
+            .await,
+            Err(HttpError::StepUpRequired(_))
+        ));
+        assert!(matches!(
+            delete_project(
+                state.clone(),
+                Path(project_id),
+                fresh.clone(),
+                auth_user.clone(),
+                actor.clone(),
+            )
+            .await,
+            Err(HttpError::Internal { .. })
+        ));
+
+        assert!(matches!(
+            resume_project(
+                state.clone(),
+                Path(project_id),
+                base,
+                auth_user.clone(),
+                actor.clone(),
+            )
+            .await,
+            Err(HttpError::StepUpRequired(_))
+        ));
+        assert!(matches!(
+            resume_project(state, Path(project_id), fresh, auth_user, actor).await,
+            Err(HttpError::Internal { .. })
+        ));
+    }
 }
