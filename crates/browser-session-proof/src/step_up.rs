@@ -123,10 +123,24 @@ pub fn parse_step_up_verified_at(raw: Option<&str>) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
+/// Return `true` when `RUN_ENV` is unset or anything outside explicit local dev/test profiles.
+#[must_use]
+pub fn is_hardened_runtime(run_env: Option<&str>) -> bool {
+    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
+        return true;
+    };
+    !(env.eq_ignore_ascii_case("development")
+        || env.eq_ignore_ascii_case("dev")
+        || env.eq_ignore_ascii_case("test")
+        || env.eq_ignore_ascii_case("local"))
+}
+
 /// Enforce `< 300 s` step-up freshness for gateway-admitted requests (`x-principal-iss`
 /// present) or any request supplying `x-principal-step-up-verified-at`.
 ///
 /// Rejects missing, duplicate, malformed, stale (`>= 300 s`), or future-skewed headers fail-closed.
+/// When `hardened` is `true` (all non-dev/test runtimes), missing gateway principal headers
+/// also fail closed so a misconfigured non-mesh listener can never bypass step-up checks.
 ///
 /// # Errors
 /// Returns [`StepUpRequiredError`] (`error_code = "step_up_required"`) when step-up is missing or stale.
@@ -137,7 +151,29 @@ pub fn check_header_step_up(
     step_up_header: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<(), StepUpRequiredError> {
-    if !has_principal_headers && step_up_header_count == 0 {
+    check_header_step_up_mode(
+        action,
+        has_principal_headers,
+        step_up_header_count,
+        step_up_header,
+        now,
+        is_hardened_runtime(std::env::var("RUN_ENV").ok().as_deref()),
+    )
+}
+
+/// Explicit-mode variant of [`check_header_step_up`] for deterministic tests.
+///
+/// # Errors
+/// Returns [`StepUpRequiredError`] when step-up is missing, duplicate, malformed, stale, or future-skewed.
+pub fn check_header_step_up_mode(
+    action: HighBlastRadiusAction,
+    has_principal_headers: bool,
+    step_up_header_count: usize,
+    step_up_header: Option<&str>,
+    now: DateTime<Utc>,
+    hardened: bool,
+) -> Result<(), StepUpRequiredError> {
+    if !hardened && !has_principal_headers && step_up_header_count == 0 {
         return Ok(());
     }
     if step_up_header_count != 1 {
@@ -201,16 +237,22 @@ mod tests {
 
     #[test]
     fn header_step_up_check_rejects_missing_duplicate_and_stale_headers() {
-        use super::check_header_step_up;
+        use super::{check_header_step_up_mode, is_hardened_runtime};
         let now = DateTime::from_timestamp(1_800_000_000, 0).expect("now");
         let fresh = (now - Duration::seconds(60)).timestamp().to_string();
         let stale = (now - Duration::seconds(300)).timestamp().to_string();
         let action = HighBlastRadiusAction::DeleteOrArchiveOrganization;
-        assert!(check_header_step_up(action, true, 1, Some(&fresh), now).is_ok());
-        assert!(check_header_step_up(action, true, 0, None, now).is_err());
-        assert!(check_header_step_up(action, true, 2, Some(&fresh), now).is_err());
-        assert!(check_header_step_up(action, true, 1, Some(&stale), now).is_err());
-        assert!(check_header_step_up(action, false, 1, Some(&stale), now).is_err());
-        assert!(check_header_step_up(action, false, 0, None, now).is_ok());
+        assert!(check_header_step_up_mode(action, true, 1, Some(&fresh), now, true).is_ok());
+        assert!(check_header_step_up_mode(action, true, 0, None, now, true).is_err());
+        assert!(check_header_step_up_mode(action, true, 2, Some(&fresh), now, true).is_err());
+        assert!(check_header_step_up_mode(action, true, 1, Some(&stale), now, true).is_err());
+        assert!(check_header_step_up_mode(action, false, 1, Some(&stale), now, true).is_err());
+        // Hardened mode rejects direct requests without gateway principal headers.
+        assert!(check_header_step_up_mode(action, false, 0, None, now, true).is_err());
+        assert!(check_header_step_up_mode(action, false, 0, None, now, false).is_ok());
+        assert!(is_hardened_runtime(None));
+        assert!(is_hardened_runtime(Some("production")));
+        assert!(!is_hardened_runtime(Some("test")));
+        assert!(!is_hardened_runtime(Some("development")));
     }
 }

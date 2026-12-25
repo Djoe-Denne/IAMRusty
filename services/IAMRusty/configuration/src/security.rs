@@ -138,7 +138,7 @@ impl SecurityConfig {
     /// Returns a non-secret diagnostic for an unsafe key or connector URL.
     pub fn validate(&self, key: &str, idp: &IdpConfig) -> Result<OAuthStateSecret, String> {
         let key = self.validate_oauth_state_secret(key)?;
-        idp.validate()?;
+        idp.validate_for_mode(self.mode)?;
         for connector in &idp.connectors {
             validate_connector_url(&connector.base_url, self.mode).map_err(str::to_owned)?;
         }

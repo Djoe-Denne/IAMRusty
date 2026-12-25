@@ -126,23 +126,25 @@ pub fn create_router(
             "/api/auth/password/reset-authenticated",
             reset_password_authenticated,
         )
-        .authenticated()
-        // In mesh mode AuthUser comes from the envoy-mesh peer's principal,
-        // not a user JWT. Both S2S handlers also require the internal token gate.
-        .post("/internal/{provider_name}/token", internal_provider_token)
-        .authenticated()
-        .delete("/internal/{provider_name}/revoke", revoke_provider_token)
         .authenticated();
+    let builder = provider_token_routes(builder, peers);
 
     let builder = if replicated_account {
         replicated_browser_routes(builder)
     } else {
         builder
     };
+    let drift = Arc::new(context_drift::ContextDriftDetector::default());
     let mut router = builder
         .into_router()
         .merge(browser)
-        .merge(honey_tripwire::router(None))
+        .merge(honey_tripwire::router(Some(Arc::new(
+            honey_tripwire::DefaultQuarantineHook,
+        ))))
+        .layer(middleware::from_fn_with_state(
+            drift,
+            context_drift::observe_request_context,
+        ))
         .layer(middleware::from_fn(rate_limit_auth))
         .layer(middleware::from_fn(browser_session::response_policy))
         .layer(Extension(idp));
@@ -191,6 +193,33 @@ fn auth_routes(builder: RouteBuilder) -> RouteBuilder {
             "/api/auth/{provider_name}/signup-callback",
             oauth_signup_callback,
         )
+}
+
+fn apply_provider_peer_guard(
+    builder: RouteBuilder,
+    peers: Option<&InternalPeerSans>,
+) -> RouteBuilder {
+    if let Some(peers) = peers {
+        let refs: Vec<&str> = peers.provider_token.iter().map(String::as_str).collect();
+        builder.require_peer_san(&refs)
+    } else {
+        builder
+    }
+}
+
+fn provider_token_routes(builder: RouteBuilder, peers: Option<&InternalPeerSans>) -> RouteBuilder {
+    let builder = apply_provider_peer_guard(
+        builder
+            .post("/internal/{provider_name}/token", internal_provider_token)
+            .authenticated(),
+        peers,
+    );
+    apply_provider_peer_guard(
+        builder
+            .delete("/internal/{provider_name}/revoke", revoke_provider_token)
+            .authenticated(),
+        peers,
+    )
 }
 
 fn peer_guard(names: &[String]) -> PeerSanGuard {
@@ -318,10 +347,12 @@ pub async fn create_app_routes(
 
 #[cfg(test)]
 mod internal_route_guard_tests {
-    use super::{internal_routes, organization_signer_routes, InternalPeerSans};
+    use super::{
+        internal_routes, organization_signer_routes, provider_token_routes, InternalPeerSans,
+    };
     use axum::{
         body::Body,
-        http::{Request, StatusCode},
+        http::{Method, Request, StatusCode},
     };
     use rustycog::{
         config::AuthConfig,
@@ -352,20 +383,35 @@ mod internal_route_guard_tests {
             hive: vec!["hive-service".into()],
             ext_authz: vec!["ext-authz".into()],
             telegraph: vec!["telegraph-service".into()],
+            provider_token: Vec::new(),
         };
-        let guarded = internal_routes(
-            organization_signer_routes(RouteBuilder::new(test_state()), Some(&peers)),
-            None,
+        let guarded = provider_token_routes(
+            internal_routes(
+                organization_signer_routes(RouteBuilder::new(test_state()), Some(&peers)),
+                None,
+                Some(&peers),
+            ),
             Some(&peers),
         )
         .into_router();
-        for path in [
-            "/internal/organizations/00000000-0000-0000-0000-000000000001/signer/rotate",
-            "/internal/auth/session-liveness/checkpoint",
+        for (method, path) in [
+            (
+                Method::POST,
+                "/internal/organizations/00000000-0000-0000-0000-000000000001/signer/rotate",
+            ),
+            (Method::POST, "/internal/auth/session-liveness/checkpoint"),
+            (Method::POST, "/internal/github/token"),
+            (Method::DELETE, "/internal/github/revoke"),
         ] {
             let resp = guarded
                 .clone()
-                .oneshot(Request::post(path).body(Body::empty()).expect("req"))
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .expect("req"),
+                )
                 .await
                 .expect("resp");
             assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");

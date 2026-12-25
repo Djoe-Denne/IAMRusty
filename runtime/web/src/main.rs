@@ -91,16 +91,6 @@ fn routes(dist: &Path) -> Router {
             HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
         ))
         .layer(SetResponseHeaderLayer::overriding(
-            header::HeaderName::from_static("reporting-endpoints"),
-            HeaderValue::from_static(r#"oodhive-integrity="/.well-known/integrity-reports""#),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::HeaderName::from_static("integrity-policy-report-only"),
-            HeaderValue::from_static(
-                "blocked-destinations=(script), endpoints=(oodhive-integrity)",
-            ),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
         ))
@@ -174,22 +164,8 @@ mod tests {
                 headers["permissions-policy"],
                 "camera=(), microphone=(), geolocation=()"
             );
-            assert_eq!(
-                headers["reporting-endpoints"],
-                r#"oodhive-integrity="/.well-known/integrity-reports""#
-            );
-            assert!(
-                headers["integrity-policy-report-only"]
-                    .to_str()
-                    .unwrap()
-                    .contains("blocked-destinations=(script)")
-            );
-            assert!(
-                headers["integrity-policy-report-only"]
-                    .to_str()
-                    .unwrap()
-                    .contains("endpoints=(oodhive-integrity)")
-            );
+            assert!(!headers.contains_key("reporting-endpoints"));
+            assert!(!headers.contains_key("integrity-policy-report-only"));
             assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
             assert_eq!(headers["cross-origin-opener-policy"], "same-origin");
             assert_eq!(headers["cross-origin-resource-policy"], "same-origin");

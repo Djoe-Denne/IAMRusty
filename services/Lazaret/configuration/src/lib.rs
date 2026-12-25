@@ -342,9 +342,113 @@ impl PluginHopConfig {
     }
 }
 
+/// Fail-closed runtime policy checks executed at Lazaret startup outside dev/test/local.
+impl AppConfig {
+    /// Validate security-critical configuration for the active `RUN_ENV`.
+    ///
+    /// # Errors
+    /// Refuses committed dev HS256 secrets, oversized certificate TTLs, empty Vault
+    /// tokens when Vault is enabled, or plaintext Redis backends in hardened runtimes.
+    pub fn validate_for_env(&self, run_env: Option<&str>) -> Result<(), &'static str> {
+        if !is_hardened_runtime(run_env) {
+            return Ok(());
+        }
+        if self.identity.cert_ttl_hours == 0
+            || self.identity.cert_ttl_hours > lazaret_domain::HARDENED_MAX_CERT_TTL_HOURS
+        {
+            return Err("Lazaret cert_ttl_hours must be 1 in hardened runtimes");
+        }
+        if self.manifesto_service.bearer_token.trim().is_empty() {
+            let secret = self
+                .manifesto_service
+                .hs256_secret
+                .as_deref()
+                .unwrap_or_default()
+                .trim();
+            let lower = secret.to_ascii_lowercase();
+            let bad = secret.len() < 32
+                || matches!(
+                    secret,
+                    "manifesto-grant-snapshot-dev-hs256" | "manifesto-grant-snapshot-test-hs256"
+                )
+                || ["change-me", "changeme", "placeholder"]
+                    .iter()
+                    .any(|marker| lower.contains(marker));
+            if bad {
+                return Err(
+                    "Lazaret requires a provisioned non-dev HS256 secret (>= 32 bytes) or bearer_token in hardened runtimes",
+                );
+            }
+        }
+        if !self.vault.base_url.trim().is_empty() {
+            let token = self.vault.token.trim();
+            let lower = token.to_ascii_lowercase();
+            if token.is_empty()
+                || ["change-me", "changeme", "placeholder"]
+                    .iter()
+                    .any(|m| lower.contains(m))
+            {
+                return Err(
+                    "Lazaret Vault resolver requires a non-placeholder token in hardened runtimes",
+                );
+            }
+        }
+        if self.kv.backend.eq_ignore_ascii_case("redis")
+            && self
+                .redis
+                .tls_ca_cert_path
+                .as_deref()
+                .is_none_or(|p| p.as_os_str().is_empty())
+        {
+            return Err("Lazaret Redis KV requires tls_ca_cert_path in hardened runtimes");
+        }
+        Ok(())
+    }
+}
+
+fn is_hardened_runtime(run_env: Option<&str>) -> bool {
+    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
+        return true;
+    };
+    !(env.eq_ignore_ascii_case("development")
+        || env.eq_ignore_ascii_case("dev")
+        || env.eq_ignore_ascii_case("test")
+        || env.eq_ignore_ascii_case("local"))
+}
+
 #[cfg(test)]
 mod plugin_namespace_tests {
-    use super::PluginHopConfig;
+    use super::{AppConfig, PluginHopConfig};
+
+    #[test]
+    fn hardened_startup_rejects_dev_secret_oversized_ttl_empty_vault_token_and_plain_redis() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.validate_for_env(Some("test")).is_ok());
+        assert!(cfg.validate_for_env(Some("production")).is_err());
+
+        cfg.identity.cert_ttl_hours = 1;
+        cfg.manifesto_service.hs256_secret = Some("manifesto-grant-snapshot-dev-hs256".into());
+        assert!(cfg.validate_for_env(Some("production")).is_err());
+
+        cfg.manifesto_service.hs256_secret =
+            Some("9f8e7d6c5b4a39281706f5e4d3c2b1a098765432".into());
+        assert!(cfg.validate_for_env(Some("production")).is_ok());
+        assert!(cfg.validate_for_env(None).is_ok());
+
+        cfg.identity.cert_ttl_hours = 24;
+        assert!(cfg.validate_for_env(Some("production")).is_err());
+        cfg.identity.cert_ttl_hours = 1;
+
+        cfg.vault.base_url = "https://openbao.internal:8200".into();
+        cfg.vault.token = "change-me-token".into();
+        assert!(cfg.validate_for_env(Some("production")).is_err());
+        cfg.vault.token = "s.realprovisionedtokenvalue".into();
+        assert!(cfg.validate_for_env(Some("production")).is_ok());
+
+        cfg.kv.backend = "redis".into();
+        cfg.redis.tls_ca_cert_path = None;
+        assert!(cfg.validate_for_env(Some("production")).is_err());
+    }
 
     #[test]
     fn namespace_validation_is_strict_only_for_dns_routing() {

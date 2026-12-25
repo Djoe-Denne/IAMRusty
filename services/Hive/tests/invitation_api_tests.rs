@@ -128,6 +128,21 @@ async fn allow_organization_write(
         .expect("failed to grant organization write");
 }
 
+async fn allow_organization_admin(
+    openfga: &common::TestOpenFga,
+    user_id: Uuid,
+    organization_id: Uuid,
+) {
+    openfga
+        .allow(
+            common::browser_subject(user_id),
+            Permission::Admin,
+            ResourceRef::new("organization", organization_id),
+        )
+        .await
+        .expect("failed to grant organization admin");
+}
+
 #[tokio::test]
 #[serial]
 async fn create_invitation_happy_path_persists_a_pending_row() {
@@ -617,9 +632,10 @@ async fn write_member_cannot_create_or_cancel_privileged_invitation_and_accept_r
     )
     .await
     .unwrap();
-    for actor in [owner_id, admin_id, writer_id] {
-        allow_organization_write(&openfga, actor, organization.id).await;
+    for actor in [owner_id, admin_id] {
+        allow_organization_admin(&openfga, actor, organization.id).await;
     }
+    allow_organization_write(&openfga, writer_id, organization.id).await;
 
     let admin_invite_payload = serde_json::json!({
         "email": "esc-admin@example.test",
@@ -677,12 +693,23 @@ async fn write_member_cannot_create_or_cancel_privileged_invitation_and_accept_r
         .unwrap();
     assert_eq!(owner_cancel.status(), StatusCode::OK);
 
+    let org_id = organization.id;
+    let url = format!("{server_url}/api/organizations/{org_id}/invitations");
+    let writer_standard = client
+        .post(&url)
+        .browser_as(writer_id)
+        .json(&invitation_body(org_id, "reader@example.test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(writer_standard.status(), StatusCode::FORBIDDEN);
+
     assert_accept_records_verified_outbox_and_grants(
         &fixture,
         &server_url,
         &client,
         organization.id,
-        writer_id,
+        admin_id,
         invitee_id,
     )
     .await;

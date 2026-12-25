@@ -5644,6 +5644,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apparatus-contracts",
+ "async-trait",
  "axum 0.8.9",
  "lazaret-application",
  "lazaret-configuration",

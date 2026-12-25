@@ -31,6 +31,27 @@ pub trait HoneyQuarantineHook: Send + Sync {
     fn on_honey_trigger(&self, event: HoneyTriggerEvent);
 }
 
+/// Default fail-alerting hook emitted when no service-specific revocation hook is injected.
+///
+/// Logs a structured P0 audit event with the verified peer identity (never trusting
+/// unauthenticated `x-principal-sub`) so WORM/SIEM pipelines can trigger immediate paging
+/// and automated certificate/session revocation.
+pub struct DefaultQuarantineHook;
+
+impl HoneyQuarantineHook for DefaultQuarantineHook {
+    fn on_honey_trigger(&self, event: HoneyTriggerEvent) {
+        tracing::error!(
+            event = "honey_token_quarantine_requested",
+            severity = "P0",
+            decoy_route = %event.decoy_route,
+            method = %event.method,
+            peer_sans = ?event.peer_sans,
+            principal_sub = ?event.principal_sub,
+            "Honey-Token quarantine hook fired; revoke offending workload certificate or session"
+        );
+    }
+}
+
 /// Build the inert decoy router mounted alongside service routes.
 pub fn router(hook: Option<Arc<dyn HoneyQuarantineHook>>) -> Router {
     Router::new()

@@ -88,18 +88,15 @@ pub(crate) async fn require_can_assign_roles(
     roles: &[RolePermission],
 ) -> Result<(), ApplicationError> {
     let requested = roles_tier(roles);
-    if requested == RoleTier::Standard {
-        return Ok(());
-    }
     let actor_tier =
         resolve_actor_tier(member_service, organization, actor_id, actor_issuer).await?;
     match requested {
         RoleTier::Owner if actor_tier != RoleTier::Owner => Err(ApplicationError::Domain(
             DomainError::permission_denied("Only organization owners can assign owner roles"),
         )),
-        RoleTier::Admin if actor_tier < RoleTier::Admin => {
+        RoleTier::Admin | RoleTier::Standard if actor_tier < RoleTier::Admin => {
             Err(ApplicationError::Domain(DomainError::permission_denied(
-                "Only organization admins or owners can assign admin roles",
+                "Only organization admins or owners can manage organization members or invitations",
             )))
         }
         _ => Ok(()),
@@ -162,11 +159,9 @@ pub(crate) async fn require_can_modify_or_remove_target(
         }
     }
 
-    let required_actor_tier =
-        new_roles.map_or(target_tier, |roles| target_tier.max(roles_tier(roles)));
-    if required_actor_tier == RoleTier::Standard {
-        return Ok(());
-    }
+    let required_actor_tier = new_roles
+        .map_or(target_tier, |roles| target_tier.max(roles_tier(roles)))
+        .max(RoleTier::Admin);
     let actor_tier =
         resolve_actor_tier(member_service, organization, actor_id, actor_issuer).await?;
     if actor_tier < required_actor_tier {
@@ -387,16 +382,7 @@ mod tests {
             suspended_admin,
             writer.clone(),
         ]);
-        assert!(require_can_modify_or_remove_target(
-            &sole_svc,
-            &org,
-            writer_id,
-            ISSUER,
-            &writer,
-            Some(&admin_roles),
-        )
-        .await
-        .is_err());
+        assert_writer_and_owner_guards(&sole_svc, &org, writer_id, sole_owner_id, &writer).await;
         assert!(
             require_can_assign_roles(&sole_svc, &org, admin_id, ISSUER, &admin_roles)
                 .await
@@ -430,25 +416,45 @@ mod tests {
         let page1_owner = member_with(org.id, Uuid::new_v4(), PermissionLevel::Owner);
         paged.push(page1_owner);
         let paged_svc = StubMembers(paged);
-        assert!(require_can_modify_or_remove_target(
-            &paged_svc,
-            &org,
-            sole_owner_id,
-            ISSUER,
-            &sole_owner,
-            Some(&owner_roles),
-        )
-        .await
-        .is_ok());
-        assert!(require_can_modify_or_remove_target(
-            &paged_svc,
-            &org,
-            sole_owner_id,
-            ISSUER,
-            &sole_owner,
-            Some(&read_roles),
-        )
-        .await
-        .is_ok());
+        for next_roles in [&owner_roles[..], &read_roles[..]] {
+            assert!(require_can_modify_or_remove_target(
+                &paged_svc,
+                &org,
+                sole_owner_id,
+                ISSUER,
+                &sole_owner,
+                Some(next_roles),
+            )
+            .await
+            .is_ok());
+        }
+    }
+
+    async fn assert_writer_and_owner_guards(
+        svc: &StubMembers,
+        org: &Organization,
+        writer_id: Uuid,
+        _sole_owner_id: Uuid,
+        writer: &OrganizationMember,
+    ) {
+        let admin_roles = [role(org.id, PermissionLevel::Admin)];
+        let read_roles = [role(org.id, PermissionLevel::Read)];
+        for next_roles in [&admin_roles[..], &read_roles[..]] {
+            assert!(require_can_modify_or_remove_target(
+                svc,
+                org,
+                writer_id,
+                ISSUER,
+                writer,
+                Some(next_roles),
+            )
+            .await
+            .is_err());
+        }
+        assert!(
+            require_can_assign_roles(svc, org, writer_id, ISSUER, &read_roles)
+                .await
+                .is_err()
+        );
     }
 }

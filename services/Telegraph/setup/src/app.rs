@@ -305,7 +305,36 @@ async fn wait_for_stop(stop: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+fn is_hardened_runtime(run_env: Option<&str>) -> bool {
+    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
+        return true;
+    };
+    !(env.eq_ignore_ascii_case("development")
+        || env.eq_ignore_ascii_case("dev")
+        || env.eq_ignore_ascii_case("test")
+        || env.eq_ignore_ascii_case("local"))
+}
+
+fn validate_email_tls(
+    config: &TelegraphConfig,
+    run_env: Option<&str>,
+) -> Result<(), anyhow::Error> {
+    if config.communication.email.enabled
+        && config
+            .communication
+            .email
+            .provider
+            .eq_ignore_ascii_case("smtp")
+        && !config.communication.email.smtp.use_tls
+        && is_hardened_runtime(run_env)
+    {
+        anyhow::bail!("Telegraph SMTP requires use_tls = true outside development/test/local");
+    }
+    Ok(())
+}
+
 fn setup_email_service(config: &TelegraphConfig) -> Result<Arc<EmailService>, anyhow::Error> {
+    validate_email_tls(config, std::env::var("RUN_ENV").ok().as_deref())?;
     let email_config = telegraph_infra::communication::EmailConfig {
         smtp_host: config.communication.email.smtp.host.clone(),
         smtp_port: config.communication.email.smtp.port,
@@ -544,5 +573,31 @@ impl AppBuilder {
             self.delivery_key,
         ))
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_hardened_runtime, validate_email_tls};
+    use telegraph_configuration::TelegraphConfig;
+
+    #[test]
+    fn smtp_without_tls_is_refused_outside_local_environments() {
+        assert!(is_hardened_runtime(None));
+        assert!(is_hardened_runtime(Some("production")));
+        assert!(!is_hardened_runtime(Some("development")));
+        assert!(!is_hardened_runtime(Some("test")));
+        assert!(!is_hardened_runtime(Some("local")));
+
+        let mut cfg = TelegraphConfig::default();
+        cfg.communication.email.enabled = true;
+        cfg.communication.email.provider = "smtp".into();
+        cfg.communication.email.smtp.use_tls = false;
+        assert!(validate_email_tls(&cfg, None).is_err());
+        assert!(validate_email_tls(&cfg, Some("production")).is_err());
+        assert!(validate_email_tls(&cfg, Some("development")).is_ok());
+
+        cfg.communication.email.smtp.use_tls = true;
+        assert!(validate_email_tls(&cfg, Some("production")).is_ok());
     }
 }

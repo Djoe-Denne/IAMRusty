@@ -148,6 +148,28 @@ impl SyncEventHandler {
         self.complete_event(event_id).await?;
         Ok(false)
     }
+
+    async fn reject_unbound_authorization(
+        &self,
+        event_id: Uuid,
+        event_type: &str,
+        raw: &serde_json::Value,
+    ) -> Result<(), ServiceError> {
+        if !unbound_authorization(event_type, raw) {
+            return Ok(());
+        }
+        #[cfg(not(test))]
+        if self.ordered.is_none() {
+            self.fail_delivery(event_id, "JOURNAL_UNAVAILABLE").await;
+            return Err(ServiceError::infrastructure("JOURNAL_UNAVAILABLE"));
+        }
+        if self.ordered.is_some() {
+            self.fail_delivery(event_id, "UNBOUND_AUTHORIZATION_EVENT")
+                .await;
+            return Err(ServiceError::internal("UNBOUND_AUTHORIZATION_EVENT"));
+        }
+        Ok(())
+    }
 }
 
 /// Rebuild `{ event_type, data }` when the transport delivered a flat payload.
@@ -237,11 +259,8 @@ impl EventHandler for SyncEventHandler {
                 .map_err(|e| ServiceError::internal(format!("event json decode: {e}")))
         })?;
         let raw = canonical_event_envelope(&event_type, raw);
-        if self.ordered.is_some() && unbound_authorization(&event_type, &raw) {
-            self.fail_delivery(event_id, "UNBOUND_AUTHORIZATION_EVENT")
-                .await;
-            return Err(ServiceError::internal("UNBOUND_AUTHORIZATION_EVENT"));
-        }
+        self.reject_unbound_authorization(event_id, &event_type, &raw)
+            .await?;
         let visibility_order = lifecycle_order(&raw)?;
         if !self
             .gate_lifecycle(event_id, visibility_order.as_ref())

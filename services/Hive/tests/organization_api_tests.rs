@@ -1261,8 +1261,7 @@ async fn update_and_delete_organization_with_permissions() {
         .await
         .unwrap();
 
-    // PUT and DELETE on `/api/organizations/{org_id}` both require
-    // `Permission::Admin, "organization"`. Trailing UUID = org.id.
+    // PUT requires `Permission::Admin`; DELETE requires `Permission::Owner`.
     openfga
         .allow(
             common::browser_subject(owner_id),
@@ -1271,6 +1270,23 @@ async fn update_and_delete_organization_with_permissions() {
         )
         .await
         .expect("Failed to grant organization admin");
+
+    let admin_delete = client
+        .delete(format!("{}/api/organizations/{}", server_url, org.id))
+        .browser_as(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_delete.status(), StatusCode::FORBIDDEN);
+
+    openfga
+        .allow(
+            common::browser_subject(owner_id),
+            Permission::Owner,
+            ResourceRef::new("organization", org.id),
+        )
+        .await
+        .expect("Failed to grant organization owner");
 
     for rejected in [
         serde_json::json!({"description": "new description"}),

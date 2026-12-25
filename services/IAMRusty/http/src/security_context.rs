@@ -19,6 +19,9 @@ pub struct InternalPeerSans {
     pub hive: Vec<String>,
     pub ext_authz: Vec<String>,
     pub telegraph: Vec<String>,
+    /// Explicit non-gateway callers permitted on `/internal/{provider}/token` and `/revoke`.
+    /// Empty by default (deny-all) until a dedicated workload caller is configured.
+    pub provider_token: Vec<String>,
 }
 
 impl InternalPeerSans {
@@ -60,10 +63,18 @@ impl InternalPeerSans {
             &["telegraph-service", "telegraph"],
             gateway,
         )?;
+        let provider_token = parse_peer_sans(
+            std::env::var("IAM_INTERNAL_PROVIDER_TOKEN_SAN")
+                .ok()
+                .as_deref(),
+            &[],
+            gateway,
+        )?;
         Ok(Some(Self {
             hive,
             ext_authz,
             telegraph,
+            provider_token,
         }))
     }
 }

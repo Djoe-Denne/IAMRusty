@@ -99,13 +99,15 @@ pub async fn register_enrollment_nonce(
     {
         return Err(IdentityHttpError::bad_request("invalid enrollment nonce"));
     }
-    nonces.issue_nonce(
-        &req.nonce,
-        req.binding,
-        req.generation,
-        req.pod_uid,
-        Duration::from_secs(req.ttl_secs),
-    )?;
+    nonces
+        .issue_nonce(
+            &req.nonce,
+            req.binding,
+            req.generation,
+            req.pod_uid,
+            Duration::from_secs(req.ttl_secs),
+        )
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -469,7 +469,7 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
             .metadata
             .insert("deleted_by_issuer".into(), issuer.to_owned());
         outbox_unit_of_work
-            .delete_organization(organization_id, event)
+            .delete_organization_as_actor(organization_id, (user_id, issuer), event)
             .await?;
 
         Ok(())

@@ -213,6 +213,19 @@ impl GrantSnapshotAuthConfig {
     /// Returns an opaque error for missing key material, invalid issuer/audience,
     /// or an absent, invalid or mismatched explicit service authority.
     pub fn validate(&self) -> Result<(), GrantSnapshotAuthConfigError> {
+        self.validate_for_env(std::env::var("RUN_ENV").ok().as_deref())
+    }
+
+    /// Validate grant snapshot auth configuration for an explicit `RUN_ENV`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GrantSnapshotAuthConfigError`] if issuer/audience/secret policy
+    /// is invalid or uses a disallowed secret outside local development/test.
+    pub fn validate_for_env(
+        &self,
+        run_env: Option<&str>,
+    ) -> Result<(), GrantSnapshotAuthConfigError> {
         let issuer = self
             .service_principal_issuer
             .as_ref()
@@ -231,8 +244,36 @@ impl GrantSnapshotAuthConfig {
         {
             return Err(GrantSnapshotAuthConfigError);
         }
+        if is_hardened_runtime(run_env) {
+            let secret = self.hs256_secret.as_deref().unwrap_or_default().trim();
+            if is_disallowed_hs256_secret(secret) {
+                return Err(GrantSnapshotAuthConfigError);
+            }
+        }
         Ok(())
     }
+}
+
+fn is_hardened_runtime(run_env: Option<&str>) -> bool {
+    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
+        return true;
+    };
+    !(env.eq_ignore_ascii_case("development")
+        || env.eq_ignore_ascii_case("dev")
+        || env.eq_ignore_ascii_case("test")
+        || env.eq_ignore_ascii_case("local"))
+}
+
+fn is_disallowed_hs256_secret(secret: &str) -> bool {
+    let lower = secret.to_ascii_lowercase();
+    secret.len() < 32
+        || matches!(
+            secret,
+            "manifesto-grant-snapshot-dev-hs256" | "manifesto-grant-snapshot-test-hs256"
+        )
+        || ["change-me", "changeme", "placeholder"]
+            .iter()
+            .any(|marker| lower.contains(marker))
 }
 
 fn default_grant_snapshot_issuer() -> String {
@@ -453,24 +494,24 @@ mod grant_snapshot_policy_tests {
     #[test]
     fn grant_snapshot_requires_explicit_service_principal_policy() {
         let valid = GrantSnapshotAuthConfig {
-            hs256_secret: Some("fixture-only-key".to_owned()),
+            hs256_secret: Some("fixture-only-key-0123456789abcdef0123456789".to_owned()),
             service_principal_issuer: Some("aiforall-platform".to_owned()),
             ..GrantSnapshotAuthConfig::default()
         };
-        assert!(valid.validate().is_ok());
+        assert!(valid.validate_for_env(Some("production")).is_ok());
         assert!(GrantSnapshotAuthConfig::default()
             .service_principal_issuer
             .is_none());
         let deserialized: GrantSnapshotAuthConfig = toml::from_str("").unwrap();
         assert!(deserialized.service_principal_issuer.is_none());
-        assert!(deserialized.validate().is_err());
+        assert!(deserialized.validate_for_env(Some("test")).is_err());
         for issuer in ["custom-service".to_owned(), "é".repeat(128)] {
             assert!(GrantSnapshotAuthConfig {
                 issuer: issuer.clone(),
                 service_principal_issuer: Some(issuer),
                 ..valid.clone()
             }
-            .validate()
+            .validate_for_env(Some("production"))
             .is_ok());
         }
 
@@ -484,25 +525,25 @@ mod grant_snapshot_policy_tests {
             Some("x".repeat(257)),
             Some("é".repeat(129)),
         ] {
-            let config = GrantSnapshotAuthConfig {
+            let error = GrantSnapshotAuthConfig {
                 service_principal_issuer: issuer,
                 ..valid.clone()
-            };
-            let error = config.validate().unwrap_err();
+            }
+            .validate_for_env(Some("production"))
+            .unwrap_err();
             assert_eq!(
                 error.to_string(),
                 "Invalid grant snapshot auth configuration"
             );
             assert_eq!(format!("{error:?}"), "GrantSnapshotAuthConfigError");
         }
-        // Even equal crypto/policy fields must pass the shared authority validator.
         for issuer in ["x".repeat(257), "é".repeat(129), " padded ".to_owned()] {
             assert!(GrantSnapshotAuthConfig {
                 issuer: issuer.clone(),
                 service_principal_issuer: Some(issuer),
                 ..valid.clone()
             }
-            .validate()
+            .validate_for_env(Some("test"))
             .is_err());
         }
         for value in ["", " ", " padded", "padded "] {
@@ -517,7 +558,10 @@ mod grant_snapshot_policy_tests {
                 },
             ] {
                 assert_eq!(
-                    config.validate().unwrap_err().to_string(),
+                    config
+                        .validate_for_env(Some("test"))
+                        .unwrap_err()
+                        .to_string(),
                     "Invalid grant snapshot auth configuration"
                 );
             }
@@ -527,11 +571,26 @@ mod grant_snapshot_policy_tests {
                 hs256_secret: secret,
                 ..valid.clone()
             }
-            .validate()
+            .validate_for_env(Some("test"))
             .is_err());
         }
-        // All three shipped configurations explicitly attest the service authority,
-        // without borrowing the different global HumanAccount authority.
+    }
+
+    #[test]
+    fn grant_snapshot_rejects_disallowed_secrets_outside_dev_and_test() {
+        assert!(is_disallowed_hs256_secret(
+            "manifesto-grant-snapshot-dev-hs256"
+        ));
+        assert!(is_disallowed_hs256_secret(
+            "manifesto-grant-snapshot-test-hs256"
+        ));
+        assert!(is_disallowed_hs256_secret(
+            "change-me-0123456789abcdef0123456789"
+        ));
+        assert!(is_disallowed_hs256_secret("too-short-secret"));
+        assert!(!is_disallowed_hs256_secret(
+            "fixture-only-key-0123456789abcdef0123456789"
+        ));
         for source in [
             include_str!("../../config/default.toml"),
             include_str!("../../config/development.toml"),
@@ -543,7 +602,9 @@ mod grant_snapshot_policy_tests {
                 service.service_principal_issuer.as_deref(),
                 Some("aiforall-platform")
             );
-            assert!(service.validate().is_ok());
+            assert!(service.validate_for_env(Some("test")).is_ok());
+            assert!(service.validate_for_env(Some("production")).is_err());
+            assert!(service.validate_for_env(None).is_err());
             assert_ne!(
                 config.auth.jwt.platform_issuer.as_deref(),
                 service.service_principal_issuer.as_deref()

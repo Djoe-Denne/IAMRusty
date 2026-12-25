@@ -12,6 +12,12 @@ pub const DEFAULT_SESSION_TTL_MINUTES: u64 = 15;
 /// Implementation default for issued client-certificate TTL (not an Accepted frozen number).
 pub const DEFAULT_CERT_TTL_HOURS: u64 = 24;
 
+/// Hard upper bound for client-certificate TTL accepted by `PlatformInternalCa::sign_csr`.
+pub const MAX_CERT_TTL_HOURS: u64 = 24;
+
+/// Maximum client-certificate TTL permitted in hardened (non-dev/test/local) runtimes.
+pub const HARDENED_MAX_CERT_TTL_HOURS: u64 = 1;
+
 /// Implementation default for platform CA certificate TTL (not an Accepted frozen number).
 pub const DEFAULT_CA_TTL_HOURS: u64 = 24 * 365;
 
@@ -269,12 +275,13 @@ pub trait WorkloadAttestor: Send + Sync {
 }
 
 /// Port registering single-use operator enrollment nonces before workload `/enroll`.
+#[async_trait]
 pub trait EnrollmentNonceRegistrar: Send + Sync {
     /// Register a single-use enrollment nonce bound to `(binding, generation, pod_uid)`.
     ///
     /// # Errors
     /// Returns [`IdentityError::AttestationRejected`] when parameters are invalid or store capacity is full.
-    fn issue_nonce(
+    async fn issue_nonce(
         &self,
         nonce: &str,
         binding: Uuid,

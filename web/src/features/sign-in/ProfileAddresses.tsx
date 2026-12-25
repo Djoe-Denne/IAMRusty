@@ -12,8 +12,8 @@ const settings = "/account/settings";
 const signIn = "/login?return_to=%2Faccount%2Fsettings";
 const sendLabel = (sent: boolean) => sent ? "Renvoyer le lien" : "Envoyer un lien de vérification";
 
-// Strip the fragment before the router starts. Only an explicit sign-in
-// handoff needs to survive a full document navigation in this tab.
+// Strip the fragment before the router starts. Verification bearer tokens are
+// never persisted in Web storage; users switching accounts reopen the email link.
 function takeAddressFragment(): string | null {
   if (typeof window === "undefined") return null;
   if (location.pathname !== settings || !location.hash || location.hash === "#double-authentification"
@@ -25,22 +25,11 @@ function takeAddressFragment(): string | null {
 
 let initialFragment = takeAddressFragment();
 
-function resumedLink(): string | null {
-  try {
-    const raw = sessionStorage.getItem(resumeKey);
-    if (!raw) return null;
-    const [when, token] = raw.split(":");
-    const age = Date.now() - Number(when);
-    if (token && valid.test(token) && age >= 0 && age < 900_000) return token;
-  } catch { /* Storage is optional; the original email still works. */ }
-  return null;
-}
-
 export function useAddressLink() {
-  const [link, setLink] = useState(() => ({ token: initialFragment ?? resumedLink(), revision: 0 }));
+  const [link, setLink] = useState(() => ({ token: initialFragment, revision: 0 }));
   useLayoutEffect(() => {
     initialFragment = null;
-    try { sessionStorage.removeItem(resumeKey); } catch { /* Optional sign-in handoff. */ }
+    try { sessionStorage.removeItem(resumeKey); } catch { /* Clear any legacy handoff value. */ }
     // Pasting another mail link into an open settings tab is a same-document
     // navigation. A new entry unmounts and cancels any previous confirmation.
     function receive() {
@@ -93,9 +82,12 @@ export function AddressConfirmation({ token, account, onVerified, onDismiss }: R
       {state === "unavailable" && <Alert severity="warning">Confirmation indisponible. Réessaie plus tard.</Alert>}
       {account && token && state !== "invalid" && <Button variant="contained" disabled={busy}
         onClick={() => { void confirm(); }}>{busy ? "Confirmation…" : "Confirmer l’adresse"}</Button>}
-      {token && <Button component={Link} to={signIn} disabled={busy} onClick={() => {
-        try { sessionStorage.setItem(resumeKey, `${String(Date.now())}:${token}`); } catch { /* Reopen the email after sign-in. */ }
-      }}>{account ? "Utiliser un autre compte" : "Se connecter et reprendre"}</Button>}
+      {token && <Typography variant="body2" color="text.secondary">
+        Pour utiliser un autre compte, connecte-toi puis rouvre le lien reçu par e-mail (le jeton n’est jamais stocké dans le navigateur).
+      </Typography>}
+      {token && <Button component={Link} to={signIn} disabled={busy}>
+        {account ? "Utiliser un autre compte" : "Se connecter"}
+      </Button>}
       <Button disabled={busy} onClick={onDismiss}>Fermer</Button>
     </Stack>
   </Paper>;
