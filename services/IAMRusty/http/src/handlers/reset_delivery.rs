@@ -240,4 +240,12 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn mtls_only_capability_requires_admitted_marker() {
+        let cap = ResetDeliveryCapability::new_mtls_only(Arc::new(UnavailableAuthority));
+        let headers = super::HeaderMap::new();
+        assert!(!cap.authorize(&headers, false));
+        assert!(cap.authorize(&headers, true));
+    }
 }

@@ -352,4 +352,81 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn from_mtls_validates_https_and_loads_pem_identity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cert_path = dir.path().join("client.crt");
+        let key_path = dir.path().join("client.key");
+        let ca_path = dir.path().join("ca.crt");
+        let cert_s = cert_path.to_str().expect("utf8");
+        let key_s = key_path.to_str().expect("utf8");
+        let ca_s = ca_path.to_str().expect("utf8");
+        assert!(HttpIamOrganizationSignerClient::from_mtls(
+            "http://iam.example.test",
+            cert_s,
+            key_s,
+            ca_s,
+            5,
+        )
+        .is_err());
+        assert!(HttpIamOrganizationSignerClient::from_mtls(
+            "https://iam.example.test",
+            cert_s,
+            key_s,
+            ca_s,
+            5,
+        )
+        .is_err());
+        let generated =
+            rcgen::generate_simple_self_signed(vec!["hive-service".to_owned()]).expect("cert");
+        std::fs::write(&cert_path, generated.cert.pem()).expect("write cert");
+        assert!(HttpIamOrganizationSignerClient::from_mtls(
+            "https://iam.example.test",
+            cert_s,
+            key_s,
+            ca_s,
+            5,
+        )
+        .is_err());
+        std::fs::write(&key_path, "not-a-key").expect("write bad key");
+        std::fs::write(&ca_path, "").expect("write empty ca");
+        assert!(HttpIamOrganizationSignerClient::from_mtls(
+            "https://iam.example.test",
+            cert_s,
+            key_s,
+            ca_s,
+            5,
+        )
+        .is_err());
+        std::fs::write(&key_path, generated.key_pair.serialize_pem()).expect("write key");
+        assert!(HttpIamOrganizationSignerClient::from_mtls(
+            "https://iam.example.test",
+            cert_s,
+            key_s,
+            ca_s,
+            5,
+        )
+        .is_err());
+        std::fs::write(&ca_path, "not-a-ca").expect("write bad ca");
+        assert!(HttpIamOrganizationSignerClient::from_mtls(
+            "https://iam.example.test",
+            cert_s,
+            key_s,
+            ca_s,
+            5,
+        )
+        .is_err());
+        std::fs::write(&ca_path, generated.cert.pem()).expect("write ca");
+        let client = HttpIamOrganizationSignerClient::from_mtls(
+            "https://iam.example.test/",
+            cert_s,
+            key_s,
+            ca_s,
+            5,
+        )
+        .expect("valid mtls client");
+        assert!(client.workload.is_none());
+        assert_eq!(client.base_url, "https://iam.example.test");
+    }
 }

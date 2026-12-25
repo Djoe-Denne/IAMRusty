@@ -254,3 +254,34 @@ fn call(body: Vec<u8>, leaf: Option<&[u8]>, extra: Option<(&str, &str)>) -> Requ
     }
     request
 }
+
+#[test]
+fn directory_enrollment_new_enforces_mtls_and_unique_san() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use iam_configuration::{directory_enrollment::DirectoryEnrollmentHttpConfig, AppConfig};
+
+    let fence = Arc::new(Fence::default());
+    assert!(DirectoryEnrollment::new(&AppConfig::default(), fence.clone()).is_ok());
+
+    let pin = URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let mut cfg = AppConfig::default();
+    cfg.server.tls_enabled = false;
+    cfg.directory_enrollment.http = Some(DirectoryEnrollmentHttpConfig {
+        hive_client_san: SAN.into(),
+        hive_client_leaf_sha256: pin.clone(),
+        token_file: None,
+        link_token_file: None,
+        link_enabled: true,
+    });
+    assert!(DirectoryEnrollment::new(&cfg, fence.clone()).is_err());
+
+    cfg.server.tls_enabled = true;
+    cfg.server.tls_client_ca_path = "/app/certs/ca.crt".into();
+    cfg.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
+    cfg.work_administration_hive_san = Some(SAN.into());
+    assert!(DirectoryEnrollment::new(&cfg, fence.clone()).is_err());
+
+    cfg.work_administration_hive_san = Some(OTHER_SAN.into());
+    let enrollment = DirectoryEnrollment::new(&cfg, fence).expect("valid enrollment config");
+    assert!(enrollment.peer.is_some());
+}

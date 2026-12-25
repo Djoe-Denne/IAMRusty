@@ -270,3 +270,48 @@ pub async fn browser_fallback(
     );
     Ok((headers, Json(view)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionFallback, SessionFallbackLimits};
+    use axum::http::{HeaderMap, StatusCode};
+    use iam_domain::port::session_fallback::{
+        BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    struct UnavailableChecker;
+
+    #[async_trait::async_trait]
+    impl ReservedSessionChecker for UnavailableChecker {
+        async fn lookup_browser_reserved(
+            &self,
+            _: &str,
+            _: &str,
+            _: bool,
+            _: Instant,
+        ) -> ReservedCompletion<BrowserSessionView> {
+            ReservedCompletion::NotDispatched
+        }
+    }
+
+    #[test]
+    fn mtls_only_fallback_denies_header_auth_path() {
+        let limits = SessionFallbackLimits {
+            concurrency: 1,
+            spacing: Duration::from_millis(10),
+            response_budget: Duration::from_millis(200),
+            response_margin: Duration::from_millis(20),
+        };
+        let lane = SessionFallback::new_mtls_only(limits, Arc::new(UnavailableChecker))
+            .expect("valid mtls-only fallback");
+        assert!(lane.token.is_none());
+        assert_eq!(
+            lane.authenticate(&HeaderMap::new()),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
+}

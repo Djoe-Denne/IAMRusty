@@ -229,6 +229,13 @@ pub(crate) const STATIC_S2S_HEADERS: &[&str] = &[
 #[derive(Clone, Copy, Debug)]
 pub struct MtlsAdmitted(());
 
+impl MtlsAdmitted {
+    #[cfg(test)]
+    pub(crate) const fn for_test() -> Self {
+        Self(())
+    }
+}
+
 pub(crate) fn has_static_s2s_header(headers: &HeaderMap) -> bool {
     STATIC_S2S_HEADERS
         .iter()
@@ -492,5 +499,42 @@ mod internal_route_guard_tests {
             h.insert("x-iam-internal-token", "legacy".parse().expect("hdr"));
             h
         }));
+    }
+
+    #[tokio::test]
+    async fn mtls_only_guard_rejects_static_s2s_headers_and_marks_admitted() {
+        use axum::{middleware, routing::get, Extension, Router};
+        let app = Router::new().route(
+            "/internal",
+            get(
+                |admitted: Option<Extension<super::MtlsAdmitted>>| async move {
+                    if admitted.is_some() {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                },
+            )
+            .route_layer(middleware::from_fn(super::mtls_only_guard)),
+        );
+        let ok = app
+            .clone()
+            .oneshot(Request::get("/internal").body(Body::empty()).expect("req"))
+            .await
+            .expect("resp");
+        assert_eq!(ok.status(), StatusCode::OK);
+        for header_name in super::STATIC_S2S_HEADERS {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get("/internal")
+                        .header(*header_name, "legacy")
+                        .body(Body::empty())
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{header_name}");
+        }
     }
 }

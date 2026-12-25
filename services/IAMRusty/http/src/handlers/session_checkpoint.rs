@@ -222,4 +222,37 @@ mod tests {
         .await;
         assert_eq!(result, StatusCode::FORBIDDEN);
     }
+
+    #[tokio::test]
+    async fn mtls_only_checkpoint_accepts_admitted_peer_and_rejects_unadmitted() {
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = called.clone();
+        let checkpoint = Arc::new(SessionCheckpoint::new_mtls_only(move |_| {
+            flag.store(true, Ordering::SeqCst);
+            ready(true)
+        }));
+        let denied = session_checkpoint(
+            Extension(Some(checkpoint.clone())),
+            None,
+            HeaderMap::new(),
+            Ok(Json(CheckpointRequest {
+                challenge: Uuid::new_v4(),
+            })),
+        )
+        .await;
+        assert_eq!(denied, StatusCode::FORBIDDEN);
+        assert!(!called.load(Ordering::SeqCst));
+
+        let ok = session_checkpoint(
+            Extension(Some(checkpoint)),
+            Some(Extension(crate::MtlsAdmitted::for_test())),
+            HeaderMap::new(),
+            Ok(Json(CheckpointRequest {
+                challenge: Uuid::new_v4(),
+            })),
+        )
+        .await;
+        assert_eq!(ok, StatusCode::NO_CONTENT);
+        assert!(called.load(Ordering::SeqCst));
+    }
 }
