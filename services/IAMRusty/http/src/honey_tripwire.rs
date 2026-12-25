@@ -186,5 +186,6 @@ mod tests {
             super::verified_gateway_principal(&["envoy-mesh".into()], &headers).as_deref(),
             Some("00000000-0000-0000-0000-000000000001")
         );
+        super::DefaultQuarantineHook.on_honey_trigger(events[0].clone());
     }
 }

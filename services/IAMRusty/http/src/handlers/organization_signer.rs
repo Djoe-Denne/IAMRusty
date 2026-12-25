@@ -1490,4 +1490,36 @@ mod tests {
         .expect_err("cosign key name");
         assert_eq!(err.status(), StatusCode::BAD_REQUEST);
     }
+
+    #[tokio::test]
+    async fn mtls_admitted_test_and_disable_bypass_static_internal_header() {
+        let org_id = Uuid::new_v4();
+        let registry = Arc::new(FakeRegistry::default());
+        let ctx = test_signer_ctx(
+            registry.clone(),
+            Arc::new(FakeIdentityRepo::default()),
+            Arc::new(StubRotator {
+                registry,
+                next_public_key: "x".into(),
+            }),
+        );
+        let admitted = Some(Extension(crate::MtlsAdmitted::for_test()));
+        assert_eq!(
+            test_organization_signer(
+                admitted,
+                HeaderMap::new(),
+                Path(org_id),
+                Extension(ctx.clone())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            disable_organization_signer(admitted, HeaderMap::new(), Path(org_id), Extension(ctx))
+                .await
+                .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }

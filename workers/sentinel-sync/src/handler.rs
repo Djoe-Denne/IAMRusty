@@ -654,4 +654,26 @@ mod tests {
         assert!(handler.handle_event(Box::new(event)).await.is_err());
         assert!(ledger.begin(event_id).await.unwrap());
     }
+
+    #[tokio::test]
+    async fn ordered_requirement_rejects_unbound_authorization_event() {
+        let ledger = Arc::new(InMemoryEventLedger::new());
+        let fga = OpenFgaWriteClient::new(OpenFgaClientConfig {
+            scheme: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            store_id: "test-store".to_string(),
+            authorization_model_id: None,
+            api_token: None,
+            cache_ttl_seconds: Some(0),
+        })
+        .expect("dummy fga");
+        let handler = SyncEventHandler::new(vec![], ledger, fga);
+        let event_id = Uuid::new_v4();
+        let err = handler
+            .reject_unbound_authorization(event_id, "member_joined", &serde_json::json!({}))
+            .await
+            .expect_err("must fail closed without ordered journal");
+        assert!(err.to_string().contains("JOURNAL_UNAVAILABLE"));
+    }
 }

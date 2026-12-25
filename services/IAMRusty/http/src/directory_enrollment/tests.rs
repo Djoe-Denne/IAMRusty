@@ -268,7 +268,7 @@ fn directory_enrollment_new_enforces_mtls_and_unique_san() {
     cfg.server.tls_enabled = false;
     cfg.directory_enrollment.http = Some(DirectoryEnrollmentHttpConfig {
         hive_client_san: SAN.into(),
-        hive_client_leaf_sha256: pin.clone(),
+        hive_client_leaf_sha256: pin,
         token_file: None,
         link_token_file: None,
         link_enabled: true,
