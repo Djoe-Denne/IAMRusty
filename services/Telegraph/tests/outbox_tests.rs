@@ -109,10 +109,13 @@ impl ServiceTestDescriptor<TestFixture> for SqlOutboxDescriptor {
         Ok(())
     }
     async fn run_migrations_down(&self, db: &DatabaseConnection) -> anyhow::Result<()> {
+        // Disposable PostgreSQL test fixture only: reset schema cleanly so
+        // non-downgradeable RLS migrations never leak into legacy outbox tests.
         if self.legacy {
-            OutboxSchemaMigrator::down(db, None).await?;
+            db.execute_unprepared("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+                .await?;
         } else {
-            Migrator::down(db, None).await?;
+            Migrator::fresh(db).await?;
         }
         Ok(())
     }

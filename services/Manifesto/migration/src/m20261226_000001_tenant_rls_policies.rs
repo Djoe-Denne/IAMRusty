@@ -71,7 +71,8 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
         Err(DbErr::Custom(
-            "Tenant RLS policies cannot be downgraded automatically".into(),
+            "Tenant RLS policies require an explicit retention decision and cannot be downgraded automatically"
+                .into(),
         ))
     }
 }

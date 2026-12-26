@@ -855,7 +855,7 @@ class EnvoyAdminTests(unittest.TestCase):
         self.cmd = FakeEnvoyAdminCommands(self.f, self.incarnation)
         self.target = self.f.target(self.cmd)
         self.marker = self.target.config.parent / ".envoy-admin"
-        self.info = {"version": "a" * 40 + "/1.31.2/Clean/RELEASE/BoringSSL", "state": "LIVE",
+        self.info = {"version": "a" * 40 + "/1.40.2/Clean/RELEASE/BoringSSL", "state": "LIVE",
                      "uptime_current_epoch": "1.123456789s", "uptime_all_epochs": "2s",
                      "command_line_options": {"restart_epoch": 0, "config_path": "PRIVATE-SENTINEL"}}
         self.stats = {"stats": [dict(name=name, value=0) for name in anchor._ENVOY_STATS]}
@@ -1062,7 +1062,7 @@ class EnvoyAdminTests(unittest.TestCase):
                     self.responses = [response, FakeAdminResponse(json.dumps(self.stats).encode())]
                     result = self.target.envoy_admin_snapshot(**self.attestation)
                     self.assertEqual(result["state"], "LIVE")
-                    self.assertEqual(result["version"], "1.31.2")
+                    self.assertEqual(result["version"], "1.40.2")
                     self.assertEqual(set(result), {"state", "version", "restart_epoch",
                         "uptime_current_epoch_ns", "uptime_all_epochs_ns", "identity", "stats", "status"})
                     self.assertNotIn("OPAQUE-SERVER-INFO-V2-SENTINEL", repr(result))
@@ -1140,7 +1140,7 @@ class EnvoyAdminTests(unittest.TestCase):
                         [dict(name=name, value=0), dict(name=name, value=1)], [dict(name=name, value=2**64)]):
             with self.subTest(entries=entries), self.assertRaises(anchor.AnchorError):
                 anchor._admin_stats_projection({"stats": entries})
-        for change in (dict(state="PRIVATE-SENTINEL"), dict(version=self.info["version"].replace("1.31.2", "1.31.1")),
+        for change in (dict(state="PRIVATE-SENTINEL"), dict(version=self.info["version"].replace("1.40.2", "1.40.1")),
                        dict(command_line_options={}), dict(command_line_options=dict(restart_epoch=True)),
                        dict(uptime_all_epochs="-1s"), dict(uptime_current_epoch="3s")):
             with self.subTest(change=change), self.assertRaises(anchor.AnchorError):

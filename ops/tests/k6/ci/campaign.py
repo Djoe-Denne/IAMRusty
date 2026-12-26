@@ -672,7 +672,7 @@ class Campaign:
         require(identity == self.state["edge_identity"], "E2E_ENVOY_REPLACED")
         status, body = self.http("http://127.0.0.1:19901/server_info")
         server = strict_json(body)
-        require(status == 200 and server["state"] == "LIVE" and "/1.31.2/" in server["version"], "E2E_ENVOY_VERSION")
+        require(status == 200 and server["state"] == "LIVE" and "/1.40.2/" in server["version"], "E2E_ENVOY_VERSION")
         epoch = server["command_line_options"]["restart_epoch"]
         if "edge_epoch" in self.state:
             require(epoch == self.state["edge_epoch"], "E2E_ENVOY_EPOCH_CHANGED")

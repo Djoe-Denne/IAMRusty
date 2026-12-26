@@ -510,13 +510,13 @@ def _admin_server_projection(value):
         raise AnchorError("Admin server state unavailable")
     version = value.get("version")
     if not isinstance(version, str) or not re.fullmatch(
-            r"[a-f0-9]{40}/1\.31\.2/(?:Clean|Modified)/(?:RELEASE|DEBUG)/[A-Za-z0-9_.-]{1,64}", version):
+            r"[a-f0-9]{40}/1\.40\.2/(?:Clean|Modified)/(?:RELEASE|DEBUG)/[A-Za-z0-9_.-]{1,64}", version):
         raise AnchorError("Admin version differs from expected image")
     options = value.get("command_line_options")
     epoch = options.get("restart_epoch") if isinstance(options, dict) else None
     if type(epoch) is not int or not 0 <= epoch <= 2**32 - 1:
         raise AnchorError("Admin restart epoch unavailable")
-    result = {"state": value["state"], "version": "1.31.2", "restart_epoch": epoch}
+    result = {"state": value["state"], "version": "1.40.2", "restart_epoch": epoch}
     for name in ("uptime_current_epoch", "uptime_all_epochs"):
         duration = value.get(name)
         match = re.fullmatch(r"(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,9}))?s", duration) if isinstance(duration, str) else None

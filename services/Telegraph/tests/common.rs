@@ -96,7 +96,9 @@ impl ServiceTestDescriptor<TelegraphTestFixture> for TelegraphTestDescriptor {
         &self,
         connection: &sea_orm::DatabaseConnection,
     ) -> anyhow::Result<()> {
-        Migrator::down(connection, None).await?;
+        // Disposable Telegraph test DB only: reset schema without invoking
+        // forbidden production RLS downgrade.
+        Migrator::fresh(connection).await?;
         Ok(())
     }
 

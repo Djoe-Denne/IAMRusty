@@ -999,6 +999,7 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
             "m20261220_000001_directory_policy", "m20261220_000002_custody",
             "m20261221_000001_invitation_delivery",
             "m20261221_000002_authorization_journal",
+            "m20261226_000001_tenant_rls_policies",
         ],
             "all Hive migrations must be recorded after reset");
         let directory = reset["columns"].as_array().unwrap().iter()
