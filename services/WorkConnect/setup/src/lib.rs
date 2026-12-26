@@ -6,7 +6,7 @@ use rustycog::{
     command::GenericCommandService,
     config::ServerConfig,
     core::error::DomainError,
-    http::{start_router_owned, AppState, HttpShutdownBudget, OwnedHttpServer, UserIdExtractor},
+    http::{AppState, HttpShutdownBudget, OwnedHttpServer, UserIdExtractor},
     permission::InMemoryPermissionChecker,
 };
 use std::{collections::HashSet, fs, path::Path, sync::Arc, time::Duration};
@@ -229,11 +229,21 @@ fn register_sources(
                 kind: SourceKind::Scim,
                 enabled: true,
             };
-            let registration = scim::Registration::new(binding, token)
+            let mut registration = scim::Registration::new(binding, token)
                 .ok_or_else(|| boot_error("SCIM registration"))?;
             secrets
                 .reserve(token)
                 .map_err(|_| boot_error("SCIM registration"))?;
+            if let Some(prev_file) = &source.previous_token_file {
+                let prev_raw = read(prev_file)?;
+                let prev_token = prev_raw.trim_end_matches(['\r', '\n']);
+                registration = registration
+                    .with_previous_token(prev_token)
+                    .ok_or_else(|| boot_error("SCIM registration"))?;
+                secrets
+                    .reserve(prev_token)
+                    .map_err(|_| boot_error("SCIM registration"))?;
+            }
             Ok((registration, (binding, source.login)))
         })
         .collect::<Result<Vec<_>, _>>()
@@ -311,7 +321,7 @@ impl Application {
             router = router.merge(directory::router(self.control.clone(), peer.clone()));
         }
         let router = create_prefixed_router(router, self.readiness());
-        start_router_owned(router, self.server.clone())
+        security_invariants::start_hardened_router_owned(router, self.server.clone())
             .await
             .map_err(|_| failed())
     }
@@ -351,5 +361,55 @@ impl Application {
             return Err(failed());
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::register_sources;
+    use work_connect_configuration::ScimSource;
+    use work_connect_infra::RegistrationSecrets;
+
+    #[test]
+    fn register_sources_accepts_previous_token_file_and_blocks_token_reuse() {
+        let dir = std::env::temp_dir().join(format!("wc-scim-setup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary_path = dir.join("primary.tok");
+        let prev_path = dir.join("previous.tok");
+        let primary = work_connect_domain::digest("primary-setup-scim-secret");
+        let previous = work_connect_domain::digest("previous-setup-scim-secret");
+        std::fs::write(&primary_path, format!("{primary}\n")).unwrap();
+        std::fs::write(&prev_path, format!("{previous}\n")).unwrap();
+
+        let source = ScimSource {
+            organization: uuid::Uuid::new_v4(),
+            population: uuid::Uuid::new_v4(),
+            source: uuid::Uuid::new_v4(),
+            fingerprint: [9_u8; 32],
+            epoch: 1,
+            config_revision: 1,
+            token_file: primary_path.clone(),
+            previous_token_file: Some(prev_path.clone()),
+            login: None,
+        };
+        let mut secrets = RegistrationSecrets::new().unwrap();
+        let (regs, bindings) = register_sources(vec![source], &mut secrets).unwrap();
+        assert_eq!(regs.len(), 1);
+        assert_eq!(bindings.len(), 1);
+
+        // Reusing the same previous_token across sources must fail closed.
+        let dup = ScimSource {
+            organization: uuid::Uuid::new_v4(),
+            population: uuid::Uuid::new_v4(),
+            source: uuid::Uuid::new_v4(),
+            fingerprint: [8_u8; 32],
+            epoch: 1,
+            config_revision: 1,
+            token_file: primary_path,
+            previous_token_file: Some(prev_path),
+            login: None,
+        };
+        assert!(register_sources(vec![dup], &mut secrets).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

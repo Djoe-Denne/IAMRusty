@@ -16,19 +16,19 @@ data:
     ) AS desired(name)
     WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = desired.name)
     \gexec
-    -- Provision NOBYPASSRLS service roles aligned with ops/deploy/security/postgres-rls-roles.sql.
+    -- Provision LOGIN NOBYPASSRLS service roles aligned with ops/deploy/security/postgres-rls-roles.sql.
     DO $$
     DECLARE
       svc TEXT;
     BEGIN
       FOREACH svc IN ARRAY ARRAY['hive', 'manifesto', 'telegraph'] LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = svc || '_migrator') THEN
-          EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE', svc || '_migrator');
+          EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE', svc || '_migrator');
         END IF;
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = svc || '_app') THEN
-          EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', svc || '_app');
+          EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', svc || '_app');
         END IF;
-        EXECUTE format('ALTER ROLE %I NOBYPASSRLS', svc || '_app');
+        EXECUTE format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', svc || '_app');
       END LOOP;
     END
     $$;

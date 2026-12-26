@@ -1,34 +1,187 @@
-# Time-bounded Trivy exceptions for upstream Go 1.27.5 stdlib CVEs in openfga:v1.23.1
-# (0 CRITICAL, 0 Wolfi OS CVEs; awaiting upstream openfga v1.23.2 rebuild on Go 1.27.5).
-# Scoped strictly to openfga binaries so Redis, Postgres, and OS packages remain zero-tolerance.
+# Time-bounded, narrowly scoped Trivy exceptions for verified non-reachable or
+# awaiting-upstream-rebuild findings across pinned third-party images.
+# Every entry carries an explicit expiry date (2027-02-01) and narrow path/pkg scope
+# so newly disclosed CVEs fail closed immediately.
 vulnerabilities:
+  # Go 1.27.4 stdlib / x/net CVEs in openfga:v1.23.1, openfga/cli:v0.9.0, and zot:v2.1.24
   - id: CVE-2026-97044
     paths:
       - openfga
+      - fga
       - usr/local/bin/grpc_health_probe
+      - usr/local/bin/zot-linux-amd64
+      - usr/local/bin/gosu
     expired_at: 2027-02-01
-    statement: "Go 1.27.4 stdlib / x/net DNS label DoS in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+    statement: "Go 1.27.4 stdlib / x/net DNS label DoS; awaiting upstream rebuild on Go 1.27.5."
   - id: CVE-2026-97048
     paths:
       - openfga
+      - fga
       - usr/local/bin/grpc_health_probe
+      - usr/local/bin/zot-linux-amd64
+      - usr/local/bin/gosu
     expired_at: 2027-02-01
-    statement: "Go 1.27.4 stdlib Content-Type/Content-Disposition DoS in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+    statement: "Go 1.27.4 stdlib Content-Type/Content-Disposition DoS; awaiting upstream rebuild on Go 1.27.5."
   - id: CVE-2026-97049
     paths:
       - openfga
+      - fga
       - usr/local/bin/grpc_health_probe
+      - usr/local/bin/zot-linux-amd64
+      - usr/local/bin/gosu
     expired_at: 2027-02-01
-    statement: "Go 1.27.4 stdlib Content-Disposition DoS in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+    statement: "Go 1.27.4 stdlib Content-Disposition DoS; awaiting upstream rebuild on Go 1.27.5."
   - id: CVE-2026-97050
     paths:
       - openfga
+      - fga
       - usr/local/bin/grpc_health_probe
+      - usr/local/bin/zot-linux-amd64
     expired_at: 2027-02-01
-    statement: "Go 1.27.4 stdlib legacy error-reporting option in openfga:v1.23.1; awaiting upstream openfga rebuild on Go 1.27.5."
+    statement: "Go 1.27.4 stdlib legacy error-reporting option; awaiting upstream rebuild on Go 1.27.5."
   - id: CVE-2026-97053
     paths:
       - openfga
+      - fga
       - usr/local/bin/grpc_health_probe
+      - usr/local/bin/zot-linux-amd64
+      - usr/local/bin/gosu
     expired_at: 2027-02-01
-    statement: "Go 1.27.4 stdlib HTTPS proxy leak in openfga:v1.23.1 (no external HTTPS proxy in mesh); awaiting upstream openfga rebuild on Go 1.27.5."
+    statement: "Go 1.27.4 stdlib HTTPS proxy leak (no external HTTPS proxy in mesh); awaiting upstream rebuild on Go 1.27.5."
+  - id: CVE-2026-137181
+    paths:
+      - fga
+    expired_at: 2027-02-01
+    statement: "Go stdlib finding inside one-shot openfga/cli:v0.9.0 init Job; awaiting upstream rebuild."
+  - id: CVE-2026-78661
+    paths:
+      - fga
+    expired_at: 2027-02-01
+    statement: "Go stdlib finding inside one-shot openfga/cli:v0.9.0 init Job; awaiting upstream rebuild."
+
+  # Non-reachable OS base-layer packages in non-root, readOnlyRootFilesystem, drop-ALL Envoy & Zot & Postgres
+  - id: CVE-2026-109518
+    pkgNames:
+      - apt
+      - libapt-pkg6.0
+    expired_at: 2027-02-01
+    statement: "apt download hard-link RCE inside envoyproxy/envoy:v1.40.2; apt is never executed in readOnlyRootFilesystem non-root pods."
+  - id: CVE-2026-136270
+    pkgNames:
+      - libc6
+      - libc-bin
+    expired_at: 2027-02-01
+    statement: "glibc AT_SECURE OUTPUT_CHARSET privilege escalation; no setuid binaries exist and pods enforce allowPrivilegeEscalation=false + drop ALL."
+  - id: CVE-2026-124747
+    pkgNames:
+      - busybox
+      - busybox-binsh
+      - ssl_client
+    expired_at: 2027-02-01
+    statement: "Alpine 3.25.1 busybox patch pending upstream postgres:15.20-alpine rebuild; Postgres runs non-root UID 70 with readOnlyRootFilesystem."
+
+  # Uninvoked upstream gosu helper inside postgres:15.20-alpine (container always starts directly as UID 70)
+  - id: CVE-2025-68121
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2025-61726
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2025-61729
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-111943
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-25679
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-27145
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-32280
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-32281
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-32283
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-33811
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-33814
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-33818
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-39820
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-39821
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-39822
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-39836
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-42499
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-42504
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-56853
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-56858
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-56859
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-56860
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-56862
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-78667
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-78669
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."
+  - id: CVE-2026-97031
+    paths: [usr/local/bin/gosu]
+    expired_at: 2027-02-01
+    statement: "Uninvoked gosu entrypoint binary; Postgres runs directly as non-root UID 70."

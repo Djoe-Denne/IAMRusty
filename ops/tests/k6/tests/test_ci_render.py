@@ -182,7 +182,7 @@ class CiRenderTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             objects = [item for item in yaml.safe_load_all(result.stdout) if item]
-            self.assertEqual(len(objects), (11, 8, 2)[number])
+            self.assertEqual(len(objects), (12, 8, 2)[number])
             if number == 0:
                 policies = {item["metadata"]["name"]: item for item in objects if item["kind"] == "NetworkPolicy"}
                 self.assertEqual(
@@ -194,6 +194,7 @@ class CiRenderTests(unittest.TestCase):
                         "kind-local-redis-ingress",
                         "kind-local-openbao-ingress",
                         "kind-local-platform-services-ingress",
+                        "kind-local-apparatus-ingress",
                         "kind-local-plugin-lazaret-ingress",
                     },
                 )
@@ -257,6 +258,12 @@ class CiRenderTests(unittest.TestCase):
             self.assertEqual(github_callback["match"], {"path": path,
                  "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]})
             self.assertEqual(github_callback["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
+        verify_routes = [route for route in routes if route["match"].get("path") == "/iam/api/auth/verify"]
+        self.assertEqual(len(verify_routes), 1)
+        self.assertEqual(
+            verify_routes[0]["match"]["headers"],
+            [{"name": ":method", "string_match": {"exact": "POST"}}],
+        )
         iam = routes[-1]
         exemption = routes[0]["typed_per_filter_config"]
         self.assertIs(exemption["envoy.filters.http.ext_authz"]["disabled"], True)

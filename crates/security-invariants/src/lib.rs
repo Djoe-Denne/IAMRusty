@@ -88,8 +88,9 @@ pub fn validate_server_tls_invariants(
 
 /// Serve a router only after enforcing [`validate_server_tls_invariants`].
 ///
-/// Services must call this helper (or `rustycog::http::start_workload_router_owned`)
-/// instead of calling `rustycog::http::serve_router` directly.
+/// Services must call this helper (or [`start_hardened_router_owned`] /
+/// `rustycog::http::start_workload_router_owned`) instead of calling
+/// `rustycog::http::serve_router` or `rustycog::http::start_router_owned` directly.
 ///
 /// # Errors
 ///
@@ -101,6 +102,21 @@ pub async fn serve_hardened_router(
 ) -> anyhow::Result<()> {
     validate_server_tls_invariants(&config)?;
     rustycog::http::serve_router(app, config).await
+}
+
+/// Start an SDK-owned HTTP/TLS server only after enforcing
+/// [`validate_server_tls_invariants`], preventing plaintext dual-bind alongside mTLS.
+///
+/// # Errors
+///
+/// Returns an error when TLS invariants fail or listener startup fails.
+#[cfg(feature = "http")]
+pub async fn start_hardened_router_owned(
+    app: axum::Router,
+    config: rustycog::config::ServerConfig,
+) -> anyhow::Result<rustycog::http::OwnedHttpServer> {
+    validate_server_tls_invariants(&config)?;
+    rustycog::http::start_router_owned(app, config).await
 }
 
 #[cfg(test)]
@@ -178,7 +194,7 @@ mod tests {
     #[cfg(feature = "http")]
     #[tokio::test]
     async fn serve_hardened_router_rejects_dual_bind_before_binding_socket() {
-        use super::serve_hardened_router;
+        use super::{serve_hardened_router, start_hardened_router_owned};
         use rustycog::config::ServerConfig;
 
         let cfg = ServerConfig {
@@ -189,9 +205,15 @@ mod tests {
             tls_port: 8443,
             ..ServerConfig::default()
         };
-        let err = serve_hardened_router(axum::Router::new(), cfg)
+        let err = serve_hardened_router(axum::Router::new(), cfg.clone())
             .await
             .expect_err("dual-bind under mandatory mTLS must fail closed");
         assert!(err.to_string().contains("dual-bind"));
+
+        let owned_err = start_hardened_router_owned(axum::Router::new(), cfg)
+            .await
+            .err()
+            .expect("owned dual-bind under mandatory mTLS must fail closed");
+        assert!(owned_err.to_string().contains("dual-bind"));
     }
 }

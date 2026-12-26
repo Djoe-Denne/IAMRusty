@@ -38,11 +38,18 @@ impl ExternalLinkMapper {
             None => None,
         };
 
+        let provider_config = super::external_link_cipher::open_provider_config(
+            model.organization_id,
+            model.id,
+            model.provider_id,
+            model.provider_config,
+        )?;
+
         Ok(ExternalLink {
             id: model.id,
             organization_id: model.organization_id,
             provider_id: model.provider_id,
-            provider_config: model.provider_config,
+            provider_config,
             sync_enabled: model.sync_enabled,
             sync_settings: model.sync_settings,
             last_sync_at: model.last_sync_at,
@@ -55,18 +62,30 @@ impl ExternalLinkMapper {
         })
     }
 
-    #[must_use]
-    pub fn to_active_model(link: &ExternalLink) -> external_links::ActiveModel {
+    /// Maps a domain entity to a persistence active model, sealing `provider_config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError`] if `provider_config` encryption fails.
+    pub fn to_active_model(
+        link: &ExternalLink,
+    ) -> Result<external_links::ActiveModel, DomainError> {
         let last_sync_status_str = link
             .last_sync_status
             .as_ref()
             .map(|s| s.as_str().to_string());
+        let sealed_config = super::external_link_cipher::seal_provider_config(
+            link.organization_id,
+            link.id,
+            link.provider_id,
+            &link.provider_config,
+        )?;
 
-        external_links::ActiveModel {
+        Ok(external_links::ActiveModel {
             id: ActiveValue::Set(link.id),
             organization_id: ActiveValue::Set(link.organization_id),
             provider_id: ActiveValue::Set(link.provider_id),
-            provider_config: ActiveValue::Set(link.provider_config.clone()),
+            provider_config: ActiveValue::Set(sealed_config),
             sync_enabled: ActiveValue::Set(link.sync_enabled),
             sync_settings: ActiveValue::Set(link.sync_settings.clone()),
             last_sync_at: ActiveValue::Set(link.last_sync_at),
@@ -74,7 +93,7 @@ impl ExternalLinkMapper {
             sync_error: ActiveValue::Set(link.sync_error.clone()),
             created_at: ActiveValue::Set(link.created_at),
             updated_at: ActiveValue::Set(link.updated_at),
-        }
+        })
     }
 }
 
@@ -267,7 +286,7 @@ impl ExternalLinkWriteRepositoryImpl {
             .map_err(|e| DomainError::internal_error(&e.to_string()))?
             .is_some();
 
-        let active_model = ExternalLinkMapper::to_active_model(link);
+        let active_model = ExternalLinkMapper::to_active_model(link)?;
         if exists {
             let result = active_model
                 .save(db)
@@ -383,3 +402,51 @@ impl ExternalLinkWriteRepository for ExternalLinkRepositoryImpl {
 }
 
 impl ExternalLinkRepository for ExternalLinkRepositoryImpl {}
+
+#[cfg(test)]
+mod mapper_tests {
+    use super::ExternalLinkMapper;
+    use chrono::Utc;
+    use hive_domain::entity::ExternalLink;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn active_model_seals_provider_config_and_to_domain_opens_it() {
+        let now = Utc::now();
+        let link = ExternalLink {
+            id: Uuid::new_v4(),
+            organization_id: Uuid::new_v4(),
+            provider_id: Uuid::new_v4(),
+            provider_config: json!({"org": "acme", "token": "secret-val"}),
+            sync_enabled: true,
+            sync_settings: json!({}),
+            last_sync_at: None,
+            last_sync_status: None,
+            sync_error: None,
+            created_at: now,
+            updated_at: now,
+            organization_name: None,
+            provider_source: Some("github".into()),
+        };
+        let active = ExternalLinkMapper::to_active_model(&link).expect("seal active model");
+        let stored_config = active.provider_config.unwrap();
+        assert!(stored_config.get("__oodhive_sealed_v1").is_some());
+        assert!(!stored_config.to_string().contains("secret-val"));
+        let model = super::external_links::Model {
+            id: link.id,
+            organization_id: link.organization_id,
+            provider_id: link.provider_id,
+            provider_config: stored_config,
+            sync_enabled: link.sync_enabled,
+            sync_settings: link.sync_settings.clone(),
+            last_sync_at: None,
+            last_sync_status: None,
+            sync_error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let restored = ExternalLinkMapper::to_domain(model, Some("github".into())).expect("open");
+        assert_eq!(restored.provider_config, link.provider_config);
+    }
+}

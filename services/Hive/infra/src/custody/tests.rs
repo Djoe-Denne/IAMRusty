@@ -207,3 +207,60 @@ async fn real_transit_authority() {
     assert!(other.open(provider).await.is_err());
     assert!(matches!(record.open(provider).await, Ok(data) if data.as_slice() == clear));
 }
+
+#[test]
+fn eviction_bus_dispatches_on_protected_store_emit_eviction() {
+    use super::ProtectedStore;
+    use hive_domain::service::custody_policy::Work;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use tenant_vault::{DekEvictionBus, InvalidationReason};
+
+    let org = Uuid::new_v4();
+    let other_org = Uuid::new_v4();
+    let bus = Arc::new(DekEvictionBus::new());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let other_hits = Arc::new(AtomicUsize::new(0));
+    let hits_cb = Arc::clone(&hits);
+    let other_cb = Arc::clone(&other_hits);
+    let cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        hits_cb.fetch_add(1, Ordering::SeqCst);
+    });
+    let other_listener: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        other_cb.fetch_add(1, Ordering::SeqCst);
+    });
+    bus.register(org, &cb);
+    bus.register(other_org, &other_listener);
+
+    let store = ProtectedStore::new(Arc::new(sea_orm::DatabaseConnection::default()), &[])
+        .unwrap()
+        .with_eviction_bus(Arc::clone(&bus));
+    assert!(Arc::ptr_eq(&store.eviction_bus(), &bus));
+
+    store.emit_eviction(org, InvalidationReason::Withdrawal, 7);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(other_hits.load(Ordering::SeqCst), 0);
+
+    assert_eq!(
+        super::eviction_reason_for(Work::Withdraw, None),
+        Some(InvalidationReason::Withdrawal)
+    );
+    assert_eq!(
+        super::eviction_reason_for(Work::Rotate { version: 2 }, None),
+        Some(InvalidationReason::KeyRotation)
+    );
+    assert_eq!(
+        super::eviction_reason_for(Work::Verify { reference: None }, Some(Fault::Refused)),
+        Some(InvalidationReason::ProviderRevoked)
+    );
+    assert_eq!(
+        super::eviction_reason_for(Work::Verify { reference: None }, Some(Fault::Lost)),
+        Some(InvalidationReason::ProviderRevoked)
+    );
+    assert_eq!(
+        super::eviction_reason_for(Work::Verify { reference: None }, None),
+        None
+    );
+}

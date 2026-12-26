@@ -121,12 +121,13 @@ async fn seed_verification(
 async fn verify(
     client: &Client,
     base: &str,
-    query: &[(&str, &str)],
+    email: &str,
+    token: &str,
     expected: StatusCode,
 ) -> anyhow::Result<()> {
     let response = client
-        .get(format!("{base}/api/auth/verify"))
-        .query(query)
+        .post(format!("{base}/api/auth/verify"))
+        .json(&serde_json::json!({ "email": email, "token": token }))
         .send()
         .await?;
     ensure!(
@@ -174,22 +175,30 @@ async fn public_verification_checks_email_token_lifetime_and_consumes_only_a_val
                 (email, token, StatusCode::OK),
                 (email, token, StatusCode::BAD_REQUEST),
             ] {
-                verify(
-                    &client,
-                    &base,
-                    &[("email", address), ("token", proof)],
-                    status,
-                )
-                .await?;
+                verify(&client, &base, address, proof, status).await?;
             }
-            for query in [&[][..], &[("email", email)][..], &[("token", token)][..]] {
+            for payload in [
+                serde_json::json!({}),
+                serde_json::json!({ "email": email }),
+                serde_json::json!({ "token": token }),
+            ] {
                 let response = client
-                    .get(format!("{base}/api/auth/verify"))
-                    .query(query)
+                    .post(format!("{base}/api/auth/verify"))
+                    .json(&payload)
                     .send()
                     .await?;
-                ensure!(response.status() == StatusCode::BAD_REQUEST);
+                ensure!(
+                    response.status() == StatusCode::BAD_REQUEST
+                        || response.status() == StatusCode::UNPROCESSABLE_ENTITY
+                );
             }
+            // Legacy GET with token in URL must be refused (405 Method Not Allowed).
+            let legacy_get = client
+                .get(format!("{base}/api/auth/verify"))
+                .query(&[("email", email), ("token", token)])
+                .send()
+                .await?;
+            ensure!(legacy_get.status() == StatusCode::METHOD_NOT_ALLOWED);
             let row = db
                 .query_one_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,

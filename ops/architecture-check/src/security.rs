@@ -23,21 +23,30 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) -> CheckResult<()> {
     Ok(())
 }
 
-/// ARCH009: Services must bind HTTP/TLS via `security_invariants::serve_hardened_router`
-/// (or `start_workload_router_owned`), never raw `rustycog::http::serve_router`.
+/// ARCH009: Production services, runtimes, and workers must bind HTTP/TLS via
+/// `security_invariants::{serve_hardened_router,start_hardened_router_owned}`
+/// (never raw `rustycog::http::{serve_router,start_router_owned}`).
 fn check_no_raw_serve_router(root: &Path, findings: &mut Findings) -> CheckResult<()> {
     let mut files = Vec::new();
-    walk_files(&root.join("services"), &mut files)?;
+    for dir in ["services", "runtime", "workers"] {
+        walk_files(&root.join(dir), &mut files)?;
+    }
     for path in files {
         let rel = relative(root, &path).to_string_lossy().replace('\\', "/");
         if !rel.ends_with(".rs") || rel.contains("/tests/") || !rel.contains("/src/") {
             continue;
         }
         for (idx, line) in read(&path)?.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
             let code = line.split("//").next().unwrap_or("");
-            if code.contains("rustycog::http::serve_router(") {
+            if code.contains("rustycog::http::serve_router(")
+                || code.contains("rustycog::http::start_router_owned(")
+            {
                 findings.push(format!(
-                    "{}:{}: ARCH009: raw `rustycog::http::serve_router` bypasses compiled anti-dual-bind TLS invariants; use `security_invariants::serve_hardened_router`.",
+                    "{}:{}: ARCH009: raw `rustycog::http::{{serve_router,start_router_owned}}` bypasses compiled anti-dual-bind TLS invariants; use `security_invariants::{{serve_hardened_router,start_hardened_router_owned}}`.",
                     rel,
                     idx + 1
                 ));
@@ -48,10 +57,11 @@ fn check_no_raw_serve_router(root: &Path, findings: &mut Findings) -> CheckResul
 }
 
 /// ARCH010: Forbid hand-rolled `fn is_hardened_runtime` copies in workspace Rust crates
-/// so fail-open `RUN_ENV` checks cannot drift away from `security_invariants::is_hardened_runtime`.
+/// (including `runtime/`) so fail-open `RUN_ENV` checks cannot drift away from
+/// `security_invariants::is_hardened_runtime`.
 fn check_no_duplicate_hardened_runtime(root: &Path, findings: &mut Findings) -> CheckResult<()> {
     let mut files = Vec::new();
-    for dir in ["services", "workers", "crates"] {
+    for dir in ["services", "runtime", "workers", "crates"] {
         walk_files(&root.join(dir), &mut files)?;
     }
     for path in files {
@@ -80,27 +90,40 @@ fn check_no_duplicate_hardened_runtime(root: &Path, findings: &mut Findings) -> 
 }
 
 /// ARCH011: Verify security artifacts are wired into active manifests or CI workflows
-/// (no orphan policies/configs) and Kyverno workflow subjects refer to real workflows.
+/// (no orphan policies/configs), `ops/deploy/security` is composed into an external
+/// overlay, and Kyverno workflow subjects refer to real signing+attesting workflows.
 fn check_no_orphan_security_artifacts(root: &Path, findings: &mut Findings) -> CheckResult<()> {
     let mut wiring_corpus = String::new();
+    let mut external_kust_corpus = String::new();
     let mut wiring_files = Vec::new();
     walk_files(&root.join("ops/deploy"), &mut wiring_files)?;
     walk_files(&root.join(".github/workflows"), &mut wiring_files)?;
     for path in &wiring_files {
+        let rel = relative(root, path).to_string_lossy().replace('\\', "/");
         let name = path
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
             .unwrap_or("");
         let is_wiring = name == "kustomization.yaml"
             || name.ends_with(".yml")
-            || path
-                .to_string_lossy()
-                .replace('\\', "/")
-                .contains("ops/deploy/charts/");
+            || rel.contains("ops/deploy/charts/");
         if is_wiring {
-            wiring_corpus.push_str(&read(path)?);
+            let content = read(path)?;
+            wiring_corpus.push_str(&content);
             wiring_corpus.push('\n');
+            if name == "kustomization.yaml" && !rel.starts_with("ops/deploy/security/") {
+                external_kust_corpus.push_str(&content);
+                external_kust_corpus.push('\n');
+            }
         }
+    }
+
+    let sec_kust = root.join("ops/deploy/security/kustomization.yaml");
+    if sec_kust.is_file() && !external_kust_corpus.contains("/security") {
+        findings.push(
+            "ops/deploy/security/kustomization.yaml: ARCH011: security baseline overlay is not composed by any external deployment overlay."
+                .to_string(),
+        );
     }
 
     let mut security_artifacts = Vec::new();
@@ -132,21 +155,46 @@ fn check_no_orphan_security_artifacts(root: &Path, findings: &mut Findings) -> C
     }
 
     if kyverno.is_file() {
-        let text = read(&kyverno)?;
-        for (idx, line) in text.lines().enumerate() {
-            if let Some(rest) = line.split(".github/workflows/").nth(1) {
-                let wf = rest.split(['@', '"', '\'', ' ']).next().unwrap_or("");
-                if !wf.is_empty() && !root.join(".github/workflows").join(wf).is_file() {
-                    findings.push(format!(
-                        "{}:{}: ARCH011: Kyverno keyless subject references missing workflow `.github/workflows/{wf}`.",
-                        relative(root, &kyverno).display(),
-                        idx + 1
-                    ));
-                }
+        check_kyverno_workflow_subjects(root, &kyverno, findings)?;
+    }
+
+    Ok(())
+}
+
+fn check_kyverno_workflow_subjects(
+    root: &Path,
+    kyverno: &Path,
+    findings: &mut Findings,
+) -> CheckResult<()> {
+    let text = read(kyverno)?;
+    for (idx, line) in text.lines().enumerate() {
+        let Some(rest) = line.split(".github/workflows/").nth(1) else {
+            continue;
+        };
+        let wf = rest.split(['@', '"', '\'', ' ']).next().unwrap_or("");
+        if wf.is_empty() {
+            continue;
+        }
+        let wf_path = root.join(".github/workflows").join(wf);
+        if !wf_path.is_file() {
+            findings.push(format!(
+                "{}:{}: ARCH011: Kyverno keyless subject references missing workflow `.github/workflows/{wf}`.",
+                relative(root, kyverno).display(),
+                idx + 1
+            ));
+            continue;
+        }
+        let wf_text = read(&wf_path)?;
+        for required in ["id-token: write", "cosign sign", "cosign attest"] {
+            if !wf_text.contains(required) {
+                findings.push(format!(
+                    "{}:{}: ARCH011: Kyverno subject workflow `.github/workflows/{wf}` is missing `{required}`.",
+                    relative(root, kyverno).display(),
+                    idx + 1
+                ));
             }
         }
     }
-
     Ok(())
 }
 
@@ -172,30 +220,47 @@ mod tests {
     }
 
     #[test]
-    fn flags_raw_serve_router_duplicate_hardened_runtime_and_orphan_artifact() {
+    fn flags_raw_serve_or_start_router_duplicate_hardened_runtime_and_orphan_artifact() {
         let root = temp_root("neg");
         fs::create_dir_all(root.join("services/Demo/http/src")).unwrap();
         fs::write(
             root.join("services/Demo/http/src/lib.rs"),
-            "pub fn f() { let _ = rustycog::http::serve_router(a, b); }\nfn is_hardened_runtime(e: Option<&str>) -> bool { false }\n",
+            "pub fn f() { let _ = rustycog::http::serve_router(a, b); }\npub fn g() { let _ = rustycog::http::start_router_owned(a, b); }\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("runtime/web/src")).unwrap();
+        fs::write(
+            root.join("runtime/web/src/main.rs"),
+            "fn is_hardened_runtime(e: Option<&str>) -> bool { false }\n",
         )
         .unwrap();
         fs::create_dir_all(root.join("ops/deploy/security")).unwrap();
+        fs::write(
+            root.join("ops/deploy/security/kustomization.yaml"),
+            "resources: []\n",
+        )
+        .unwrap();
         fs::write(root.join("ops/deploy/security/unwired.sql"), "SELECT 1;").unwrap();
         fs::create_dir_all(root.join("ops/deploy/production-images")).unwrap();
         fs::write(
             root.join("ops/deploy/production-images/kyverno-cosign-admission.yaml"),
-            "subject: https://github.com/org/repo/.github/workflows/missing.yml@refs/heads/master\n",
+            "subject: https://github.com/org/repo/.github/workflows/nosign.yml@refs/heads/master\n",
         )
         .unwrap();
+        fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        fs::write(root.join(".github/workflows/nosign.yml"), "name: NoSign\n").unwrap();
+
         let mut findings = Vec::new();
         check(&root, &mut findings).unwrap();
-        assert!(
-            findings.iter().any(|f| f.contains("ARCH009")),
+        assert_eq!(
+            findings.iter().filter(|f| f.contains("ARCH009")).count(),
+            2,
             "{findings:?}"
         );
         assert!(
-            findings.iter().any(|f| f.contains("ARCH010")),
+            findings
+                .iter()
+                .any(|f| f.contains("ARCH010") && f.contains("runtime/web")),
             "{findings:?}"
         );
         assert!(
@@ -207,7 +272,13 @@ mod tests {
         assert!(
             findings
                 .iter()
-                .any(|f| f.contains("ARCH011") && f.contains("missing.yml")),
+                .any(|f| f.contains("ARCH011") && f.contains("not composed by any external")),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("ARCH011") && f.contains("cosign sign")),
             "{findings:?}"
         );
         let _ = fs::remove_dir_all(&root);

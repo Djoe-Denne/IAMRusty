@@ -120,6 +120,9 @@ pub struct ScimSource {
     pub config_revision: u64,
     /// Read-only secret mount dedicated to this provisioning credential.
     pub token_file: PathBuf,
+    /// Optional overlap secret mount accepted during zero-downtime dual-token rotation.
+    #[serde(default)]
+    pub previous_token_file: Option<PathBuf>,
     /// Optional independent subject-to-person correlation.
     pub login: Option<LoginBinding>,
 }
@@ -171,6 +174,10 @@ impl Config {
                 || !item.token_file.is_absolute()
                 || !organizations.insert(item.organization)
                 || !paths.insert(&item.token_file)
+                || item
+                    .previous_token_file
+                    .as_ref()
+                    .is_some_and(|prev| !prev.is_absolute() || !paths.insert(prev))
             {
                 return Err(invalid());
             }
@@ -600,5 +607,36 @@ search_password_file = "directory-reader""#,
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn scim_previous_token_file_requires_distinct_absolute_path() {
+        let mut config: Config = toml::from_str(include_str!("../../config/example.toml")).unwrap();
+        let abs = |name: &str| {
+            if cfg!(windows) {
+                std::path::PathBuf::from(format!(r"C:\work-connect\{name}"))
+            } else {
+                std::path::PathBuf::from(format!("/run/work-connect/{name}"))
+            }
+        };
+        let source = super::ScimSource {
+            organization: uuid::Uuid::new_v4(),
+            population: uuid::Uuid::new_v4(),
+            source: uuid::Uuid::new_v4(),
+            fingerprint: [7_u8; 32],
+            epoch: 1,
+            config_revision: 1,
+            token_file: abs("scim-current.token"),
+            previous_token_file: Some(abs("scim-prev.token")),
+            login: None,
+        };
+        config.scim = vec![source];
+        assert!(config.validate().is_ok());
+
+        config.scim[0].previous_token_file = Some(std::path::PathBuf::from("relative.token"));
+        assert!(config.validate().is_err());
+
+        config.scim[0].previous_token_file = Some(abs("scim-current.token"));
+        assert!(config.validate().is_err());
     }
 }

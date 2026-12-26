@@ -4,7 +4,10 @@
 //! alert with verified `envoy-mesh` peer identity (never trusting spoofed
 //! `x-principal-sub` from direct callers) and returns `403 Forbidden`.
 
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 use axum::{
     extract::Request,
@@ -16,6 +19,27 @@ use axum::{
 pub const HONEY_ADMIN_EXPORT_PATH: &str = "/_internal/admin/emergency-export";
 pub const HONEY_KEY_DUMP_PATH: &str = "/_internal/keys/master-dump";
 
+/// Monotonic Prometheus counter backing `oodhive_http_honey_route_hits_total`
+/// (referenced by `ops/deploy/security/ids/honey-tokens.yaml`).
+static HONEY_ROUTE_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// Current total of Layer-D HTTP Honey-Token hits in this process.
+#[must_use]
+pub fn honey_route_hits_total() -> u64 {
+    HONEY_ROUTE_HITS.load(Ordering::Relaxed)
+}
+
+/// Render the Prometheus text exposition sample for `oodhive_http_honey_route_hits_total`.
+#[must_use]
+pub fn render_prometheus_metrics() -> String {
+    format!(
+        "# HELP oodhive_http_honey_route_hits_total Total hits on inert Layer-D HTTP honey-token routes.\n\
+         # TYPE oodhive_http_honey_route_hits_total counter\n\
+         oodhive_http_honey_route_hits_total {}\n",
+        honey_route_hits_total()
+    )
+}
+
 /// Build the inert decoy router mounted alongside service routes.
 pub fn router() -> Router {
     Router::new()
@@ -24,6 +48,7 @@ pub fn router() -> Router {
 }
 
 async fn trip_honey_route(request: Request) -> StatusCode {
+    let hits = HONEY_ROUTE_HITS.fetch_add(1, Ordering::Relaxed) + 1;
     let decoy_route = request.uri().path().to_owned();
     let method = request.method().as_str().to_owned();
     let peer_sans = request
@@ -34,6 +59,8 @@ async fn trip_honey_route(request: Request) -> StatusCode {
     let principal_sub = verified_gateway_principal(&peer_sans, request.headers());
     tracing::error!(
         event = "honey_token_triggered",
+        metric = "oodhive_http_honey_route_hits_total",
+        oodhive_http_honey_route_hits_total = hits,
         severity = "P0",
         confidence = "100pct",
         decoy_route = %decoy_route,
@@ -66,6 +93,7 @@ mod tests {
 
     #[tokio::test]
     async fn decoy_routes_return_forbidden_and_ignore_unverified_principal() {
+        let before = super::honey_route_hits_total();
         let server = TestServer::new(router()).expect("server");
         for path in [HONEY_ADMIN_EXPORT_PATH, HONEY_KEY_DUMP_PATH] {
             let resp = server
@@ -74,6 +102,8 @@ mod tests {
                 .await;
             resp.assert_status(StatusCode::FORBIDDEN);
         }
+        assert!(super::honey_route_hits_total() >= before + 2);
+        assert!(super::render_prometheus_metrics().contains("oodhive_http_honey_route_hits_total"));
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(
             "x-principal-sub",

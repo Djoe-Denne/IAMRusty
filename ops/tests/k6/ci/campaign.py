@@ -672,7 +672,7 @@ class Campaign:
         require(identity == self.state["edge_identity"], "E2E_ENVOY_REPLACED")
         status, body = self.http("http://127.0.0.1:19901/server_info")
         server = strict_json(body)
-        require(status == 200 and server["state"] == "LIVE" and "/1.31.2/" in server["version"], "E2E_ENVOY_VERSION")
+        require(status == 200 and server["state"] == "LIVE" and "/1.40.2/" in server["version"], "E2E_ENVOY_VERSION")
         epoch = server["command_line_options"]["restart_epoch"]
         if "edge_epoch" in self.state:
             require(epoch == self.state["edge_epoch"], "E2E_ENVOY_EPOCH_CHANGED")
@@ -777,8 +777,11 @@ class Campaign:
             proofs = receive({account["email"]: account["id"] for account in accounts.values()})
         for account in accounts.values():
             email = account["email"]
-            status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/verify?"
-                                  + urllib.parse.urlencode({"email": email, "token": proofs.pop(email)}), method="GET")
+            status, _ = self.http(
+                "https://127.0.0.1:18443/iam/api/auth/verify",
+                method="POST",
+                payload={"email": email, "token": proofs.pop(email)},
+            )
             require(status == 200, "E2E_BROWSER_FIXTURE_VERIFY")
             verified = self.sql(f"SELECT is_verified FROM user_emails WHERE user_id='{account['id']}' "
                                 f"AND email='{email}';", self.session_replica.writer)

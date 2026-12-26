@@ -21,6 +21,7 @@ use rustycog::permission::PrincipalRef;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use std::{future::Future, sync::Arc, time::Duration};
+use tenant_vault::{CustodyInvalidationEvent, DekEvictionBus, InvalidationReason};
 #[cfg(feature = "test-utils")]
 use tokio::sync::Notify;
 use transit::{Metadata, Registry, Transit};
@@ -49,6 +50,7 @@ struct Current {
 pub struct ProtectedStore {
     db: Arc<DatabaseConnection>,
     registry: Registry,
+    eviction_bus: Arc<DekEvictionBus>,
     #[cfg(feature = "test-utils")]
     held_batch: Option<(Arc<Notify>, Arc<Notify>)>,
 }
@@ -70,9 +72,42 @@ impl ProtectedStore {
         Ok(Self {
             db,
             registry: Registry::new(profiles)?,
+            eviction_bus: Arc::new(DekEvictionBus::new()),
             #[cfg(feature = "test-utils")]
             held_batch: None,
         })
+    }
+
+    /// Attach a shared [`DekEvictionBus`] so custody withdrawals, key rotations,
+    /// and provider revocations evict in-process DEK caches immediately.
+    #[must_use]
+    pub fn with_eviction_bus(mut self, bus: Arc<DekEvictionBus>) -> Self {
+        self.eviction_bus = bus;
+        self
+    }
+
+    /// Access the store's [`DekEvictionBus`] for registering per-organization cache listeners.
+    #[must_use]
+    pub fn eviction_bus(&self) -> Arc<DekEvictionBus> {
+        Arc::clone(&self.eviction_bus)
+    }
+
+    fn emit_eviction(&self, organization_id: Uuid, reason: InvalidationReason, generation: i64) {
+        let custody_generation = u64::try_from(generation).unwrap_or(0);
+        let evicted = self.eviction_bus.dispatch(CustodyInvalidationEvent {
+            organization_id,
+            reason,
+            custody_generation,
+        });
+        tracing::info!(
+            event = "custody_dek_eviction_dispatched",
+            channel = tenant_vault::CUSTODY_INVALIDATION_CHANNEL,
+            organization_id = %organization_id,
+            reason = reason.as_wire(),
+            custody_generation,
+            evicted_caches = evicted,
+            "Dispatched immediate DEK cache eviction after custody mutation"
+        );
     }
 
     /// Hold delivery of a complete provider result on this test instance.
@@ -144,7 +179,15 @@ impl ProtectedStore {
         state
             .persist(&tx, None, operation, error.label(), false)
             .await?;
-        tx.commit().await.map_err(storage)
+        tx.commit().await.map_err(storage)?;
+        if matches!(error, Fault::Refused | Fault::Lost) {
+            self.emit_eviction(
+                state.organization,
+                InvalidationReason::ProviderRevoked,
+                state.generation.saturating_add(1),
+            );
+        }
+        Ok(())
     }
 
     async fn write(
@@ -251,6 +294,15 @@ impl Current {
     }
 }
 
+const fn eviction_reason_for(work: Work, error: Option<Fault>) -> Option<InvalidationReason> {
+    match (work, error) {
+        (Work::Withdraw, _) => Some(InvalidationReason::Withdrawal),
+        (Work::Rotate { .. }, None) => Some(InvalidationReason::KeyRotation),
+        (_, Some(Fault::Refused | Fault::Lost)) => Some(InvalidationReason::ProviderRevoked),
+        _ => None,
+    }
+}
+
 #[async_trait]
 impl Custody for ProtectedStore {
     async fn administer(
@@ -271,10 +323,9 @@ impl Custody for ProtectedStore {
             .map_err(storage)?;
         let work = state.key_policy().plan(action, state.generation)?;
         let result = self.prepare(&mut state, work).await;
+        let result_err = result.as_ref().err().copied();
         let tx = self.fence(&state, Some(actor)).await?;
-        let outcome = state
-            .key_policy()
-            .complete(work, result.as_ref().err().copied());
+        let outcome = state.key_policy().complete(work, result_err);
         if let Ok(change) = result {
             change.commit(&tx, org).await?;
         }
@@ -290,6 +341,9 @@ impl Custody for ProtectedStore {
             .await?;
         tx.commit().await.map_err(storage)?;
         state.generation = state.generation.checked_add(1).ok_or(Fault::Storage)?;
+        if let Some(reason) = eviction_reason_for(work, result_err) {
+            self.emit_eviction(org, reason, state.generation);
+        }
         self.report(&state, actor).await
     }
 

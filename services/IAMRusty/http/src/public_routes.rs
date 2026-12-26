@@ -6,7 +6,6 @@
 
 pub const PUBLIC_AUTH_ROUTES: &[(&str, &str)] = &[
     ("GET", "/iam/.well-known/jwks.json"),
-    ("GET", "/iam/api/auth/verify"),
     ("POST", "/iam/api/auth/verify"),
     ("POST", "/iam/api/auth/resend-verification"),
     ("GET", "/iam/api/auth/username/check"),
@@ -27,7 +26,7 @@ mod tests {
 
     #[test]
     fn public_matrix_has_no_account_mutation_or_internal_exemption() {
-        assert_eq!(PUBLIC_AUTH_ROUTES.len(), 11);
+        assert_eq!(PUBLIC_AUTH_ROUTES.len(), 10);
         assert_eq!(PUBLIC_PROBE_PATHS, &["/iam/health", "/iam/ready"]);
         assert!(PUBLIC_PROBE_PATHS
             .iter()

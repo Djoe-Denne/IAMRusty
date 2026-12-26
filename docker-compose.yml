@@ -13,7 +13,7 @@ services:
     
   # Shared Infrastructure
   postgres:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     ports:
       - "127.0.0.1:5432:5432"
     environment:
@@ -34,7 +34,7 @@ services:
   # OpenFGA migration — runs once against the shared postgres to create the
   # OpenFGA schema, then exits. Runs before the openfga service starts.
   openfga-migrate:
-    image: openfga/openfga:latest
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
       OPENFGA_DATASTORE_URI: postgres://postgres:postgres@postgres:5432/openfga_dev?sslmode=disable
@@ -51,7 +51,7 @@ services:
   # HTTP API to perform Check; sentinel-sync calls its Write endpoint.
   # See ops/openfga/model.fga for the authorization model.
   openfga:
-    image: openfga/openfga:latest
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
     ports:
       - "127.0.0.1:8090:8080"   # HTTP API (avoids 8080 used by iam-service)
       - "127.0.0.1:8091:8081"   # gRPC API (avoids 8081 used by telegraph-service)
@@ -74,7 +74,7 @@ services:
       - aiforall-network
 
   localstack:
-    image: localstack/localstack:3.0.2
+    image: localstack/localstack:3.0.2@sha256:e606c4421419030b12d63a59f1211f57f5b0fbf7e9ce769e6250ee62ff4f9293
     ports:
       - "127.0.0.1:4566:4566"
     environment:
@@ -102,7 +102,7 @@ services:
   # VAULT_ADDR=http://127.0.0.1:8200 as specified; VAULT_* aliases kept because
   # OpenBao accepts them. Image ENTRYPOINT is docker-entrypoint.sh (wraps `bao`).
   openbao:
-    image: openbao/openbao:2.6.2
+    image: openbao/openbao:2.6.2@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641
     ports:
       - "127.0.0.1:8200:8200"
     cap_add:
@@ -136,7 +136,7 @@ services:
   # Dette D-TRANSIT-TCB : Transit colocalisé sur le même OpenBao -dev que le KV plugin.
   # Oneshot then exit 0 (pattern openfga-migrate). Entrypoint overridden to sh.
   openbao-seed:
-    image: openbao/openbao:2.6.2
+    image: openbao/openbao:2.6.2@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641
     environment:
       BAO_ADDR: http://openbao:8200
       VAULT_ADDR: http://openbao:8200
@@ -204,7 +204,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ./ops/certs/platform-mesh:/app/certs
+      - ./ops/certs/platform-mesh/workloads/iam-service:/app/certs:ro
       - reset-delivery-capability:/run/reset-delivery:ro
     depends_on:
       postgres:
@@ -244,7 +244,7 @@ services:
       - TELEGRAPH_RESET_DELIVERY__CA_FILE=/app/certs/ca.crt
     volumes:
       - ./services/Telegraph/config:/app/config
-      - ./ops/certs/platform-mesh:/app/certs
+      - ./ops/certs/platform-mesh/workloads/telegraph-service:/app/certs:ro
       - reset-delivery-capability:/run/reset-delivery:ro
     depends_on:
       localstack:
@@ -275,7 +275,7 @@ services:
       - HIVE_AUTH__JWT__JWKS_URL=http://iam-service:8080/iam/.well-known/jwks.json
     volumes:
       - ./services/Hive/config:/app/config
-      - ./ops/certs/platform-mesh:/app/certs
+      - ./ops/certs/platform-mesh/workloads/hive-service:/app/certs:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -307,7 +307,7 @@ services:
       - MANIFESTO_AUTH__JWT__JWKS_URL=http://iam-service:8080/iam/.well-known/jwks.json
     volumes:
       - ./services/Manifesto/config:/app/config
-      - ./ops/certs/platform-mesh:/app/certs
+      - ./ops/certs/platform-mesh/workloads/manifesto-service:/app/certs:ro
     depends_on:
       platform-mesh-certs:
         condition: service_completed_successfully
@@ -380,7 +380,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ./ops/certs/platform-mesh:/app/certs
+      - ./ops/certs/platform-mesh/workloads/oauth-connect-service:/app/certs:ro
     depends_on:
       build-artifacts:
         condition: service_completed_successfully
@@ -426,7 +426,7 @@ services:
   # excluded from the default `docker compose up` stack so a plain
   # `docker compose up` only boots infra + the four application services.
   truncate-db:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     profiles: ["tools"]
     environment:
       PGPASSWORD: postgres
@@ -453,7 +453,7 @@ services:
       - aiforall-network
 
   verify-emails:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     profiles: ["tools"]
     environment:
       PGPASSWORD: postgres
@@ -473,7 +473,7 @@ services:
       - aiforall-network
 
   list-databases:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     profiles: ["tools"]
     environment:
       PGPASSWORD: postgres
@@ -513,7 +513,7 @@ services:
       - EXT_AUTHZ_TLS_KEY=/app/certs/ext-authz.key
       - EXT_AUTHZ_TLS_CA=/app/certs/ca.crt
     volumes:
-      - ./ops/certs/platform-mesh:/app/certs:ro
+      - ./ops/certs/platform-mesh/workloads/ext-authz:/app/certs:ro
     depends_on:
       platform-mesh-certs:
         condition: service_completed_successfully
@@ -535,7 +535,7 @@ services:
       - AIFORALL_WEB_TLS_KEY_PATH=/app/certs/web.key
       - AIFORALL_WEB_TLS_CLIENT_CA_PATH=/app/certs/ca.crt
     volumes:
-      - ./ops/certs/platform-mesh:/app/certs:ro
+      - ./ops/certs/platform-mesh/workloads/web:/app/certs:ro
     depends_on:
       platform-mesh-certs:
         condition: service_completed_successfully
@@ -544,12 +544,12 @@ services:
 
   envoy-mesh:
     profiles: ["mesh"]
-    image: envoyproxy/envoy:v1.31-latest
+    image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
     ports:
       - "127.0.0.1:10000:10000"
     volumes:
       - ./ops/deploy/mesh/envoy.yaml:/etc/envoy/envoy.yaml:ro
-      - ./ops/certs/platform-mesh:/etc/envoy/certs:ro
+      - ./ops/certs/platform-mesh/workloads/envoy-mesh:/etc/envoy/certs:ro
     command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     depends_on:
       platform-mesh-certs:
@@ -570,7 +570,7 @@ services:
       - aiforall-network
 
   create-databases:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     environment:
       PGPASSWORD: postgres
     depends_on:

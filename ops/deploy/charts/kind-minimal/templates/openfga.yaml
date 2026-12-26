@@ -19,7 +19,7 @@ spec:
       labels: {app.kubernetes.io/name: openfga, aiforall.dev/kind-minimal: "true"}
     spec:
       automountServiceAccountToken: false
-      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
       initContainers:
         - name: migrate
           image: {{ .Values.openfga.image | quote }}
@@ -29,7 +29,7 @@ spec:
             - name: OPENFGA_DATASTORE_URI
               valueFrom: {secretKeyRef: {name: {{ .Values.openfga.datastoreSecret }}, key: uri}}
           volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
       containers:
         - name: openfga
           image: {{ .Values.openfga.image | quote }}
@@ -57,7 +57,7 @@ spec:
             httpGet: {scheme: HTTPS, path: /healthz, port: https}
             periodSeconds: 5
           volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
       volumes:
         - name: tls

@@ -12,7 +12,7 @@ pub use eviction::{
     CustodyInvalidationEvent, DekEvictionBus, InvalidationReason, CUSTODY_INVALIDATION_CHANNEL,
 };
 pub use record::{BoundRecord, DataKey, RecordId, Sealed};
-pub use transaction::ScopedTenantTxn;
+pub use transaction::{set_project_scope, ScopedTenantTxn, ScopedUserTxn};
 
 use std::marker::PhantomData;
 use uuid::Uuid;
@@ -68,5 +68,75 @@ impl<A: TenantAuthority> VerifiedTenantCap<A> {
             organization: claimed,
             authority: PhantomData,
         })
+    }
+}
+
+/// Trust boundary implemented on a private, service-owned proof type for personal resources.
+///
+/// Covers user-owned records (`projects` with `owner_type = 'personal'` and
+/// `notifications`). Never implement this trait on an unverified request DTO.
+pub trait UserAuthority {
+    /// Return the verified principal user id, or `None` for any missing evidence.
+    fn current_user(&self) -> Option<Uuid>;
+}
+
+/// Single-use principal user binding, branded by its issuing service type.
+///
+/// ```compile_fail
+/// use tenant_vault::VerifiedUserCap;
+/// let claimed = uuid::Uuid::new_v4();
+/// let cap = VerifiedUserCap::verify(&claimed, claimed);
+/// ```
+#[must_use]
+pub struct VerifiedUserCap<A> {
+    user: Uuid,
+    authority: PhantomData<fn(A) -> A>,
+}
+
+impl<A: UserAuthority> VerifiedUserCap<A> {
+    /// Match the service's independently verified user principal to the claim.
+    ///
+    /// # Errors
+    /// Returns `Denied` for missing, nil, or conflicting user identities.
+    pub fn verify(authority: &A, claimed: Uuid) -> Result<Self, VaultError> {
+        if claimed.is_nil() || authority.current_user() != Some(claimed) {
+            return Err(VaultError::Denied);
+        }
+        Ok(Self {
+            user: claimed,
+            authority: PhantomData,
+        })
+    }
+}
+
+#[cfg(test)]
+mod user_cap_tests {
+    use super::{UserAuthority, VaultError, VerifiedUserCap};
+    use uuid::Uuid;
+
+    struct StubUser(Option<Uuid>);
+    impl UserAuthority for StubUser {
+        fn current_user(&self) -> Option<Uuid> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn verified_user_cap_rejects_nil_missing_and_mismatched_identities() {
+        let user_a = Uuid::new_v4();
+        let user_b = Uuid::new_v4();
+        assert_eq!(
+            VerifiedUserCap::verify(&StubUser(Some(user_a)), Uuid::nil()).err(),
+            Some(VaultError::Denied)
+        );
+        assert_eq!(
+            VerifiedUserCap::verify(&StubUser(None), user_a).err(),
+            Some(VaultError::Denied)
+        );
+        assert_eq!(
+            VerifiedUserCap::verify(&StubUser(Some(user_b)), user_a).err(),
+            Some(VaultError::Denied)
+        );
+        assert!(VerifiedUserCap::verify(&StubUser(Some(user_a)), user_a).is_ok());
     }
 }

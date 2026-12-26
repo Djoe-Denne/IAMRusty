@@ -42,6 +42,7 @@ fn source(dir: &Path, token: &str, scope: Scope) -> Result<ScimSource> {
         epoch: 1,
         config_revision: 1,
         token_file: write(dir, &Uuid::new_v4().to_string(), token)?,
+        previous_token_file: None,
     })
 }
 

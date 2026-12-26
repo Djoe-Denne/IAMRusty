@@ -33,11 +33,24 @@ use crate::repository::{
     SyncJobWriteRepositoryImpl,
 };
 
-struct HiveOrgAuthority(Uuid);
+/// Database-verified organization authority loaded from `organizations` before
+/// establishing any transaction-local `app.current_org_id` RLS scope.
+struct RegisteredHiveOrg(sea_orm::QueryResult);
 
-impl tenant_vault::TenantAuthority for HiveOrgAuthority {
+impl tenant_vault::TenantAuthority for RegisteredHiveOrg {
     fn current_owner(&self) -> Option<Uuid> {
-        Some(self.0)
+        self.0.try_get("", "id").ok()
+    }
+}
+
+/// Newly-minted organization authority used only while inserting a brand-new
+/// organization row (before it exists in `organizations`). Existing-organization
+/// mutations must continue using [`RegisteredHiveOrg`] and [`begin_scoped_org_txn`].
+struct NewHiveOrganization(Uuid);
+
+impl tenant_vault::TenantAuthority for NewHiveOrganization {
+    fn current_owner(&self) -> Option<Uuid> {
+        (!self.0.is_nil()).then_some(self.0)
     }
 }
 
@@ -48,6 +61,55 @@ pub struct HiveOutboxUnitOfWorkImpl {
     delivery: Option<SealingKey>,
     organization_budget: Option<SharedBudget>,
     wake: Option<authorization_journal::wake::WakePublisher>,
+}
+
+async fn begin_scoped_org_txn(
+    conn: &sea_orm::DatabaseConnection,
+    organization_id: Uuid,
+) -> Result<tenant_vault::ScopedTenantTxn<RegisteredHiveOrg>, ApplicationError> {
+    if organization_id.is_nil() {
+        return Err(ApplicationError::Domain(DomainError::permission_denied(
+            "Invalid organization scope",
+        )));
+    }
+    let row = conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT id FROM organizations WHERE id = $1",
+            [organization_id.into()],
+        ))
+        .await
+        .map_err(|_| {
+            ApplicationError::internal_error("failed to resolve Hive organization authority")
+        })?
+        .ok_or_else(|| {
+            ApplicationError::Domain(DomainError::entity_not_found(
+                "Organization",
+                &organization_id.to_string(),
+            ))
+        })?;
+    let authority = RegisteredHiveOrg(row);
+    let cap =
+        tenant_vault::VerifiedTenantCap::verify(&authority, organization_id).map_err(|_| {
+            ApplicationError::Domain(DomainError::permission_denied("Invalid organization scope"))
+        })?;
+    cap.begin(conn).await.map_err(|_| {
+        ApplicationError::internal_error("failed to initialize scoped Hive transaction")
+    })
+}
+
+async fn begin_scoped_new_org_txn(
+    conn: &sea_orm::DatabaseConnection,
+    organization_id: Uuid,
+) -> Result<tenant_vault::ScopedTenantTxn<NewHiveOrganization>, ApplicationError> {
+    let authority = NewHiveOrganization(organization_id);
+    let cap =
+        tenant_vault::VerifiedTenantCap::verify(&authority, organization_id).map_err(|_| {
+            ApplicationError::Domain(DomainError::permission_denied("Invalid organization scope"))
+        })?;
+    cap.begin(conn).await.map_err(|_| {
+        ApplicationError::internal_error("failed to initialize scoped Hive transaction")
+    })
 }
 
 impl HiveOutboxUnitOfWorkImpl {
@@ -82,19 +144,17 @@ impl HiveOutboxUnitOfWorkImpl {
     async fn begin_for_org(
         &self,
         organization_id: Uuid,
-    ) -> Result<tenant_vault::ScopedTenantTxn<HiveOrgAuthority>, ApplicationError> {
-        let authority = HiveOrgAuthority(organization_id);
-        let cap =
-            tenant_vault::VerifiedTenantCap::verify(&authority, organization_id).map_err(|_| {
-                ApplicationError::Domain(DomainError::permission_denied(
-                    "Invalid organization scope",
-                ))
-            })?;
-        cap.begin(self.db.get_write_connection().as_ref())
-            .await
-            .map_err(|_| {
-                ApplicationError::internal_error("failed to initialize scoped Hive transaction")
-            })
+    ) -> Result<tenant_vault::ScopedTenantTxn<RegisteredHiveOrg>, ApplicationError> {
+        let conn = self.db.get_write_connection();
+        begin_scoped_org_txn(conn.as_ref(), organization_id).await
+    }
+
+    async fn begin_for_new_org(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<tenant_vault::ScopedTenantTxn<NewHiveOrganization>, ApplicationError> {
+        let conn = self.db.get_write_connection();
+        begin_scoped_new_org_txn(conn.as_ref(), organization_id).await
     }
 
     async fn begin(&self) -> Result<DatabaseTransaction, ApplicationError> {
@@ -235,9 +295,9 @@ impl HiveOutboxUnitOfWorkImpl {
         Ok(out)
     }
 
-    async fn finish_scoped_and_wake<T>(
+    async fn finish_scoped_and_wake<A, T>(
         &self,
-        scoped: tenant_vault::ScopedTenantTxn<HiveOrgAuthority>,
+        scoped: tenant_vault::ScopedTenantTxn<A>,
         result: Result<T, ApplicationError>,
     ) -> Result<T, ApplicationError> {
         let out = match result {
@@ -264,8 +324,8 @@ impl HiveOutboxUnitOfWorkImpl {
         Ok(out)
     }
 
-    async fn finish_scoped<T>(
-        scoped: tenant_vault::ScopedTenantTxn<HiveOrgAuthority>,
+    async fn finish_scoped<A, T>(
+        scoped: tenant_vault::ScopedTenantTxn<A>,
         result: Result<T, ApplicationError>,
     ) -> Result<T, ApplicationError> {
         match result {
@@ -944,7 +1004,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         }
         organization.settings =
             serde_json::json!({"visibility":"Private","protection":protection.mode});
-        let scoped = self.begin_for_org(organization.id).await?;
+        let scoped = self.begin_for_new_org(organization.id).await?;
         let txn = scoped.transaction();
         let result = async {
             if let Some(previous) =
@@ -1142,14 +1202,15 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         link: hive_domain::ExternalLink,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<hive_domain::ExternalLink, ApplicationError> {
-        let txn = self.begin().await?;
+        let scoped = self.begin_for_org(link.organization_id).await?;
+        let txn = scoped.transaction();
         let result = async {
-            let saved = ExternalLinkWriteRepositoryImpl::save_with_connection(&txn, &link).await?;
-            self.record(&txn, event.as_ref()).await?;
+            let saved = ExternalLinkWriteRepositoryImpl::save_with_connection(txn, &link).await?;
+            self.record(txn, event.as_ref()).await?;
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result).await
+        Self::finish_scoped(scoped, result).await
     }
 
     async fn save_sync_job(
@@ -1174,5 +1235,89 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         let txn = self.begin().await?;
         let result = self.record(&txn, event.as_ref()).await;
         Self::finish(txn, result).await
+    }
+}
+
+#[cfg(test)]
+mod rls_scope_tests {
+    use super::{begin_scoped_new_org_txn, begin_scoped_org_txn, HiveOutboxUnitOfWorkImpl};
+    use hive_application::ApplicationError;
+    use sea_orm::{DbBackend, MockDatabase};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    fn row_uuid(col: &str, id: Uuid) -> BTreeMap<String, sea_orm::Value> {
+        BTreeMap::from([(col.to_owned(), sea_orm::Value::from(id))])
+    }
+
+    fn row_str(col: &str, value: &str) -> BTreeMap<String, sea_orm::Value> {
+        BTreeMap::from([(col.to_owned(), sea_orm::Value::from(value.to_owned()))])
+    }
+
+    #[tokio::test]
+    async fn begin_scoped_org_txn_verifies_db_existence_and_finishes_commit_or_rollback() {
+        let org = Uuid::new_v4();
+        let other = Uuid::new_v4();
+
+        let empty_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+            .into_connection();
+        assert!(begin_scoped_org_txn(&empty_db, Uuid::nil()).await.is_err());
+        assert!(begin_scoped_org_txn(&empty_db, org).await.is_err());
+
+        let mismatch_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![row_uuid("id", other)]])
+            .into_connection();
+        assert!(begin_scoped_org_txn(&mismatch_db, org).await.is_err());
+
+        let commit_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([
+                vec![row_uuid("id", org)],
+                vec![row_str("tenant_scope", &org.to_string())],
+            ])
+            .into_connection();
+        let scoped = begin_scoped_org_txn(&commit_db, org).await.unwrap();
+        assert_eq!(scoped.organization(), org);
+        assert_eq!(
+            HiveOutboxUnitOfWorkImpl::finish_scoped(scoped, Ok(42))
+                .await
+                .unwrap(),
+            42
+        );
+
+        let rb_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([
+                vec![row_uuid("id", org)],
+                vec![row_str("tenant_scope", &org.to_string())],
+            ])
+            .into_connection();
+        let scoped_rb = begin_scoped_org_txn(&rb_db, org).await.unwrap();
+        assert!(HiveOutboxUnitOfWorkImpl::finish_scoped(
+            scoped_rb,
+            Err::<(), _>(ApplicationError::internal_error("boom")),
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn begin_scoped_new_org_txn_rejects_nil_and_scopes_creation() {
+        let org = Uuid::new_v4();
+        let nil_db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        assert!(begin_scoped_new_org_txn(&nil_db, Uuid::nil())
+            .await
+            .is_err());
+
+        let commit_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![row_str("tenant_scope", &org.to_string())]])
+            .into_connection();
+        let scoped = begin_scoped_new_org_txn(&commit_db, org).await.unwrap();
+        assert_eq!(scoped.organization(), org);
+        assert_eq!(
+            HiveOutboxUnitOfWorkImpl::finish_scoped(scoped, Ok(7))
+                .await
+                .unwrap(),
+            7
+        );
     }
 }

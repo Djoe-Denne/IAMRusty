@@ -47,6 +47,12 @@ def _read_only_inputs(name, job):
             paths["oauth-openbao"] = "/run/oauth-openbao"
         if name == "monolith":
             env["OODHIVE_TLS_ENABLED"] = "true"
+        if name == "web":
+            env.update(
+                AIFORALL_WEB_TLS_CERT_PATH="/app/certs/web.crt",
+                AIFORALL_WEB_TLS_KEY_PATH="/app/certs/web.key",
+                AIFORALL_WEB_TLS_CLIENT_CA_PATH="/app/certs/ca.crt",
+            )
         if name == "ext-authz":
             env.update(EXT_AUTHZ_TLS_CERT="/app/certs/ext-authz.crt",
                        EXT_AUTHZ_TLS_KEY="/app/certs/ext-authz.key", EXT_AUTHZ_TLS_CA="/app/certs/ca.crt")
@@ -89,15 +95,11 @@ def render(name, image=None):
         "containers": [container],
     }
     result = {"role": "Job" if job else "Deployment", "podSpec": pod}
-    if name == "web":
-        for key in ("readinessProbe", "livenessProbe"):
-            container[key] = {"httpGet": {"path": profile["path"], "port": profile["port"]}}
-    else:
-        container.update(_read_only_inputs(name, job))
-        if "port" in profile:
-            check = _external_check(name, profile)
-            result["externalReadiness"] = check
-            pod["readinessGates"] = [{"conditionType": check["conditionType"]}]
+    container.update(_read_only_inputs(name, job))
+    if "port" in profile:
+        check = _external_check(name, profile)
+        result["externalReadiness"] = check
+        pod["readinessGates"] = [{"conditionType": check["conditionType"]}]
     return copy.deepcopy(result)
 
 

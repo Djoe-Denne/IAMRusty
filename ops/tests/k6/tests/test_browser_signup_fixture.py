@@ -51,10 +51,11 @@ class BrowserSignupFixtureTests(unittest.TestCase):
             parent.mailbox.capture.assert_called_once_with("user_signed_up", [a["email"] for a in private["accounts"]])
             parent.receive.assert_called_once_with({a["email"]: SUBJECT for a in private["accounts"]})
             self.assertEqual(parent.http.call_count, len(c.BROWSER_SIGNUP_ACCOUNTS))
-            self.assertTrue(all(call.args[0].startswith("https://127.0.0.1:18443/iam/api/auth/verify?")
+            self.assertTrue(all(call.args[0] == "https://127.0.0.1:18443/iam/api/auth/verify"
                                 for call in parent.http.call_args_list))
-            self.assertTrue(all(call.args[0].endswith("token=" + "a1" * 32) for call in parent.http.call_args_list))
-            self.assertTrue(all(call.kwargs["method"] == "GET" for call in parent.http.call_args_list))
+            self.assertTrue(all(call.kwargs["method"] == "POST" for call in parent.http.call_args_list))
+            self.assertTrue(all(call.kwargs["payload"]["token"] == "a1" * 32
+                                for call in parent.http.call_args_list))
             self.assertTrue(all(call.args[0].startswith("SELECT ") for call in parent.sql.call_args_list))
 
     def test_writer_cardinality_and_verification_fail_closed(self):

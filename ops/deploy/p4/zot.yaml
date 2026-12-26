@@ -83,6 +83,7 @@ spec:
         app.kubernetes.io/name: zot
         app.kubernetes.io/part-of: aiforall
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534
@@ -111,6 +112,7 @@ spec:
               mountPath: /var/lib/zot
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
             runAsNonRoot: true

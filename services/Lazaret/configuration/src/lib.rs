@@ -141,6 +141,12 @@ pub struct RedisConfig {
     /// Explicit PEM trust anchors; required exactly when TLS is enabled.
     #[serde(default)]
     pub tls_ca_cert_path: Option<PathBuf>,
+    /// Optional Redis 7 ACL username (e.g., `svc_lazaret`).
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Optional file containing the Redis ACL password (required in hardened runtime).
+    #[serde(default)]
+    pub password_file: Option<PathBuf>,
 }
 
 impl Default for RedisConfig {
@@ -150,6 +156,8 @@ impl Default for RedisConfig {
             port: default_redis_port(),
             tls_enabled: false,
             tls_ca_cert_path: None,
+            username: None,
+            password_file: None,
         }
     }
 }
@@ -186,17 +194,40 @@ impl RedisConfig {
         let scheme = if self.tls_enabled { "rediss" } else { "redis" };
         Ok(format!("{scheme}://{host}:{}", self.port))
     }
+
+    /// Read the configured Redis ACL password from [`Self::password_file`], if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `password_file` is set but unreadable or empty.
+    pub fn read_password(&self) -> Result<Option<String>, ConfigError> {
+        let Some(path) = self.password_file.as_deref() else {
+            return Ok(None);
+        };
+        let raw = std::fs::read_to_string(path)
+            .map_err(|_| ConfigError::Message("Failed to read Redis ACL password file".into()))?;
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return Err(ConfigError::Message(
+                "Redis ACL password file must not be empty".into(),
+            ));
+        }
+        Ok(Some(trimmed.to_owned()))
+    }
 }
 
 /// OpenBao/Vault HTTP KV API.
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct VaultConfig {
-    /// Base URL (`http://127.0.0.1:8200`).
+    /// Base URL (`https://openbao.aiforall-secrets.svc.cluster.local:8443`).
     #[serde(default)]
     pub base_url: String,
-    /// Token header. Empty fails closed.
+    /// Token header (local/test fallback; production deployments use `token_file`).
     #[serde(default, skip_serializing)]
     pub token: String,
+    /// Path to a rotated `OpenBao` agent-sink token file (preferred over inline `token`).
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
     /// KV mount (`secret`).
     #[serde(default = "default_vault_mount")]
     pub mount: String,
@@ -210,6 +241,7 @@ impl std::fmt::Debug for VaultConfig {
         f.debug_struct("VaultConfig")
             .field("base_url", &self.base_url)
             .field("token", &"[REDACTED]")
+            .field("token_file", &self.token_file)
             .field("mount", &self.mount)
             .field("ca_cert_path", &self.ca_cert_path)
             .finish()
@@ -585,6 +617,29 @@ mod tests {
             ..RedisConfig::default()
         };
         assert_eq!(config.url().expect("IPv6 URL"), "redis://[::1]:6379");
+    }
+
+    #[test]
+    fn redis_read_password_validates_optional_file_contents() {
+        let mut cfg = RedisConfig::default();
+        assert_eq!(cfg.read_password().unwrap(), None);
+
+        let dir = std::env::temp_dir().join(format!("lazaret-redis-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pw_file = dir.join("redis.pw");
+        std::fs::write(&pw_file, "s3cret-acl-pass\r\n").unwrap();
+        cfg.password_file = Some(pw_file.clone());
+        assert_eq!(
+            cfg.read_password().unwrap().as_deref(),
+            Some("s3cret-acl-pass")
+        );
+
+        std::fs::write(&pw_file, "\n").unwrap();
+        assert!(cfg.read_password().is_err());
+
+        cfg.password_file = Some(dir.join("missing.pw"));
+        assert!(cfg.read_password().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

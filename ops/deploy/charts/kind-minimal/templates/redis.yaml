@@ -32,6 +32,7 @@ data:
     tls-auth-clients no
     maxmemory 128mb
     maxmemory-policy noeviction
+    acl-pubsub-default resetchannels
     aclfile /etc/redis-acl/users.acl
     dir /data
     appendonly yes

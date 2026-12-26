@@ -15,6 +15,7 @@ telegraph-configuration = { path = "../configuration" }
 
 # Shared crates
 readiness = { path = "../../../crates/readiness" }
+tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # ORM & PostgreSQL
@@ -64,6 +65,7 @@ aws-sdk-sqs = { workspace = true }
 aws-credential-types = { workspace = true }
 
 [dev-dependencies]
+sea-orm = { workspace = true, features = ["mock"] }
 tokio = { workspace = true }
 mockall = { workspace = true }
 rstest = { workspace = true }

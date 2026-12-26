@@ -8,6 +8,7 @@ mod m20261220_000001_directory_policy;
 mod m20261220_000002_custody;
 mod m20261221_000001_invitation_delivery;
 mod m20261221_000002_authorization_journal;
+mod m20261226_000001_tenant_rls_policies;
 
 pub struct Migrator;
 
@@ -23,6 +24,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261220_000002_custody::Migration),
             Box::new(m20261221_000001_invitation_delivery::Migration),
             Box::new(m20261221_000002_authorization_journal::Migration),
+            Box::new(m20261226_000001_tenant_rls_policies::Migration),
         ]
     }
 }

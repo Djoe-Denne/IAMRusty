@@ -1,6 +1,6 @@
 //! GCP STS token-exchange WIF adapter (ADR-0307).
 
-use super::{build_wif_http_client, read_subject_token};
+use super::{build_wif_http_client, read_bounded_wif_body, read_subject_token};
 use async_trait::async_trait;
 use iam_configuration::GcpWorkloadConfig;
 use iam_domain::error::DomainError;
@@ -29,7 +29,7 @@ impl GcpWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &GcpWorkloadConfig) -> Result<Self, DomainError> {
-        let client = build_wif_http_client()?;
+        let client = build_wif_http_client(&config.token_url)?;
         Ok(Self {
             client,
             token_url: config.token_url.clone(),
@@ -81,7 +81,8 @@ impl WorkloadIdentity for GcpWif {
                 &format!("GCP STS HTTP {status}"),
             ));
         }
-        let parsed: GcpTokenResponse = response.json().await.map_err(|_| {
+        let body = read_bounded_wif_body(response, "GCP").await?;
+        let parsed: GcpTokenResponse = serde_json::from_str(&body).map_err(|_| {
             DomainError::external_service_error("workload_identity", "GCP token response invalid")
         })?;
         if parsed.access_token.trim().is_empty() {

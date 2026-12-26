@@ -1,5 +1,6 @@
 use common::BrowserRequest as _;
 use reqwest::StatusCode;
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serial_test::serial;
 use uuid::Uuid;
 
@@ -74,6 +75,73 @@ async fn create_external_link_happy_path() {
             .to_lowercase(),
         "github"
     );
+
+    // F-9: Verify provider_config is encrypted at rest inside PostgreSQL JSONB.
+    let row = fixture
+        .db()
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT provider_config::text AS raw FROM external_links WHERE organization_id = $1",
+            [org.id.into()],
+        ))
+        .await
+        .unwrap()
+        .expect("persisted external_links row");
+    let raw: String = row.try_get("", "raw").unwrap();
+    assert!(
+        raw.contains("__oodhive_sealed_v1"),
+        "expected AEAD envelope"
+    );
+    assert!(
+        !raw.contains("example"),
+        "plaintext provider_config must not be stored in DB"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn create_external_link_rejects_missing_step_up_header() {
+    let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
+    let owner_id = Uuid::new_v4();
+    let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
+        .await
+        .unwrap();
+    openfga
+        .allow(
+            common::browser_subject(owner_id),
+            Permission::Admin,
+            ResourceRef::new("organization", org.id),
+        )
+        .await
+        .expect("Failed to grant organization admin");
+
+    let provider = DbFixtures::external_provider()
+        .provider_source("github")
+        .name("GitHub")
+        .commit(fixture.db())
+        .await
+        .unwrap();
+
+    let body = serde_json::json!({
+        "provider_id": provider.id,
+        "provider_config": {"org": "example"},
+        "sync_enabled": false,
+        "sync_settings": {}
+    });
+
+    let res = common::browser_gateway::admitted_with_step_up(
+        client.post(format!(
+            "{server_url}/api/organizations/{}/external-links",
+            org.id
+        )),
+        owner_id,
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

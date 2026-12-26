@@ -72,8 +72,11 @@ jobs:
       - uses: taiki-e/install-action@72f835688cb6c15903b796f704b01e652a2b8835 # install-action
         with:
           tool: cargo-deny@0.22.3,cargo-audit@0.22.2
-      - name: Run cargo-deny (advisories, bans, licenses, sources)
-        run: cargo deny check advisories bans licenses sources
+      - name: Run cargo-deny (advisories, bans, licenses, sources) across workspace, web runtime, and architecture checker
+        run: |
+          cargo deny check advisories bans licenses sources
+          cargo deny --manifest-path runtime/web/Cargo.toml check advisories bans licenses sources
+          cargo deny --manifest-path ops/architecture-check/Cargo.toml check advisories bans licenses sources
       - name: Run cargo-audit on workspace and web runtime lockfiles
         run: |
           cargo audit --db "${RUNNER_TEMP}/cargo-audit-db" --file Cargo.lock
@@ -94,15 +97,25 @@ jobs:
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: v0.77.0
-      - name: Install PyYAML for pinned image extraction
-        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
-      - name: Scan pinned Redis and OpenFGA images for fixed HIGH/CRITICAL CVEs
+      - name: Install PyYAML with SHA-256 hash verification
+        run: python3 -m pip install --disable-pip-version-check --require-hashes -r ops/ci/requirements-yaml.txt
+      - name: Scan all pinned third-party and production base images for fixed HIGH/CRITICAL CVEs
         run: |
           python3 - <<'PY'
-          import subprocess, sys, yaml
+          import re, subprocess, sys, yaml
           values = yaml.safe_load(open("ops/deploy/charts/kind-minimal/values.yaml", encoding="utf-8"))
-          for key in ("redis", "openfga"):
-              image = values[key]["image"]
+          targets = [
+              ("envoy", values["applications"]["envoyImage"]),
+              ("postgres", values["postgres"]["image"]),
+              ("redis", values["redis"]["image"]),
+              ("openfga", values["openfga"]["image"]),
+              ("openfga-cli", values["openfga"]["cliImage"]),
+              ("zot", values["zot"]["image"]),
+          ]
+          dockerfile = open("ops/deploy/production-images/Dockerfile", encoding="utf-8").read()
+          for match in re.finditer(r"^FROM\s+(gcr\.io/distroless/\S+@sha256:[0-9a-f]{64})\s+AS\s+(\S+)", dockerfile, re.M):
+              targets.append((f"base-{match.group(2)}", match.group(1)))
+          for key, image in targets:
               print(f"Scanning {key}: {image}")
               res = subprocess.run(
                   [
@@ -150,8 +163,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.13.1'
-      - name: Install PyYAML for offline policy checks
-        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Install PyYAML with SHA-256 hash verification
+        run: python3 -m pip install --disable-pip-version-check --require-hashes -r ops/ci/requirements-yaml.txt
       - name: Verify tenant-vault invariants and negative mutants
         run: python3 -B ops/ci/tenant_vault_proof.py --verify-mutations
       - name: Run Fortress, client integrity, and Envoy identity contract tests

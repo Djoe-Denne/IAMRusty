@@ -2,9 +2,25 @@ use anyhow::Result;
 use chrono::{SubsecRound, Utc};
 use rustycog::{core::error::ServiceError, outbox::OutboxRecorder};
 use sea_orm::sea_query::{Expr, ExprTrait};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use std::sync::Arc;
 use uuid::Uuid;
+
+struct NotificationRecipientAuthority(Uuid);
+
+impl tenant_vault::UserAuthority for NotificationRecipientAuthority {
+    fn current_user(&self) -> Option<Uuid> {
+        (!self.0.is_nil()).then_some(self.0)
+    }
+}
+
+struct NotificationInsertMeta<'a> {
+    notification_id: Uuid,
+    user_id: Uuid,
+    created_at: chrono::DateTime<Utc>,
+    delivery_mode: Option<CommunicationMode>,
+    event: &'a TelegraphDomainEvent,
+}
 
 use tracing::debug;
 
@@ -29,6 +45,70 @@ impl NotificationWriteRepositoryImpl {
     #[must_use]
     pub const fn new(db: Arc<DatabaseConnection>, recorder: OutboxRecorder) -> Self {
         Self { db, recorder }
+    }
+
+    async fn persist_notification_and_outbox<T, F>(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        model: notifications::ActiveModel,
+        meta: NotificationInsertMeta<'_>,
+        assemble: F,
+    ) -> Result<T, DomainError>
+    where
+        F: FnOnce(NotificationCommunication, Option<MessageDelivery>) -> Result<T, DomainError>,
+    {
+        let notification_row = notifications::Entity::insert(model)
+            .exec_with_returning(txn)
+            .await
+            .map_err(|e| {
+                DomainError::infrastructure_error(format!("Failed to create notification: {e}"))
+            })?;
+
+        let notification = mappers::to_domain_notification(notification_row)?;
+        if notification.id != Some(meta.notification_id)
+            || notification.recipient.user_id != Some(meta.user_id)
+            || notification.created_at != Some(meta.created_at)
+        {
+            return Err(DomainError::infrastructure_error(
+                "Persisted notification identity/timestamp does not match its event",
+            ));
+        }
+        let delivery = if let Some(mode) = meta.delivery_mode {
+            let delivery = MessageDelivery::new(meta.notification_id, mode);
+            let delivery_id = delivery.id;
+            let delivery_row =
+                notification_deliveries::Entity::insert(mappers::to_infra_delivery(delivery))
+                    .exec_with_returning(txn)
+                    .await
+                    .map_err(|e| {
+                        DomainError::infrastructure_error(format!(
+                            "Failed to create delivery record: {e}"
+                        ))
+                    })?;
+            let delivery = mappers::to_domain_delivery(delivery_row)?;
+            if delivery.message_id != meta.notification_id || delivery.id != delivery_id {
+                return Err(DomainError::infrastructure_error(
+                    "Persisted delivery identity does not match notification",
+                ));
+            }
+            Some(delivery)
+        } else {
+            None
+        };
+        let created = assemble(notification, delivery)?;
+        self.recorder
+            .record(txn, meta.event)
+            .await
+            .map_err(|error| {
+                let context = format!("Failed to record notification creation: {error}");
+                match error {
+                    ServiceError::Infrastructure { .. } => {
+                        DomainError::infrastructure_error(context)
+                    }
+                    _ => DomainError::internal_error(context),
+                }
+            })?;
+        Ok(created)
     }
 
     /// Both public creations share this single writer transaction. Assemble and
@@ -70,79 +150,41 @@ impl NotificationWriteRepositoryImpl {
             created_at,
         ));
 
-        let txn = self.db.begin().await.map_err(|e| {
-            DomainError::infrastructure_error(format!(
-                "Failed to begin notification transaction: {e}"
-            ))
-        })?;
-
-        let result = async {
-            let notification_row = notifications::Entity::insert(model)
-                .exec_with_returning(&txn)
-                .await
-                .map_err(|e| {
-                    DomainError::infrastructure_error(format!("Failed to create notification: {e}"))
-                })?;
-
-            let notification = mappers::to_domain_notification(notification_row)?;
-            if notification.id != Some(notification_id)
-                || notification.recipient.user_id != Some(user_id)
-                || notification.created_at != Some(created_at)
-            {
-                return Err(DomainError::infrastructure_error(
-                    "Persisted notification identity/timestamp does not match its event",
-                ));
-            }
-            let delivery = if let Some(mode) = delivery_mode {
-                let delivery = MessageDelivery::new(notification_id, mode);
-                let delivery_id = delivery.id;
-                let delivery_row =
-                    notification_deliveries::Entity::insert(mappers::to_infra_delivery(delivery))
-                        .exec_with_returning(&txn)
-                        .await
-                        .map_err(|e| {
-                            DomainError::infrastructure_error(format!(
-                                "Failed to create delivery record: {e}"
-                            ))
-                        })?;
-                let delivery = mappers::to_domain_delivery(delivery_row)?;
-                if delivery.message_id != notification_id || delivery.id != delivery_id {
-                    return Err(DomainError::infrastructure_error(
-                        "Persisted delivery identity does not match notification",
-                    ));
-                }
-                Some(delivery)
-            } else {
-                None
-            };
-            let created = assemble(notification, delivery)?;
-            self.recorder.record(&txn, &event).await.map_err(|error| {
-                let context = format!("Failed to record notification creation: {error}");
-                match error {
-                    ServiceError::Infrastructure { .. } => {
-                        DomainError::infrastructure_error(context)
-                    }
-                    _ => DomainError::internal_error(context),
-                }
+        let authority = NotificationRecipientAuthority(user_id);
+        let scoped = tenant_vault::VerifiedUserCap::verify(&authority, user_id)
+            .map_err(|_| DomainError::invalid_recipient("User ID is required for notifications"))?
+            .begin(self.db.as_ref())
+            .await
+            .map_err(|_| {
+                DomainError::infrastructure_error(
+                    "Failed to initialize scoped notification transaction".to_owned(),
+                )
             })?;
-            Ok::<_, DomainError>(created)
-        }
-        .await;
+        let meta = NotificationInsertMeta {
+            notification_id,
+            user_id,
+            created_at,
+            delivery_mode,
+            event: &event,
+        };
+        let result = self
+            .persist_notification_and_outbox(scoped.transaction(), model, meta, assemble)
+            .await;
 
         match result {
             Ok(created) => {
-                txn.commit().await.map_err(|e| {
-                    DomainError::infrastructure_error(format!(
-                        "Failed to commit notification transaction: {e}"
-                    ))
+                scoped.commit().await.map_err(|_| {
+                    DomainError::infrastructure_error(
+                        "Failed to commit scoped notification transaction".to_owned(),
+                    )
                 })?;
                 Ok(created)
             }
             Err(error) => {
-                if let Err(rollback_error) = txn.rollback().await {
+                if let Err(rollback_error) = scoped.rollback().await {
                     tracing::error!(
-                        "failed to rollback notification transaction: {}",
-                        rollback_error
+                        ?rollback_error,
+                        "failed to rollback scoped notification transaction"
                     );
                 }
                 Err(error)
@@ -377,5 +419,248 @@ impl NotificationWriteRepository for NotificationWriteRepositoryImpl {
             })?;
 
         mappers::to_domain_delivery(updated_delivery)
+    }
+}
+
+#[cfg(test)]
+mod scoped_write_tests {
+    use super::NotificationWriteRepositoryImpl;
+    use crate::repository::entity::notifications;
+    use chrono::{SubsecRound as _, Utc};
+    use rustycog::outbox::OutboxRecorder;
+    use sea_orm::{DbBackend, DbErr, MockDatabase};
+    use std::{
+        collections::{BTreeMap, HashMap},
+        sync::Arc,
+    };
+    use telegraph_domain::{
+        entity::communication::{
+            CommunicationMode, CommunicationRecipient, NotificationCommunication,
+        },
+        port::repository::NotificationWriteRepository as _,
+    };
+    use uuid::Uuid;
+
+    fn sample_notification(user_id: Option<Uuid>, id: Uuid) -> NotificationCommunication {
+        let now = Utc::now().trunc_subsecs(6);
+        NotificationCommunication {
+            recipient: CommunicationRecipient {
+                user_id,
+                email: None,
+            },
+            id: Some(id),
+            title: "Alert".into(),
+            body: "Payload".into(),
+            data: HashMap::new(),
+            is_read: Some(false),
+            created_at: Some(now),
+            updated_at: Some(now),
+            read_at: None,
+        }
+    }
+
+    fn mock_outbox_row(
+        notif_id: Uuid,
+        created_at: chrono::DateTime<Utc>,
+    ) -> BTreeMap<String, sea_orm::Value> {
+        BTreeMap::from([
+            ("id".to_owned(), sea_orm::Value::from(Uuid::new_v4())),
+            ("event_id".to_owned(), sea_orm::Value::from(Uuid::new_v4())),
+            (
+                "event_type".to_owned(),
+                sea_orm::Value::from("NotificationCreated".to_owned()),
+            ),
+            ("aggregate_id".to_owned(), sea_orm::Value::from(notif_id)),
+            ("version".to_owned(), sea_orm::Value::from(1_i32)),
+            ("occurred_at".to_owned(), sea_orm::Value::from(created_at)),
+            (
+                "payload_json".to_owned(),
+                sea_orm::Value::from(serde_json::json!({})),
+            ),
+            (
+                "metadata_json".to_owned(),
+                sea_orm::Value::from(serde_json::json!({})),
+            ),
+            (
+                "status".to_owned(),
+                sea_orm::Value::from("pending".to_owned()),
+            ),
+            ("attempts".to_owned(), sea_orm::Value::from(0_i32)),
+            (
+                "next_attempt_at".to_owned(),
+                sea_orm::Value::from(created_at),
+            ),
+            ("locked_by".to_owned(), sea_orm::Value::String(None)),
+            (
+                "locked_until".to_owned(),
+                sea_orm::Value::ChronoDateTimeWithTimeZone(None),
+            ),
+            ("last_error".to_owned(), sea_orm::Value::String(None)),
+            ("created_at".to_owned(), sea_orm::Value::from(created_at)),
+            ("updated_at".to_owned(), sea_orm::Value::from(created_at)),
+        ])
+    }
+
+    #[tokio::test]
+    async fn create_notification_uses_scoped_user_txn_and_rolls_back_on_error() {
+        let user_id = Uuid::new_v4();
+        let notif_id = Uuid::new_v4();
+        let notif = sample_notification(Some(user_id), notif_id);
+        let created_at = notif.created_at.unwrap();
+        let row_model = notifications::Model {
+            id: notif_id,
+            user_id,
+            title: "Alert".into(),
+            content: serde_json::to_vec(&serde_json::json!({"body": "Payload", "data": {}}))
+                .unwrap(),
+            content_type: "application/json".into(),
+            is_read: false,
+            priority: 3,
+            expires_at: None,
+            created_at,
+            updated_at: created_at,
+            read_at: None,
+        };
+        let scope_row = BTreeMap::from([(
+            "user_scope".to_owned(),
+            sea_orm::Value::from(user_id.to_string()),
+        )]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row.clone()]])
+            .append_query_results([vec![row_model]])
+            .append_query_results([vec![mock_outbox_row(notif_id, created_at)]])
+            .into_connection();
+        let repo = NotificationWriteRepositoryImpl::new(Arc::new(db), OutboxRecorder::new());
+        let saved = repo.create_notification(notif).await.unwrap();
+        assert_eq!(saved.id, Some(notif_id));
+
+        // Missing user_id rejected before starting DB transaction.
+        assert!(repo
+            .create_notification(sample_notification(None, Uuid::new_v4()))
+            .await
+            .is_err());
+
+        // DB insert failure triggers scoped rollback cleanly.
+        let fail_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row]])
+            .append_query_errors([DbErr::Custom("insert failed".into())])
+            .into_connection();
+        let fail_repo =
+            NotificationWriteRepositoryImpl::new(Arc::new(fail_db), OutboxRecorder::new());
+        assert!(fail_repo
+            .create_notification_with_delivery(
+                sample_notification(Some(user_id), Uuid::new_v4()),
+                CommunicationMode::Email,
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn create_notification_with_delivery_persists_delivery_and_outbox() {
+        let user_id = Uuid::new_v4();
+        let notif_id = Uuid::new_v4();
+        let notif = sample_notification(Some(user_id), notif_id);
+        let created_at = notif.created_at.unwrap();
+        let row_model = notifications::Model {
+            id: notif_id,
+            user_id,
+            title: "Alert".into(),
+            content: serde_json::to_vec(&serde_json::json!({"body": "Payload", "data": {}}))
+                .unwrap(),
+            content_type: "application/json".into(),
+            is_read: false,
+            priority: 3,
+            expires_at: None,
+            created_at,
+            updated_at: created_at,
+            read_at: None,
+        };
+        let delivery_model = crate::repository::entity::notification_deliveries::Model {
+            id: Uuid::new_v4(),
+            notification_id: notif_id,
+            delivery_method: "notification".into(),
+            status: "pending".into(),
+            attempt_count: 0,
+            last_attempt_at: None,
+            delivered_at: None,
+            error_message: None,
+            created_at,
+            updated_at: created_at,
+        };
+        let scope_row = BTreeMap::from([(
+            "user_scope".to_owned(),
+            sea_orm::Value::from(user_id.to_string()),
+        )]);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row]])
+            .append_query_results([vec![row_model]])
+            .append_query_results([vec![delivery_model]])
+            .append_query_results([vec![mock_outbox_row(notif_id, created_at)]])
+            .into_connection();
+        let repo = NotificationWriteRepositoryImpl::new(Arc::new(db), OutboxRecorder::new());
+        // Delivery ID mismatch triggers fail-closed identity check and rollback.
+        let err = repo
+            .create_notification_with_delivery(notif, CommunicationMode::Notification)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("delivery identity"));
+    }
+
+    #[tokio::test]
+    async fn create_notification_detects_mismatched_persisted_row_and_outbox_errors() {
+        let user_id = Uuid::new_v4();
+        let notif_id = Uuid::new_v4();
+        let notif = sample_notification(Some(user_id), notif_id);
+        let created_at = notif.created_at.unwrap();
+        let scope_row = BTreeMap::from([(
+            "user_scope".to_owned(),
+            sea_orm::Value::from(user_id.to_string()),
+        )]);
+        let wrong_model = notifications::Model {
+            id: Uuid::new_v4(),
+            user_id,
+            title: "Alert".into(),
+            content: b"Payload".to_vec(),
+            content_type: "application/json".into(),
+            is_read: false,
+            priority: 3,
+            expires_at: None,
+            created_at,
+            updated_at: created_at,
+            read_at: None,
+        };
+        let mismatch_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row.clone()]])
+            .append_query_results([vec![wrong_model]])
+            .into_connection();
+        let mismatch_repo =
+            NotificationWriteRepositoryImpl::new(Arc::new(mismatch_db), OutboxRecorder::new());
+        assert!(mismatch_repo
+            .create_notification(notif.clone())
+            .await
+            .is_err());
+
+        let ok_model = notifications::Model {
+            id: notif_id,
+            user_id,
+            title: "Alert".into(),
+            content: b"Payload".to_vec(),
+            content_type: "application/json".into(),
+            is_read: false,
+            priority: 3,
+            expires_at: None,
+            created_at,
+            updated_at: created_at,
+            read_at: None,
+        };
+        let outbox_err_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row]])
+            .append_query_results([vec![ok_model]])
+            .append_query_errors([DbErr::Custom("outbox fail".into())])
+            .into_connection();
+        let outbox_err_repo =
+            NotificationWriteRepositoryImpl::new(Arc::new(outbox_err_db), OutboxRecorder::new());
+        assert!(outbox_err_repo.create_notification(notif).await.is_err());
     }
 }

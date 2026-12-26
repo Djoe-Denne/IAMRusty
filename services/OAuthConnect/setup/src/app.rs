@@ -12,9 +12,7 @@ use oauth_connect_http::create_prefixed_router;
 use readiness::ReadinessProbe;
 use rustycog::command::GenericCommandService;
 use rustycog::core::error::DomainError;
-use rustycog::http::{
-    start_router_owned, AppState, HttpShutdownBudget, OwnedHttpServer, UserIdExtractor,
-};
+use rustycog::http::{AppState, HttpShutdownBudget, OwnedHttpServer, UserIdExtractor};
 use rustycog::permission::{InMemoryPermissionChecker, PermissionChecker};
 use tokio::time::Instant;
 
@@ -78,9 +76,12 @@ impl Application {
     /// # Errors
     /// Refuses failed binds or TLS preparation with sanitized diagnostics.
     pub async fn start(&self) -> Result<OwnedHttpServer, DomainError> {
-        let server = start_router_owned(self.router.clone(), self.server_config.clone())
-            .await
-            .map_err(|_| failed())?;
+        let server = security_invariants::start_hardened_router_owned(
+            self.router.clone(),
+            self.server_config.clone(),
+        )
+        .await
+        .map_err(|_| failed())?;
         for address in server.local_addrs() {
             tracing::info!("OAuthConnect listening on {address}");
         }

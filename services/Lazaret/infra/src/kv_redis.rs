@@ -16,20 +16,37 @@ pub struct RedisKvStore {
 }
 
 impl RedisKvStore {
-    /// Connect using `redis://host:port`.
+    /// Connect using `redis://host:port` with optional ACL credentials.
     ///
     /// # Errors
     ///
     /// Returns [`ApparatusError::InvalidOperation`] if the URL is unusable or not plaintext TCP.
     /// Use [`Self::connect_tls`] for a verified TLS endpoint with an explicit CA.
     pub fn connect(url: &str) -> Result<Self, ApparatusError> {
-        let client = redis::Client::open(url).map_err(|_| store_failed())?;
-        if !matches!(
-            client.get_connection_info().addr,
-            redis::ConnectionAddr::Tcp(..)
-        ) {
+        Self::connect_with_auth(url, None, None)
+    }
+
+    /// Connect using `redis://host:port` and optional Redis 7 ACL username/password.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApparatusError::InvalidOperation`] if the URL is unusable or not plaintext TCP.
+    pub fn connect_with_auth(
+        url: &str,
+        username: Option<String>,
+        password: Option<String>,
+    ) -> Result<Self, ApparatusError> {
+        let mut info = url.into_connection_info().map_err(|_| store_failed())?;
+        if !matches!(info.addr, redis::ConnectionAddr::Tcp(..)) {
             return Err(store_failed());
         }
+        if let Some(user) = username.filter(|u| !u.trim().is_empty()) {
+            info.redis.username = Some(user);
+        }
+        if let Some(pass) = password.filter(|p| !p.is_empty()) {
+            info.redis.password = Some(pass);
+        }
+        let client = redis::Client::open(info).map_err(|_| store_failed())?;
         Ok(Self { client })
     }
 
@@ -41,9 +58,24 @@ impl RedisKvStore {
     /// Returns [`ApparatusError::InvalidOperation`] for a non-TLS/insecure URL,
     /// unreadable or invalid CA bundle, or invalid native client parameters.
     pub fn connect_tls(url: &str, ca_cert_path: &Path) -> Result<Self, ApparatusError> {
+        Self::connect_tls_with_auth(url, ca_cert_path, None, None)
+    }
+
+    /// Construct a native TLS client with explicit PEM trust anchors and optional Redis ACL credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApparatusError::InvalidOperation`] for a non-TLS/insecure URL,
+    /// unreadable or invalid CA bundle, or invalid native client parameters.
+    pub fn connect_tls_with_auth(
+        url: &str,
+        ca_cert_path: &Path,
+        username: Option<String>,
+        password: Option<String>,
+    ) -> Result<Self, ApparatusError> {
         use rustls::pki_types::{pem::PemObject, CertificateDer};
 
-        let info = url.into_connection_info().map_err(|_| store_failed())?;
+        let mut info = url.into_connection_info().map_err(|_| store_failed())?;
         if !matches!(
             info.addr,
             redis::ConnectionAddr::TcpTls {
@@ -52,6 +84,12 @@ impl RedisKvStore {
             }
         ) {
             return Err(store_failed());
+        }
+        if let Some(user) = username.filter(|u| !u.trim().is_empty()) {
+            info.redis.username = Some(user);
+        }
+        if let Some(pass) = password.filter(|p| !p.is_empty()) {
+            info.redis.password = Some(pass);
         }
         let ca_pem = std::fs::read(ca_cert_path).map_err(|_| store_failed())?;
         // The driver accepts a PEM stream with zero certificates. Refuse it
@@ -215,9 +253,8 @@ return nxt
                     reason: "kv entry quota exceeded".to_owned(),
                 }
             } else {
-                ApparatusError::InvalidOperation {
-                    reason: format!("kv store failed: {msg}"),
-                }
+                tracing::warn!(error = %msg, "Redis KV put script failed");
+                store_failed()
             }
         })?;
         Ok(next)
@@ -350,5 +387,45 @@ mod tls_tests {
             }
         ));
         // Construction is deliberately not asserted as a successful handshake.
+    }
+
+    #[test]
+    fn connect_with_auth_attaches_acl_username_and_password_for_tcp_and_tls() {
+        let plain = RedisKvStore::connect_with_auth(
+            "redis://127.0.0.1:6379",
+            Some("svc_lazaret".into()),
+            Some("acl-secret".into()),
+        )
+        .expect("tcp auth client");
+        assert_eq!(
+            plain.client.get_connection_info().redis.username.as_deref(),
+            Some("svc_lazaret")
+        );
+        assert_eq!(
+            plain.client.get_connection_info().redis.password.as_deref(),
+            Some("acl-secret")
+        );
+        assert!(RedisKvStore::connect_with_auth("not-a-url", None, None).is_err());
+
+        let dir = tempfile::tempdir().expect("test directory");
+        let ca = dir.path().join("ca.pem");
+        let cert =
+            rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("test certificate");
+        std::fs::write(&ca, cert.cert.pem()).expect("CA test file");
+        let tls = RedisKvStore::connect_tls_with_auth(
+            "rediss://localhost:6379",
+            &ca,
+            Some("svc_lazaret".into()),
+            Some("acl-secret".into()),
+        )
+        .expect("tls auth client");
+        assert_eq!(
+            tls.client.get_connection_info().redis.username.as_deref(),
+            Some("svc_lazaret")
+        );
+        assert_eq!(
+            tls.client.get_connection_info().redis.password.as_deref(),
+            Some("acl-secret")
+        );
     }
 }

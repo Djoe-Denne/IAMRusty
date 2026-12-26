@@ -24,6 +24,7 @@ apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 authorization-journal = { path = "../../../crates/authorization-journal", features = ["writer", "redis-wake"] }
 rate-budget = { package = "rate-admission", path = "../../../crates/rate-admission" }
 readiness = { path = "../../../crates/readiness" }
+tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # Database
@@ -54,3 +55,7 @@ anyhow = { workspace = true }
 
 # Logging
 tracing = { workspace = true }
+
+[dev-dependencies]
+sea-orm = { workspace = true, features = ["mock"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

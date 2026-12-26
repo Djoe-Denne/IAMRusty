@@ -392,15 +392,42 @@ fn build_platform_kv(
     config: &AppConfig,
     kv_conn: &Arc<DatabaseConnection>,
 ) -> Result<Arc<dyn AsyncKvStore>, Error> {
+    let explicit_hardened = std::env::var("RUN_ENV")
+        .is_ok_and(|env| security_invariants::is_hardened_runtime(Some(&env)));
+    build_platform_kv_for_env(config, kv_conn, explicit_hardened)
+}
+
+fn build_platform_kv_for_env(
+    config: &AppConfig,
+    kv_conn: &Arc<DatabaseConnection>,
+    explicit_hardened: bool,
+) -> Result<Arc<dyn AsyncKvStore>, Error> {
     if config.kv.backend.eq_ignore_ascii_case("redis") {
         let url = config.redis.url()?;
+        let password = config
+            .redis
+            .read_password()
+            .map_err(|e| anyhow::anyhow!("Redis KV password: {e}"))?;
+        if explicit_hardened && password.is_none() {
+            anyhow::bail!(
+                "Lazaret Redis KV requires redis.password_file in hardened runtime (default ACL disabled)"
+            );
+        }
+        let username = config.redis.username.clone();
         let store = config
             .redis
             .tls_ca_cert_path
             .as_deref()
             .map_or_else(
-                || RedisKvStore::connect(&url),
-                |ca_path| RedisKvStore::connect_tls(&url, ca_path),
+                || RedisKvStore::connect_with_auth(&url, username.clone(), password.clone()),
+                |ca_path| {
+                    RedisKvStore::connect_tls_with_auth(
+                        &url,
+                        ca_path,
+                        username.clone(),
+                        password.clone(),
+                    )
+                },
             )
             .map_err(|e| anyhow::anyhow!("Redis KV: {e}"))?;
         Ok(Arc::new(store))
@@ -410,19 +437,43 @@ fn build_platform_kv(
 }
 
 fn build_secret_resolver(config: &AppConfig) -> Result<Arc<dyn SecretResolver>, Error> {
+    let explicit_hardened = std::env::var("RUN_ENV")
+        .is_ok_and(|env| security_invariants::is_hardened_runtime(Some(&env)));
+    build_secret_resolver_for_env(config, explicit_hardened)
+}
+
+fn build_secret_resolver_for_env(
+    config: &AppConfig,
+    explicit_hardened: bool,
+) -> Result<Arc<dyn SecretResolver>, Error> {
     if config.vault.base_url.is_empty() {
-        Ok(Arc::new(DeniedSecretResolver))
-    } else {
-        Ok(Arc::new(
-            VaultHttpSecretResolver::with_ca_bundle(
+        return Ok(Arc::new(DeniedSecretResolver));
+    }
+    if let Some(token_file) = &config.vault.token_file {
+        return Ok(Arc::new(
+            VaultHttpSecretResolver::with_token_file(
                 config.vault.base_url.clone(),
-                config.vault.token.clone(),
+                token_file.clone(),
                 config.vault.mount.clone(),
                 config.vault.ca_cert_path.as_deref(),
             )
             .map_err(|e| anyhow::anyhow!("Vault resolver: {e}"))?,
-        ))
+        ));
     }
+    if explicit_hardened {
+        anyhow::bail!(
+            "Lazaret Vault resolver requires vault.token_file for rotated leases in hardened runtime"
+        );
+    }
+    Ok(Arc::new(
+        VaultHttpSecretResolver::with_ca_bundle(
+            config.vault.base_url.clone(),
+            config.vault.token.clone(),
+            config.vault.mount.clone(),
+            config.vault.ca_cert_path.as_deref(),
+        )
+        .map_err(|e| anyhow::anyhow!("Vault resolver: {e}"))?,
+    ))
 }
 
 fn build_named_connectors(config: &AppConfig) -> Result<Arc<NamedConnectorProxy>, Error> {
@@ -911,5 +962,50 @@ mod resolve_binding_grant_tests {
             .registry()
             .authorize_secret("docs", "bind-1", "ops/other/api")
             .is_err());
+    }
+
+    #[test]
+    fn build_platform_kv_and_secret_resolver_wire_redis_auth_and_vault_token_file() {
+        let dir = std::env::temp_dir().join(format!("lazaret-kv-vault-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pw_file = dir.join("redis.pw");
+        std::fs::write(&pw_file, "acl-pw-fixture\n").unwrap();
+        let tok_file = dir.join("vault.tok");
+        std::fs::write(&tok_file, "vault-tok-fixture\n").unwrap();
+        let ca_file = dir.join("ca.pem");
+        let ca_pem = lazaret_infra::PlatformInternalCa::new()
+            .expect("test ca")
+            .cert_pem();
+        std::fs::write(&ca_file, ca_pem).unwrap();
+
+        let conn = Arc::new(DatabaseConnection::default());
+        let mut cfg = minimal_config();
+        assert!(build_platform_kv(&cfg, &conn).is_ok());
+
+        cfg.kv.backend = "redis".to_owned();
+        assert!(build_platform_kv_for_env(&cfg, &conn, true).is_err());
+        cfg.redis.username = Some("svc_lazaret".to_owned());
+        cfg.redis.password_file = Some(pw_file);
+        assert!(build_platform_kv(&cfg, &conn).is_ok());
+
+        cfg.redis.tls_enabled = true;
+        cfg.redis.tls_ca_cert_path = Some(ca_file);
+        assert!(build_platform_kv(&cfg, &conn).is_ok());
+
+        assert!(build_secret_resolver(&cfg).is_ok());
+        cfg.vault.base_url = "https://openbao.local:8443".to_owned();
+        cfg.vault.token_file = Some(tok_file);
+        assert!(build_secret_resolver(&cfg).is_ok());
+        cfg.vault.token_file = None;
+        cfg.vault.token = "dev-inline-token".to_owned();
+        assert!(build_secret_resolver_for_env(&cfg, true).is_err());
+        assert!(build_secret_resolver(&cfg).is_ok());
+        cfg.vault.ca_cert_path = Some("/nonexistent/vault-ca.pem".to_owned());
+        assert!(build_secret_resolver(&cfg).is_err());
+        cfg.vault.token_file = Some(dir.join("missing.tok"));
+        assert!(build_secret_resolver(&cfg).is_err());
+        cfg.redis.password_file = Some(dir.join("missing.pw"));
+        assert!(build_platform_kv(&cfg, &conn).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

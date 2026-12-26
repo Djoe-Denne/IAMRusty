@@ -488,7 +488,7 @@ fn map_kv_put_error(error: apparatus_contracts::ApparatusError) -> InvokeError {
     match error {
         apparatus_contracts::ApparatusError::PayloadTooLarge { .. } => InvokeError::PayloadTooLarge,
         apparatus_contracts::ApparatusError::InvalidOperation { ref reason }
-            if reason == "kv store failed" =>
+            if reason == "kv store failed" || reason.starts_with("kv store failed:") =>
         {
             InvokeError::Failed
         }

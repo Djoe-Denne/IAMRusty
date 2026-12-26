@@ -406,7 +406,7 @@ def unique_json(pairs):
     return result
 
 
-_ENVOY_IMAGE = "envoyproxy/envoy:v1.31.2@sha256:c56804e9fc8d5184c45862ad851173a925ff383151cb94156f86bed047da29bc"
+_ENVOY_IMAGE = "envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb"
 _ENVOY_STATS = tuple("cluster." + cluster + "." + suffix
                      for cluster in ("ext_authz", "iam", "hive", "telegraph", "manifesto")
                      for suffix in ("upstream_cx_total", "upstream_cx_connect_fail",
@@ -510,13 +510,13 @@ def _admin_server_projection(value):
         raise AnchorError("Admin server state unavailable")
     version = value.get("version")
     if not isinstance(version, str) or not re.fullmatch(
-            r"[a-f0-9]{40}/1\.31\.2/(?:Clean|Modified)/(?:RELEASE|DEBUG)/[A-Za-z0-9_.-]{1,64}", version):
+            r"[a-f0-9]{40}/1\.40\.2/(?:Clean|Modified)/(?:RELEASE|DEBUG)/[A-Za-z0-9_.-]{1,64}", version):
         raise AnchorError("Admin version differs from expected image")
     options = value.get("command_line_options")
     epoch = options.get("restart_epoch") if isinstance(options, dict) else None
     if type(epoch) is not int or not 0 <= epoch <= 2**32 - 1:
         raise AnchorError("Admin restart epoch unavailable")
-    result = {"state": value["state"], "version": "1.31.2", "restart_epoch": epoch}
+    result = {"state": value["state"], "version": "1.40.2", "restart_epoch": epoch}
     for name in ("uptime_current_epoch", "uptime_all_epochs"):
         duration = value.get(name)
         match = re.fullmatch(r"(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,9}))?s", duration) if isinstance(duration, str) else None
