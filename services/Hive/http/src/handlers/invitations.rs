@@ -58,9 +58,11 @@ fn invitation_command_error(error: &rustycog::command::CommandError) -> HttpErro
 pub async fn create_invitation(
     State(state): State<AppState>,
     Path(organization_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<CreateInvitationRequest>,
 ) -> Result<Json<InvitationResponse>, HttpError> {
+    crate::error::require_admin_role_step_up(&headers, &request.roles)?;
     tracing::info!("Creating invitation for organization: {}", organization_id);
 
     let context = invitation_context(&actor, "create_invitation");
@@ -336,5 +338,72 @@ mod tests {
             assert_eq!(reply.status(), expected);
             assert!(!reply.headers().contains_key("retry-after"));
         }
+    }
+
+    #[tokio::test]
+    async fn create_invitation_requires_step_up_when_granting_admin() {
+        use axum::http::HeaderMap;
+        use hive_application::dto::{MemberRole, MemberRolePermission};
+        use uuid::Uuid;
+
+        let org_id = Uuid::new_v4();
+        let state = crate::error::test_state("hive-invite-step-up");
+        let actor = crate::error::test_actor().await;
+        let mut headers = HeaderMap::new();
+        headers.insert("x-principal-iss", "https://iam.example".parse().unwrap());
+        let admin_req = CreateInvitationRequest {
+            email: "admin@example.com".into(),
+            roles: vec![MemberRole {
+                organization_id: org_id,
+                resource: "organization".into(),
+                permissions: MemberRolePermission::Admin,
+            }],
+            message: None,
+        };
+        let denied = create_invitation(
+            state.clone(),
+            Path(ResourceId::new(org_id)),
+            headers.clone(),
+            actor.clone(),
+            ValidatedJson(admin_req.clone()),
+        )
+        .await
+        .expect_err("admin invite without step-up must fail");
+        assert!(matches!(denied, HttpError::StepUpRequired(_)));
+
+        let read_req = CreateInvitationRequest {
+            email: "reader@example.com".into(),
+            roles: vec![MemberRole {
+                organization_id: org_id,
+                resource: "organization".into(),
+                permissions: MemberRolePermission::Read,
+            }],
+            message: None,
+        };
+        let non_admin = create_invitation(
+            state.clone(),
+            Path(ResourceId::new(org_id)),
+            headers.clone(),
+            actor.clone(),
+            ValidatedJson(read_req),
+        )
+        .await
+        .expect_err("empty registry");
+        assert!(matches!(non_admin, HttpError::Internal { .. }));
+
+        headers.insert(
+            browser_session_proof::step_up::STEP_UP_VERIFIED_AT_HEADER,
+            chrono::Utc::now().timestamp().to_string().parse().unwrap(),
+        );
+        let allowed = create_invitation(
+            state,
+            Path(ResourceId::new(org_id)),
+            headers,
+            actor,
+            ValidatedJson(admin_req),
+        )
+        .await
+        .expect_err("empty registry");
+        assert!(matches!(allowed, HttpError::Internal { .. }));
     }
 }

@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Production security baseline overlay wiring Fortress policies, Kyverno
+# admission enforcement, IDS manifests, OpenBao bootstrap/HCL, PostgreSQL RLS,
+# and Redis ACL templates so no security artifact sits unwired on disk.
+resources:
+  - ids/
+  - ../production-images/kyverno-cosign-admission.yaml
+
+configMapGenerator:
+  - name: postgres-rls-roles
+    namespace: aiforall-data
+    files:
+      - postgres-rls-roles.sql
+      - ids/postgres-canary.sql
+  - name: redis-acl-template
+    namespace: aiforall-data
+    files:
+      - redis-acls.conf
+  - name: openbao-security-baseline
+    namespace: aiforall-secrets
+    files:
+      - ../openbao/kms-autounseal-worm.hcl
+      - ../openbao/bootstrap.json
+  - name: k8s-audit-policy
+    namespace: aiforall-platform
+    files:
+      - ids/k8s-audit-policy.yaml

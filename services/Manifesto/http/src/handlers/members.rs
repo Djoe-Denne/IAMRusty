@@ -345,9 +345,14 @@ pub async fn revoke_permission_specific(
 pub async fn transfer_ownership(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthUser,
     ValidatedJson(request): ValidatedJson<TransferOwnershipRequest>,
 ) -> Result<Json<MemberResponse>, HttpError> {
+    crate::error::require_step_up(
+        &headers,
+        browser_session_proof::step_up::HighBlastRadiusAction::TransferProjectOwnership,
+    )?;
     tracing::info!(
         "Transferring ownership of project {} to {}",
         project_id,
@@ -417,5 +422,47 @@ mod request_bounds {
     #[tokio::test]
     async fn specific_grant_counts_the_separator_and_uuid_before_dispatch() {
         check_boundary(256 - 1 - 36, true).await;
+    }
+
+    #[tokio::test]
+    async fn transfer_ownership_requires_fresh_step_up() {
+        let state = State(AppState::new(
+            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+            UserIdExtractor::from_resolved_secret("transfer-step-up").unwrap(),
+            Arc::new(InMemoryPermissionChecker::new()),
+        ));
+        let actor = AuthUser {
+            user_id: Uuid::new_v4(),
+        };
+        let project_id = ResourceId::new(Uuid::new_v4());
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-principal-iss", "https://iam.example".parse().unwrap());
+        let body = ValidatedJson(TransferOwnershipRequest {
+            user_id: Uuid::new_v4(),
+        });
+
+        assert!(matches!(
+            transfer_ownership(
+                state.clone(),
+                Path(project_id),
+                headers.clone(),
+                actor.clone(),
+                body,
+            )
+            .await,
+            Err(HttpError::StepUpRequired(_))
+        ));
+
+        headers.insert(
+            browser_session_proof::step_up::STEP_UP_VERIFIED_AT_HEADER,
+            chrono::Utc::now().timestamp().to_string().parse().unwrap(),
+        );
+        let body2 = ValidatedJson(TransferOwnershipRequest {
+            user_id: Uuid::new_v4(),
+        });
+        assert!(matches!(
+            transfer_ownership(state, Path(project_id), headers, actor, body2).await,
+            Err(HttpError::Internal { .. })
+        ));
     }
 }

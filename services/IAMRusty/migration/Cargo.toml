@@ -2,6 +2,7 @@
 name = "iam-migration"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 
 [lib]
@@ -14,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 delivery-envelope = { path = "../../../crates/delivery-envelope", features = ["migration"] }
-async-std = { version = "1", features = ["attributes", "tokio1"] }
+tokio = { workspace = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 [dependencies.sea-orm-migration]

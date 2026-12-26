@@ -182,16 +182,30 @@ class CiRenderTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             objects = [item for item in yaml.safe_load_all(result.stdout) if item]
-            self.assertEqual(len(objects), (6, 8, 2)[number])
+            self.assertEqual(len(objects), (11, 8, 2)[number])
             if number == 0:
                 policies = {item["metadata"]["name"]: item for item in objects if item["kind"] == "NetworkPolicy"}
-                self.assertEqual(set(policies), {"kind-local-native-ingress", "kind-local-plugin-lazaret-ingress"})
-                native_sources = policies["kind-local-native-ingress"]["spec"]["ingress"][0]["from"]
-                self.assertFalse(any(
-                    src.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
-                    == "aiforall-local-plugins"
-                    for src in native_sources
-                ))
+                self.assertEqual(
+                    set(policies),
+                    {
+                        "kind-local-native-egress",
+                        "kind-local-openfga-ingress",
+                        "kind-local-postgres-ingress",
+                        "kind-local-redis-ingress",
+                        "kind-local-openbao-ingress",
+                        "kind-local-platform-services-ingress",
+                        "kind-local-plugin-lazaret-ingress",
+                    },
+                )
+                for name, policy in policies.items():
+                    if name == "kind-local-plugin-lazaret-ingress":
+                        continue
+                    for rule in policy["spec"].get("ingress", []):
+                        self.assertFalse(any(
+                            src.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
+                            == "aiforall-local-plugins"
+                            for src in rule.get("from", [])
+                        ))
                 lazaret_spec = policies["kind-local-plugin-lazaret-ingress"]["spec"]
                 self.assertEqual(lazaret_spec["podSelector"]["matchLabels"], {
                     "app.kubernetes.io/name": "lazaret",

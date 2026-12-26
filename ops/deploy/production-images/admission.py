@@ -22,6 +22,7 @@ def _read_only_inputs(name, job):
         if name in {"iam", "hive", "telegraph", "manifesto"}:
             prefix = name.upper()
             env.update({
+                f"{prefix}_SERVER__PORT": "0",
                 f"{prefix}_SERVER__TLS_ENABLED": "true",
                 f"{prefix}_SERVER__TLS_PORT": "8443",
                 f"{prefix}_SERVER__TLS_REQUIRE_CLIENT_CERT": "true",

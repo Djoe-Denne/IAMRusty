@@ -1,7 +1,9 @@
 [package]
 name = "iam-configuration"
+publish = false
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 
 [dependencies]
 iam-domain = { path = "../domain" }

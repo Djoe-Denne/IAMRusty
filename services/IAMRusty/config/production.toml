@@ -5,10 +5,12 @@ mode = "verified"
 
 [server]
 host = "0.0.0.0"
-port = 8080
+port = 0
 tls_enabled = true
+tls_require_client_cert = true
 tls_cert_path = "/etc/ssl/certs/iam.crt"
 tls_key_path = "/etc/ssl/private/iam.key"
+tls_client_ca_path = "/etc/ssl/certs/mesh-ca.crt"
 tls_port = 8443
 
 [auth.jwt]
@@ -33,20 +35,20 @@ password = ""
 read_replicas = []
 
 [[idp.connectors]]
-pkce_supported = false # Receiver-first rollout; explicitly enable S256 after verification.
+pkce_supported = true
 id = "github"
 base_url = "https://oauth-connect-service:8443/oauth-connect/github"
-hmac_secret = "change-me-set-via-env-github"
+hmac_secret = ""
 redirect_uris = [
   "https://your-domain.com/iam/api/auth/github/callback",
   "https://your-domain.com/iam/api/auth/github/signup-callback",
 ]
 
 [[idp.connectors]]
-pkce_supported = false
+pkce_supported = true
 id = "gitlab"
 base_url = "https://oauth-connect-service:8443/oauth-connect/gitlab"
-hmac_secret = "change-me-set-via-env-gitlab"
+hmac_secret = ""
 
 # Set longer JWT expiration for production
 [jwt]

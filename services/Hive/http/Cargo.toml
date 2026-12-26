@@ -1,5 +1,6 @@
 [package]
 name = "hive-http"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -18,6 +19,7 @@ axum = { workspace = true }
 # HTTP specific dependencies
 browser-session-proof = { path = "../../../crates/browser-session-proof" }
 readiness = { path = "../../../crates/readiness" }
+security-invariants = { workspace = true, features = ["http"] }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # Async traits

@@ -28,14 +28,7 @@ pub fn build_http_client(provider: &ProviderConfig) -> Result<Client, DomainErro
     build_http_client_for_env(provider, run_env.as_deref())
 }
 
-fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    run_env.is_some_and(|env| {
-        let trimmed = env.trim();
-        trimmed.eq_ignore_ascii_case("production")
-            || trimmed.eq_ignore_ascii_case("prod")
-            || trimmed.eq_ignore_ascii_case("staging")
-    })
-}
+use security_invariants::is_hardened_runtime;
 
 /// Build an injected HTTP client while refusing insecure vendor TLS modes in
 /// production or staging runtimes.
@@ -161,6 +154,9 @@ mod tests {
             VendorTransportSecurity::IsolatedTest,
         ] {
             let provider = sample_provider(mode);
+            assert!(build_http_client_for_env(&provider, None).is_err());
+            assert!(build_http_client_for_env(&provider, Some("")).is_err());
+            assert!(build_http_client_for_env(&provider, Some("preprod")).is_err());
             assert!(build_http_client_for_env(&provider, Some("production")).is_err());
             assert!(build_http_client_for_env(&provider, Some("staging")).is_err());
             assert!(build_http_client_for_env(&provider, Some("test")).is_ok());

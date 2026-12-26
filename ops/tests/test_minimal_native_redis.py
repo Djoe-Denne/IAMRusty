@@ -19,7 +19,7 @@ class NativeRedisDeclarationsTests(unittest.TestCase):
         self.assertFalse(pod["automountServiceAccountToken"])
         self.assertEqual(pod["securityContext"]["runAsUser"], 999)
         container = pod["containers"][0]
-        self.assertIn("redis:7.2.7-alpine@sha256:", container["image"])
+        self.assertIn("redis:7.2.17-bookworm@sha256:", container["image"])
         self.assertEqual(container["command"], ["redis-server", "/etc/redis/redis.conf"])
         config = next(obj for obj in objects if obj["kind"] == "ConfigMap")["data"]["redis.conf"]
         for setting in (

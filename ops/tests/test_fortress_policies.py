@@ -243,6 +243,87 @@ class FortressPolicyContractTests(unittest.TestCase):
         enroll_c = enroll_doc["spec"]["template"]["spec"]["containers"][0]
         self.assertIs(enroll_c["securityContext"].get("readOnlyRootFilesystem"), True)
 
+    def test_waves_1_2_3_hardening_and_zero_orphan_security_artifacts(self):
+        import json
+
+        # 1. OpenFGA authentication and patched Redis/OpenFGA image pins
+        values = yaml.safe_load((ROOT / "ops/deploy/charts/kind-minimal/values.yaml").read_text(encoding="utf-8"))
+        self.assertTrue(values["redis"]["image"].startswith("redis:7.2.17-bookworm@sha256:"))
+        self.assertTrue(values["openfga"]["image"].startswith("openfga/openfga:v1.23.1@sha256:"))
+        self.assertEqual(values["openfga"]["authSecret"], "openfga-authn")
+
+        openfga_tpl = (ROOT / "ops/deploy/charts/kind-minimal/templates/openfga.yaml").read_text(encoding="utf-8")
+        self.assertIn("OPENFGA_AUTHN_METHOD", openfga_tpl)
+        self.assertIn("OPENFGA_AUTHN_PRESHARED_KEYS", openfga_tpl)
+
+        # 2. Role-scoped NetworkPolicies (no blanket apparatus -> OpenFGA/Postgres/Redis ingress)
+        net_tpl = (ROOT / "ops/deploy/charts/kind-minimal/templates/network.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("kind-local-native-ingress", net_tpl)
+        for policy_name in (
+            "kind-local-openfga-ingress",
+            "kind-local-postgres-ingress",
+            "kind-local-redis-ingress",
+            "kind-local-openbao-ingress",
+        ):
+            self.assertIn(policy_name, net_tpl)
+
+        # 3. OpenBao bootstrap roles bind explicit audience and disable default policy
+        bootstrap = json.loads((ROOT / "ops/deploy/openbao/bootstrap.json").read_text(encoding="utf-8"))
+        for role_name, role in bootstrap["roles"].items():
+            self.assertTrue(role.get("audience"), f"OpenBao role {role_name} missing audience")
+            self.assertIs(
+                role.get("token_no_default_policy"),
+                True,
+                f"OpenBao role {role_name} must set token_no_default_policy=true",
+            )
+
+        # 4. Kyverno enforces plugin sandbox RuntimeClass and points to an existing workflow
+        kyverno_docs = _load_yaml_docs("ops/deploy/production-images/kyverno-cosign-admission.yaml")
+        pod_rule_names = {r["name"] for r in kyverno_docs[1]["spec"]["rules"]}
+        self.assertIn("require-plugin-sandbox-runtimeclass", pod_rule_names)
+        subject = kyverno_docs[0]["spec"]["rules"][0]["verifyImages"][0]["attestors"][0]["entries"][0]["keyless"]["subject"]
+        workflow_name = subject.split(".github/workflows/")[1].split("@")[0]
+        self.assertTrue((ROOT / ".github/workflows" / workflow_name).is_file())
+
+        # 5. Security baseline kustomization wires every security artifact (zero orphans)
+        sec_kust = (ROOT / "ops/deploy/security/kustomization.yaml").read_text(encoding="utf-8")
+        for expected_ref in (
+            "ids/",
+            "kyverno-cosign-admission.yaml",
+            "postgres-rls-roles.sql",
+            "redis-acls.conf",
+            "kms-autounseal-worm.hcl",
+            "bootstrap.json",
+            "k8s-audit-policy.yaml",
+        ):
+            self.assertIn(expected_ref, sec_kust)
+
+        # 6. Supply-chain workflow enforces cargo-deny, cargo-audit, architecture-check, and Trivy
+        sc_wf = (ROOT / ".github/workflows/supply-chain.yml").read_text(encoding="utf-8")
+        for required_cmd in (
+            "Cargo.lock",
+            "cargo deny check",
+            "cargo audit",
+            "ops/architecture-check/Cargo.toml",
+            '"trivy", "image"',
+        ):
+            self.assertIn(required_cmd, sc_wf)
+
+        # 7. Redis ACLs cover Lazaret CAS namespace and rate-admission users
+        acl = (ROOT / "ops/deploy/security/redis-acls.conf").read_text(encoding="utf-8")
+        self.assertIn("~lazaret:cas:*", acl)
+        self.assertIn("user admission-iam ", acl)
+
+        # 8. Workspace Cargo.lock bans openssl-sys, native-tls, and legacy reqwest 0.11
+        lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+        locked_names = {(p["name"], p["version"]) for p in lock["package"]}
+        self.assertFalse(any(n == "openssl-sys" for n, _ in locked_names), "Cargo.lock contains banned openssl-sys")
+        self.assertFalse(any(n == "native-tls" for n, _ in locked_names), "Cargo.lock contains banned native-tls")
+        self.assertFalse(
+            any(n == "reqwest" and v.startswith("0.11.") for n, v in locked_names),
+            "Cargo.lock contains legacy reqwest 0.11",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

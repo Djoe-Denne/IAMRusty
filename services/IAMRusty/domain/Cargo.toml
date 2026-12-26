@@ -1,7 +1,9 @@
 [package]
 name = "iam-domain"
+publish = false
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [features]
 test-mode = []
@@ -22,6 +24,7 @@ urlencoding = "2.1"
 
 # Cryptography
 sha2 = "0.10"
+subtle = { workspace = true }
 zeroize = "=1.8.2"
 hex = "0.4"
 rand = { workspace = true }

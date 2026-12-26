@@ -600,10 +600,6 @@ impl ProjectUseCaseImpl {
         Ok(())
     }
 
-    const fn visibility_involves_public(old: Visibility, new: Visibility) -> bool {
-        matches!(old, Visibility::Public) || matches!(new, Visibility::Public)
-    }
-
     fn permission_denied(message: &str) -> ApplicationError {
         ApplicationError::from(DomainError::permission_denied(message))
     }
@@ -904,9 +900,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             .map_err(ApplicationError::from)?;
 
         if let Some(new_visibility) = visibility {
-            if old_visibility != new_visibility
-                && Self::visibility_involves_public(old_visibility, new_visibility)
-            {
+            if old_visibility != new_visibility {
                 self.require_admin_on_project(actor, project_id).await?;
             }
         }

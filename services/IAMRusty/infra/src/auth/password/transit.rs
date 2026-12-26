@@ -3,10 +3,10 @@
 use super::{record::validate_tag, unavailable, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use iam_configuration::password::SoftwareAuthority;
+use reqwest::{header::HeaderValue, Client, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
-use transit_http::{header::HeaderValue, Client, StatusCode, Url};
 use zeroize::Zeroizing;
 
 const KEY: &str = "iam-password";

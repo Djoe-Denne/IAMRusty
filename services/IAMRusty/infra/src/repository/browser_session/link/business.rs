@@ -114,12 +114,19 @@ pub(super) async fn insert(
     {
         insert_email(context, email, authentication.profile.email_verified, now).await?;
     }
+    let (sealed_access, sealed_refresh) = crate::repository::token_cipher::seal_token_pair(
+        context.user_id,
+        "github",
+        &authentication.tokens.access_token,
+        authentication.tokens.refresh_token.as_deref(),
+    )
+    .map_err(|error| write_error(&error))?;
     context.tx.execute_raw(statement(
         "INSERT INTO provider_tokens
          (user_id,provider,provider_user_id,access_token,refresh_token,expires_in,created_at,updated_at)
          VALUES ($1,'github',$2,$3,$4,$5,$6,$6)",
         vec![context.user_id.into(), authentication.profile.id.into(),
-            authentication.tokens.access_token.into(), authentication.tokens.refresh_token.into(),
+            sealed_access.into(), sealed_refresh.into(),
             authentication.tokens.expires_in.map(|value| i32::try_from(value).unwrap_or(i32::MAX)).into(),
             now.into()],
     )).await.map_err(|error| write_error(&error))?;

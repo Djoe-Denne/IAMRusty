@@ -37,10 +37,21 @@ class NativeFgaDeclarationsTests(unittest.TestCase):
         container = pod["containers"][0]
         self.assertEqual(container["command"], ["/fga"])
         self.assertEqual(container["image"], IMAGE)
-        env = {item["name"]: item["value"] for item in container["env"]}
+        env = {item["name"]: item.get("value") for item in container["env"]}
         self.assertEqual(env["FGA_API_URL"], "https://openfga.aiforall-local-full.svc.cluster.local:8080")
         self.assertEqual(env["SSL_CERT_FILE"], "/ca/ca.crt")
-        self.assertFalse(any("TOKEN" in name or "SECRET" in name for name in env))
+        token_env = next(item for item in container["env"] if item["name"] == "FGA_API_TOKEN")
+        self.assertNotIn("value", token_env)
+        self.assertEqual(
+            token_env["valueFrom"],
+            {"secretKeyRef": {"name": "openfga-authn", "key": "token"}},
+        )
+        self.assertFalse(
+            any(
+                ("TOKEN" in item["name"] or "SECRET" in item["name"]) and "value" in item
+                for item in container["env"]
+            )
+        )
         self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
         return job, pod, container
 

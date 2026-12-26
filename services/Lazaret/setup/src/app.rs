@@ -185,7 +185,11 @@ impl Application {
         let background_tasks = self.start_background_tasks();
         if background_tasks.is_empty() {
             tracing::info!("Starting Lazaret HTTP server...");
-            return rustycog::http::serve_router(self.prefixed_router(), server_config).await;
+            return security_invariants::serve_hardened_router(
+                self.prefixed_router(),
+                server_config,
+            )
+            .await;
         }
 
         run_http_with_background(self, server_config, background_tasks).await
@@ -520,7 +524,7 @@ async fn run_http_with_background(
         let router = app.prefixed_router();
         let server_config = server_config.clone();
         tokio::spawn(async move {
-            rustycog::http::serve_router(router, server_config)
+            security_invariants::serve_hardened_router(router, server_config)
                 .await
                 .map_err(|e| anyhow::anyhow!("HTTP server failed: {e}"))
         })
@@ -585,15 +589,7 @@ async fn run_http_with_background(
 const DEFAULT_ATTESTATION_API_VERSION: &str = "authentication.k8s.io/v1";
 const DEFAULT_ATTESTATION_POD_UID_KEY: &str = "authentication.kubernetes.io/pod-uid";
 
-fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
-        return true;
-    };
-    !(env.eq_ignore_ascii_case("development")
-        || env.eq_ignore_ascii_case("dev")
-        || env.eq_ignore_ascii_case("test")
-        || env.eq_ignore_ascii_case("local"))
-}
+use security_invariants::is_hardened_runtime;
 
 fn resolve_operator_peer_san() -> Result<String, Error> {
     let configured = std::env::var("LAZARET_OPERATOR_PEER_SAN")

@@ -728,6 +728,25 @@ where
         return Ok(existing);
     }
 
+    if let Ok(component_id) = uuid::Uuid::parse_str(resource_name) {
+        let owns_component = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT id FROM project_components WHERE id = $1 AND project_id = $2",
+                [component_id.into(), project_id.into()],
+            ))
+            .await
+            .map_err(|error| {
+                DomainError::internal_error(&format!(
+                    "failed to verify component ownership: {error}"
+                ))
+            })?
+            .is_some();
+        if !owns_component {
+            return Err(DomainError::entity_not_found("Resource", resource_name));
+        }
+    }
+
     let permission =
         PermissionReadRepositoryImpl::find_by_level_with_connection(db, permission_level)
             .await?

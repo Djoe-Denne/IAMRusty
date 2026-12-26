@@ -1,5 +1,6 @@
 [package]
 name = "lazaret-setup"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -14,6 +15,7 @@ lazaret-infra = { path = "../infra" }
 lazaret-configuration = { path = "../configuration" }
 lazaret-migration = { path = "../migration" }
 readiness = { path = "../../../crates/readiness" }
+security-invariants = { workspace = true, features = ["http"] }
 apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 reqwest = { workspace = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }

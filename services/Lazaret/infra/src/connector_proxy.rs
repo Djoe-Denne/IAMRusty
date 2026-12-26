@@ -393,9 +393,18 @@ mod tests {
             &http_proxy,
             "tls",
             "bind-1",
-            "bindings/bind-1/token",
+            "bindings/bind-1/connectors/tls/token",
         )
         .is_ok());
+        assert_eq!(
+            lazaret_domain::ConnectorProxy::authorize_secret(
+                &http_proxy,
+                "tls",
+                "bind-1",
+                "bindings/bind-1/connectors/plain/token",
+            ),
+            Err(lazaret_domain::ConnectorError::Rejected)
+        );
         assert_eq!(
             lazaret_domain::ConnectorProxy::authorize_secret(
                 &http_proxy,

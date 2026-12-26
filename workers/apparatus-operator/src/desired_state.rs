@@ -145,6 +145,9 @@ impl HttpComponentsClient {
         bearer: Option<String>,
     ) -> Result<Self, ControllerError> {
         let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|err| ControllerError::new(format!("manifesto HTTP client: {err}")))?;
         Ok(Self {

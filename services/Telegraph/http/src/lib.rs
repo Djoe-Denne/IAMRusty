@@ -65,5 +65,5 @@ pub async fn create_app_routes(
     config: ServerConfig,
     probe: Arc<ReadinessProbe>,
 ) -> anyhow::Result<()> {
-    rustycog::http::serve_router(create_prefixed_router(state, probe), config).await
+    security_invariants::serve_hardened_router(create_prefixed_router(state, probe), config).await
 }

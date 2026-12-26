@@ -1,5 +1,6 @@
 [package]
 name = "apparatus-operator"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -73,6 +74,7 @@ required-features = ["admit", "controller"]
 
 [dependencies]
 apparatus-contracts = { path = "../../crates/apparatus-contracts" }
+security-invariants = { workspace = true }
 transit-transport = { path = "../../crates/transit-transport", optional = true }
 hex = { workspace = true }
 sha2 = { workspace = true, features = ["oid"] }

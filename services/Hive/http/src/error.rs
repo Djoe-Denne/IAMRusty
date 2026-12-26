@@ -83,6 +83,25 @@ pub(crate) fn step_up_denial(
         .map(|err| HttpError::StepUpRequired(err).into_response())
 }
 
+/// Enforce step-up freshness whenever an organization role assignment grants `Admin`.
+///
+/// # Errors
+/// Returns [`HttpError::StepUpRequired`] if `roles` includes `Admin` and step-up proof is missing/stale.
+pub(crate) fn require_admin_role_step_up(
+    headers: &HeaderMap,
+    roles: &[hive_application::dto::MemberRole],
+) -> Result<(), HttpError> {
+    if roles.iter().any(|role| {
+        matches!(
+            role.permissions,
+            hive_application::dto::MemberRolePermission::Admin
+        )
+    }) {
+        require_step_up(headers, HighBlastRadiusAction::ElevateOrganizationRole)?;
+    }
+    Ok(())
+}
+
 fn error_body(error_type: &str, message: impl Into<String>) -> ApiErrorResponse {
     ApiErrorResponse {
         error_type: error_type.to_string(),
@@ -204,6 +223,43 @@ impl IntoResponse for HttpError {
 
         (status, Json(error_response)).into_response()
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_state(secret: &str) -> axum::extract::State<rustycog::http::AppState> {
+    use rustycog::command::{CommandRegistry, GenericCommandService};
+    use rustycog::http::{AppState, UserIdExtractor};
+    use rustycog::permission::InMemoryPermissionChecker;
+    use std::sync::Arc;
+
+    axum::extract::State(AppState::new(
+        Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+        UserIdExtractor::from_resolved_secret(secret).unwrap(),
+        Arc::new(InMemoryPermissionChecker::new()),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) async fn test_actor() -> rustycog::http::AuthPrincipal {
+    use axum::extract::FromRequestParts;
+    use axum::http::Request;
+    use rustycog::http::{AuthPrincipal, JwtPrincipal};
+    use rustycog::permission::PrincipalPolicy;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    let (mut parts, ()) = Request::new(()).into_parts();
+    parts.extensions.insert(JwtPrincipal {
+        iss: "https://iam.example".into(),
+        sub: Uuid::new_v4(),
+        org: None,
+    });
+    parts.extensions.insert(Arc::new(
+        PrincipalPolicy::new("https://iam.example", false).unwrap(),
+    ));
+    AuthPrincipal::from_request_parts(&mut parts, &())
+        .await
+        .unwrap()
 }
 
 #[cfg(test)]

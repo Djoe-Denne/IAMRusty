@@ -8,6 +8,7 @@ use tracing::debug;
 use uuid::Uuid;
 
 use super::entity::{prelude::ProviderTokens as ProviderTokensEntity, provider_tokens};
+use super::token_cipher::model_to_domain;
 
 /// `SeaORM` implementation of `TokenReadRepository`
 #[derive(Clone)]
@@ -22,13 +23,9 @@ impl TokenReadRepositoryImpl {
         Self { db }
     }
 
-    /// Convert a database model to domain `ProviderTokens`
-    fn to_domain(model: provider_tokens::Model) -> Option<ProviderTokens> {
-        Some(ProviderTokens {
-            access_token: model.access_token?,
-            refresh_token: model.refresh_token,
-            expires_in: model.expires_in.and_then(|e| u64::try_from(e).ok()),
-        })
+    /// Convert a database model to domain `ProviderTokens`, decrypting sealed tokens.
+    fn to_domain(model: &provider_tokens::Model) -> Result<Option<ProviderTokens>, DbErr> {
+        model_to_domain(model)
     }
 }
 
@@ -49,7 +46,11 @@ impl TokenReadRepository for TokenReadRepositoryImpl {
             .one(self.db.as_ref())
             .await?;
 
-        Ok(tokens.and_then(Self::to_domain))
+        tokens
+            .as_ref()
+            .map(Self::to_domain)
+            .transpose()
+            .map(Option::flatten)
     }
 
     async fn provider_link(
@@ -128,5 +129,19 @@ mod provider_link_mapping_tests {
         let err = crate::repository::provider_link_map::to_provider_link(model("not-github"))
             .expect_err("illegal slug");
         assert!(err.to_string().contains("invalid provider slug"));
+    }
+
+    #[test]
+    fn to_domain_delegates_decryption() {
+        let mut row = model("github");
+        row.user_id = Uuid::new_v4();
+        row.access_token = Some(
+            crate::repository::token_cipher::seal_token(row.user_id, "github", "read-only-acc")
+                .expect("seal"),
+        );
+        let decoded = TokenReadRepositoryImpl::to_domain(&row)
+            .expect("open")
+            .expect("some");
+        assert_eq!(decoded.access_token, "read-only-acc");
     }
 }

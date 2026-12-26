@@ -528,6 +528,17 @@ services:
     build:
       context: .
       dockerfile: runtime/web/Dockerfile
+    environment:
+      - RUN_ENV=development
+      - AIFORALL_WEB_BIND=0.0.0.0:8085
+      - AIFORALL_WEB_TLS_CERT_PATH=/app/certs/web.crt
+      - AIFORALL_WEB_TLS_KEY_PATH=/app/certs/web.key
+      - AIFORALL_WEB_TLS_CLIENT_CA_PATH=/app/certs/ca.crt
+    volumes:
+      - ./ops/certs/platform-mesh:/app/certs:ro
+    depends_on:
+      platform-mesh-certs:
+        condition: service_completed_successfully
     networks:
       - aiforall-network
 

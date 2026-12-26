@@ -1,12 +1,11 @@
 //! AWS STS `AssumeRoleWithWebIdentity` WIF adapter (ADR-0307).
 
-use super::{extract_xml_tag, read_subject_token};
+use super::{build_wif_http_client, extract_xml_tag, read_subject_token};
 use async_trait::async_trait;
 use iam_configuration::AwsWorkloadConfig;
 use iam_domain::error::DomainError;
 use iam_domain::port::{WorkloadCredential, WorkloadIdentity};
 use reqwest::Client;
-use std::time::Duration;
 use tracing::debug;
 
 /// Exchanges a file-backed OIDC JWT for an AWS STS `SessionToken`.
@@ -28,15 +27,7 @@ impl AwsWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &AwsWorkloadConfig) -> Result<Self, DomainError> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| {
-                DomainError::external_service_error(
-                    "workload_identity",
-                    "HTTP client initialization failed",
-                )
-            })?;
+        let client = build_wif_http_client()?;
         Ok(Self {
             client,
             token_url: config.token_url.clone(),

@@ -6,14 +6,17 @@ use lazaret_domain::{parse_secret_reference, SecretError, SecretResolver};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::Client;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 /// Vault/OpenBao KV v2 resolver (`GET /v1/{mount}/data/{path}`).
 #[derive(Clone)]
 pub struct VaultHttpSecretResolver {
     client: Client,
     base_url: String,
-    token: String,
+    token: Zeroizing<String>,
+    token_file: Option<PathBuf>,
     mount: String,
 }
 
@@ -64,9 +67,41 @@ impl VaultHttpSecretResolver {
         Ok(Self {
             client,
             base_url,
-            token: token.into(),
+            token: Zeroizing::new(token.into()),
+            token_file: None,
             mount: mount.into(),
         })
+    }
+
+    /// Construct a resolver that re-reads a short-lived `OpenBao` token from `token_file`
+    /// on each resolution so token leases rotate cleanly without service restarts.
+    ///
+    /// # Errors
+    /// Returns [`SecretError::ResolveFailed`] when endpoint/CA validation or client setup fails.
+    pub fn with_token_file(
+        base_url: impl Into<String>,
+        token_file: impl Into<PathBuf>,
+        mount: impl Into<String>,
+        ca_cert_path: Option<&str>,
+    ) -> Result<Self, SecretError> {
+        let mut resolver = Self::with_ca_bundle(base_url, String::new(), mount, ca_cert_path)?;
+        resolver.token_file = Some(token_file.into());
+        Ok(resolver)
+    }
+
+    fn current_token(&self) -> Result<Zeroizing<String>, SecretError> {
+        if let Some(path) = &self.token_file {
+            let raw = std::fs::read_to_string(path).map_err(|_| SecretError::ResolveFailed)?;
+            let trimmed = raw.trim().to_owned();
+            if trimmed.is_empty() {
+                return Err(SecretError::ResolveFailed);
+            }
+            return Ok(Zeroizing::new(trimmed));
+        }
+        if self.token.is_empty() {
+            return Err(SecretError::ResolveFailed);
+        }
+        Ok(self.token.clone())
     }
 }
 
@@ -112,13 +147,12 @@ struct VaultDataEnvelope {
 impl SecretResolver for VaultHttpSecretResolver {
     async fn resolve(&self, reference: &str) -> Result<Vec<u8>, SecretError> {
         let (path, field) = parse_secret_reference(reference)?;
-        if self.token.is_empty() {
-            return Err(SecretError::ResolveFailed);
-        }
+        let active_token = self.current_token()?;
         let encoded_path = encode_vault_path(path);
         let url = format!("{}/v1/{}/data/{encoded_path}", self.base_url, self.mount);
         let mut headers = HeaderMap::new();
-        let token = HeaderValue::from_str(&self.token).map_err(|_| SecretError::ResolveFailed)?;
+        let token =
+            HeaderValue::from_str(active_token.as_str()).map_err(|_| SecretError::ResolveFailed)?;
         headers.insert("X-Vault-Token", token);
         let mut response = self
             .client
@@ -211,5 +245,52 @@ mod tests {
                 "expected rejection for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn token_file_reloads_rotated_tokens_and_rejects_empty_or_missing_files() {
+        let tmp = tempfile::NamedTempFile::new().expect("token file");
+        std::fs::write(tmp.path(), "lease-token-v1\n").expect("write v1");
+        let resolver = VaultHttpSecretResolver::with_token_file(
+            "https://openbao.internal:8200",
+            tmp.path(),
+            "secret",
+            None,
+        )
+        .expect("resolver");
+        assert_eq!(
+            resolver.current_token().expect("v1").as_str(),
+            "lease-token-v1"
+        );
+
+        std::fs::write(tmp.path(), "lease-token-v2\n").expect("write v2");
+        assert_eq!(
+            resolver.current_token().expect("v2").as_str(),
+            "lease-token-v2"
+        );
+
+        std::fs::write(tmp.path(), "   \n").expect("write empty");
+        assert!(resolver.current_token().is_err());
+
+        let missing = VaultHttpSecretResolver::with_token_file(
+            "https://openbao.internal:8200",
+            "missing-openbao-token.txt",
+            "secret",
+            None,
+        )
+        .expect("missing-file resolver");
+        assert!(missing.current_token().is_err());
+
+        let empty_static =
+            VaultHttpSecretResolver::new("https://openbao.internal:8200", "", "secret")
+                .expect("empty static");
+        assert!(empty_static.current_token().is_err());
+        let non_empty_static =
+            VaultHttpSecretResolver::new("https://openbao.internal:8200", "tok", "secret")
+                .expect("static");
+        assert_eq!(
+            non_empty_static.current_token().expect("tok").as_str(),
+            "tok"
+        );
     }
 }

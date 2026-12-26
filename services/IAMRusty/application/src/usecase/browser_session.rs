@@ -406,20 +406,29 @@ impl BrowserSessionUseCase {
     /// Refresh `step_up_verified_at` via current password for accounts without TOTP.
     ///
     /// # Errors
-    /// Rejects accounts with TOTP enabled, wrong credentials, or session mismatches.
-    pub async fn step_up_password(
+    /// Rejects accounts with TOTP enabled, throttled attempts, wrong credentials, or session mismatches.
+    pub async fn step_up_password<F, Fut, P>(
         &self,
         reference: &str,
         proof: &str,
         email: &str,
         password: &str,
         replicated: bool,
-    ) -> Result<chrono::DateTime<chrono::Utc>, BrowserSessionError> {
+        admit: F,
+    ) -> Result<chrono::DateTime<chrono::Utc>, BrowserSessionError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<P, BrowserSessionError>>,
+    {
+        let _permit = admit().await?;
         let (grant, deadline) =
             writer_budget(self.store.authorize_step_up(reference, proof, replicated)).await?;
+        let expected_user_id = grant
+            .user_id
+            .ok_or(BrowserSessionError::SessionUnavailable)?;
         let snapshot = self
             .login
-            .prepare_browser_password(email, password)
+            .prepare_browser_password_for_user(expected_user_id, email, password)
             .await
             .map_err(|err| match err {
                 LoginError::InvalidCredentials | LoginError::UserNotFound => {

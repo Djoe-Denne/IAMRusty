@@ -1,5 +1,6 @@
 [package]
 name = "lazaret-migration"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -15,6 +16,6 @@ name = "migration"
 path = "src/main.rs"
 
 [dependencies]
-async-std = { version = "1", features = ["attributes", "tokio1"] }
+tokio = { workspace = true }
 sea-orm-migration = { workspace = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }

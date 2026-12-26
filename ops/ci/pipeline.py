@@ -37,6 +37,7 @@ FEATURES = {
         "authorization-journal/private-http",
         "authorization-journal/redis-wake",
         "idp-connect-contract/server",
+        "security-invariants/http",
     ]
 }
 TRANSIT_TARGETS = {

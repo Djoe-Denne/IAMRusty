@@ -12,15 +12,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function extractVerificationParams(rawUrl: string): { email: string; token: string } | null {
+  const parsed = new URL(rawUrl);
+  let hashRaw = "";
+  if (parsed.hash.startsWith("#") && parsed.hash.length > 1) {
+    hashRaw = parsed.hash.slice(1);
+  } else if (typeof window !== "undefined" && window.location.hash.length > 1) {
+    hashRaw = window.location.hash.slice(1);
+  }
+  const source = hashRaw ? new URLSearchParams(hashRaw) : parsed.searchParams;
+  const [email, ...otherEmails] = source.getAll("email");
+  const [token, ...otherTokens] = source.getAll("token");
+  if (!email || !token || otherEmails.length || otherTokens.length) return null;
+  return { email, token };
+}
+
 export async function emailVerificationLoader({ request }: LoaderFunctionArgs): Promise<VerificationState> {
-  const { searchParams } = new URL(request.url);
-  const [email, ...otherEmails] = searchParams.getAll("email");
-  const [token, ...otherTokens] = searchParams.getAll("token");
-  if (!email || !token || otherEmails.length || otherTokens.length) return { kind: "invalid" };
+  const params = extractVerificationParams(request.url);
+  if (!params) return { kind: "invalid" };
+  const { email, token } = params;
 
   try {
-    const query = new URLSearchParams({ email, token });
-    const response = await fetch(`/iam/api/auth/verify?${query}`, {
+    const response = await fetch("/iam/api/auth/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, token }),
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
@@ -45,7 +61,7 @@ export function EmailVerificationPage() {
   const state = useLoaderData<typeof emailVerificationLoader>();
   const { appearance } = useUiAppearance();
   useEffect(() => {
-    if (typeof window !== "undefined" && window.location.search) {
+    if (typeof window !== "undefined" && (window.location.search || window.location.hash)) {
       window.history.replaceState(window.history.state, "", window.location.pathname);
     }
   }, []);

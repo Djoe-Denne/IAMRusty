@@ -1,5 +1,6 @@
 [package]
 name = "lazaret-configuration"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -8,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 lazaret-domain = { path = "../domain" }
+security-invariants = { workspace = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 serde = { workspace = true }
 thiserror = { workspace = true }

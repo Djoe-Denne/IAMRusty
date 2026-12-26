@@ -426,7 +426,7 @@ pub async fn create_app_routes_with_private(
         );
         router = router.merge(extra);
     }
-    rustycog::http::serve_router(router, config).await
+    security_invariants::serve_hardened_router(router, config).await
 }
 
 #[cfg(test)]

@@ -226,6 +226,19 @@ impl LoginUseCase for HttpStepUpLoginStub {
             password_hash: "hash".into(),
         })
     }
+    async fn prepare_browser_password_for_user(
+        &self,
+        expected_user_id: Uuid,
+        _: &str,
+        _: &str,
+    ) -> Result<PreparedPasswordAuthentication, LoginError> {
+        Ok(PreparedPasswordAuthentication {
+            user_id: expected_user_id,
+            auth_epoch: 1,
+            verified_email_id: Uuid::new_v4(),
+            password_hash: "hash".into(),
+        })
+    }
     async fn totp_status(&self, _: Uuid) -> Result<TotpStatus, TotpError> {
         Err(TotpError::Unavailable)
     }
@@ -276,11 +289,13 @@ async fn step_up_handler_and_rejection_enforce_contract() {
     );
     headers.insert("dpop", "proof-jwt".parse().expect("dpop"));
 
+    let peer = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
     let mut with_auth = headers.clone();
     with_auth.insert(header::AUTHORIZATION, "Bearer x".parse().expect("auth"));
     assert_eq!(
         super::step_up(
             &ctx,
+            Ok(peer),
             &with_auth,
             &Bytes::from_static(br#"{"code":"123456"}"#)
         )
@@ -296,7 +311,7 @@ async fn step_up_handler_and_rejection_enforce_contract() {
         br#"{"unknown":true}"#.as_slice(),
     ] {
         assert_eq!(
-            super::step_up(&ctx, &headers, &Bytes::from_static(bad))
+            super::step_up(&ctx, Ok(peer), &headers, &Bytes::from_static(bad))
                 .await
                 .unwrap_err()
                 .0,
@@ -308,7 +323,7 @@ async fn step_up_handler_and_rejection_enforce_contract() {
         br#"{"code":"123456"}"#.as_slice(),
         br#"{"email":"a@example.invalid","password":"secret"}"#.as_slice(),
     ] {
-        let resp = super::step_up(&ctx, &headers, &Bytes::from_static(ok_body))
+        let resp = super::step_up(&ctx, Ok(peer), &headers, &Bytes::from_static(ok_body))
             .await
             .expect("step-up ok");
         assert_eq!(resp.status(), StatusCode::OK);

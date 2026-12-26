@@ -1,4 +1,4 @@
-use std::{env, path::Path};
+use std::{env, fs, io::BufReader, net::SocketAddr, path::Path, sync::Arc};
 
 use axum::{
     Router,
@@ -8,18 +8,56 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, get_service},
 };
+use axum_server::tls_rustls::RustlsConfig;
+use rustls::{RootCertStore, ServerConfig as RustlsServerConfig, server::WebPkiClientVerifier};
 use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
 };
 
 // Client-side navigation preserves the policy from the original entry document.
+// `img-src` forbids arbitrary third-party HTTPS image beacons; `style-src` retains
+// `'unsafe-inline'` solely for Emotion/MUI runtime style tags.
 const WEB_CSP: &str = concat!(
     "default-src 'self'; script-src 'self'; ",
     "style-src 'self' 'unsafe-inline'; ",
-    "img-src 'self' https:; ",
+    "img-src 'self' data:; ",
     "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 );
+
+fn is_hardened_runtime(run_env: Option<&str>) -> bool {
+    let Some(env) = run_env.map(str::trim).filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    !(env.eq_ignore_ascii_case("development")
+        || env.eq_ignore_ascii_case("dev")
+        || env.eq_ignore_ascii_case("test")
+        || env.eq_ignore_ascii_case("local"))
+}
+
+fn load_mtls_config(
+    cert_path: &str,
+    key_path: &str,
+    client_ca_path: &str,
+) -> Result<RustlsConfig, Box<dyn std::error::Error>> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(fs::File::open(cert_path)?))
+        .collect::<Result<_, _>>()?;
+    let key = rustls_pemfile::private_key(&mut BufReader::new(fs::File::open(key_path)?))?
+        .ok_or("missing TLS private key in WEB_TLS_KEY_PATH")?;
+    let mut roots = RootCertStore::empty();
+    for ca in rustls_pemfile::certs(&mut BufReader::new(fs::File::open(client_ca_path)?)) {
+        roots.add(ca?)?;
+    }
+    if roots.is_empty() {
+        return Err("empty client CA bundle in WEB_TLS_CLIENT_CA_PATH".into());
+    }
+    let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
+    let tls = RustlsServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)?;
+    Ok(RustlsConfig::from_config(Arc::new(tls)))
+}
 
 async fn require_canonical_resource_path(request: Request, next: Next) -> Response {
     let path = request.uri().path();
@@ -135,8 +173,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dist = Path::new(&dist);
     tokio::fs::File::open(dist.join("index.html")).await?;
     let address = env::var("AIFORALL_WEB_BIND").unwrap_or_else(|_| "127.0.0.1:8085".into());
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    axum::serve(listener, routes(dist)).await?;
+    let app = routes(dist);
+    let tls_cert = env::var("AIFORALL_WEB_TLS_CERT_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let tls_key = env::var("AIFORALL_WEB_TLS_KEY_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let tls_ca = env::var("AIFORALL_WEB_TLS_CLIENT_CA_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    match (tls_cert, tls_key, tls_ca) {
+        (Some(cert), Some(key), Some(ca)) => {
+            let addr: SocketAddr = address.parse()?;
+            let tls = load_mtls_config(&cert, &key, &ca)?;
+            axum_server::bind_rustls(addr, tls)
+                .serve(app.into_make_service())
+                .await?;
+        }
+        (None, None, None) if !is_hardened_runtime(env::var("RUN_ENV").ok().as_deref()) => {
+            let listener = tokio::net::TcpListener::bind(address).await?;
+            axum::serve(listener, app).await?;
+        }
+        _ => {
+            return Err(
+                "AIFORALL_WEB_TLS_CERT_PATH, AIFORALL_WEB_TLS_KEY_PATH, and AIFORALL_WEB_TLS_CLIENT_CA_PATH are required in hardened runtimes"
+                    .into(),
+            );
+        }
+    }
     Ok(())
 }
 
@@ -157,7 +222,7 @@ mod tests {
             let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
             assert!(csp.split("; ").any(|rule| rule == "script-src 'self'"));
             assert!(csp.split("; ").any(|rule| rule == "default-src 'self'"));
-            assert!(csp.split("; ").any(|rule| rule == "img-src 'self' https:"));
+            assert!(csp.split("; ").any(|rule| rule == "img-src 'self' data:"));
             assert!(csp.split("; ").any(|rule| rule == "frame-ancestors 'none'"));
             assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
             assert_eq!(
@@ -269,5 +334,15 @@ mod tests {
             );
             assert_shell_policy(&response, matches!(cache, Some("no-cache" | "no-store")));
         }
+    }
+
+    #[test]
+    fn hardened_runtime_fails_closed_and_mtls_rejects_missing_files() {
+        assert!(is_hardened_runtime(None));
+        assert!(is_hardened_runtime(Some("")));
+        assert!(is_hardened_runtime(Some("production")));
+        assert!(!is_hardened_runtime(Some("development")));
+        assert!(!is_hardened_runtime(Some("test")));
+        assert!(load_mtls_config("missing.crt", "missing.key", "missing.ca").is_err());
     }
 }

@@ -103,11 +103,18 @@ async fn insert_signup_link(
     timestamp: chrono::NaiveDateTime,
     on_error: fn(DbErr) -> Error,
 ) -> Result<(), Error> {
+    let (sealed_access, sealed_refresh) = crate::repository::token_cipher::seal_token_pair(
+        user_id,
+        provider,
+        &pending.tokens.access_token,
+        pending.tokens.refresh_token.as_deref(),
+    )
+    .map_err(on_error)?;
     tx.execute_raw(statement(
         "INSERT INTO provider_tokens (user_id,provider,provider_user_id,access_token,refresh_token,expires_in,created_at,updated_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
         [user_id.into(), provider.into(), pending.subject.as_str().into(),
-         pending.tokens.access_token.as_str().into(), pending.tokens.refresh_token.clone().into(),
+         sealed_access.into(), sealed_refresh.into(),
          pending.tokens.expires_in.map(|seconds| i32::try_from(seconds).unwrap_or(i32::MAX)).into(),
          timestamp.into()],
     )).await.map_err(on_error)?;

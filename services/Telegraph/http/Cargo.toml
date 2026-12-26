@@ -1,5 +1,6 @@
 [package]
 name = "telegraph-http_server"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -13,6 +14,7 @@ telegraph-application = { path = "../application" }
 
 # Shared crates
 readiness = { path = "../../../crates/readiness" }
+security-invariants = { workspace = true, features = ["http"] }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # Axum and related dependencies

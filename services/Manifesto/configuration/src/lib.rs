@@ -254,15 +254,7 @@ impl GrantSnapshotAuthConfig {
     }
 }
 
-fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
-        return true;
-    };
-    !(env.eq_ignore_ascii_case("development")
-        || env.eq_ignore_ascii_case("dev")
-        || env.eq_ignore_ascii_case("test")
-        || env.eq_ignore_ascii_case("local"))
-}
+use security_invariants::is_hardened_runtime;
 
 fn is_disallowed_hs256_secret(secret: &str) -> bool {
     let lower = secret.to_ascii_lowercase();

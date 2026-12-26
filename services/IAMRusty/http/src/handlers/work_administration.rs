@@ -1,5 +1,5 @@
-//! Private RPC authenticated strictly by the verified mTLS Hive peer SAN.
-use crate::{has_static_s2s_header, rate_limit::peer_has_san};
+//! Private RPC authenticated strictly by `PeerSanGuard` verified mTLS Hive peer SAN.
+use crate::{has_static_s2s_header, MtlsAdmitted};
 use axum::{
     extract::{Extension, FromRequest, Path, Request, State},
     http::{header, StatusCode},
@@ -10,7 +10,7 @@ use iam_application::command::work_connection::administration::{
     AdministrationError, WorkAdministration, WorkRequest,
 };
 use rustycog::{
-    http::{AppState, PeerClientCertificate, PeerWorkloadIdentity},
+    http::{AppState, PeerWorkloadIdentity},
     permission::PrincipalRef,
 };
 use serde::Deserialize;
@@ -43,19 +43,17 @@ pub async fn dispatch(
     request: Request,
 ) -> Result<Response, StatusCode> {
     let headers = request.headers();
-    let peer_matches = request
-        .extensions()
-        .get::<Arc<PeerWorkloadIdentity>>()
-        .is_some_and(|identity| {
-            identity
-                .dns_sans()
-                .iter()
-                .any(|san| san.eq_ignore_ascii_case(&expected.san))
-        })
-        || request
+    let mtls_admitted = request.extensions().get::<MtlsAdmitted>().is_some();
+    let peer_matches = mtls_admitted
+        && request
             .extensions()
-            .get::<PeerClientCertificate>()
-            .is_some_and(|cert| peer_has_san(&cert.der, &expected.san));
+            .get::<Arc<PeerWorkloadIdentity>>()
+            .is_some_and(|identity| {
+                identity
+                    .dns_sans()
+                    .iter()
+                    .any(|san| san.eq_ignore_ascii_case(&expected.san))
+            });
     if headers.contains_key(header::AUTHORIZATION)
         || headers.contains_key(header::COOKIE)
         || has_static_s2s_header(headers)
@@ -113,9 +111,30 @@ mod tests {
         let req = Request::post("/internal/work-admin")
             .body(Body::empty())
             .expect("req");
-        let err = dispatch(State(state), Path(Uuid::new_v4()), Extension(peer), req)
-            .await
-            .expect_err("must reject unauthenticated peer");
+        let err = dispatch(
+            State(state.clone()),
+            Path(Uuid::new_v4()),
+            Extension(peer.clone()),
+            req,
+        )
+        .await
+        .expect_err("must reject unauthenticated peer");
         assert_eq!(err, StatusCode::FORBIDDEN);
+
+        let mut req_admitted_no_identity = Request::post("/internal/work-admin")
+            .body(Body::empty())
+            .expect("req");
+        req_admitted_no_identity
+            .extensions_mut()
+            .insert(crate::MtlsAdmitted::for_test());
+        let err2 = dispatch(
+            State(state),
+            Path(Uuid::new_v4()),
+            Extension(peer),
+            req_admitted_no_identity,
+        )
+        .await
+        .expect_err("MtlsAdmitted without PeerWorkloadIdentity must fail closed");
+        assert_eq!(err2, StatusCode::FORBIDDEN);
     }
 }

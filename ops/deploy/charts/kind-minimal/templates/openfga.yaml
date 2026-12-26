@@ -38,6 +38,9 @@ spec:
             - {name: OPENFGA_DATASTORE_ENGINE, value: postgres}
             - name: OPENFGA_DATASTORE_URI
               valueFrom: {secretKeyRef: {name: {{ .Values.openfga.datastoreSecret }}, key: uri}}
+            - {name: OPENFGA_AUTHN_METHOD, value: preshared}
+            - name: OPENFGA_AUTHN_PRESHARED_KEYS
+              valueFrom: {secretKeyRef: {name: {{ .Values.openfga.authSecret }}, key: keys}}
             - {name: OPENFGA_HTTP_ADDR, value: "0.0.0.0:8080"}
             - {name: OPENFGA_HTTP_TLS_ENABLED, value: "true"}
             - {name: OPENFGA_HTTP_TLS_CERT, value: /tls/tls.crt}

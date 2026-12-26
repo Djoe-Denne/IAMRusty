@@ -373,6 +373,7 @@ async fn dispatch(
     if operation == "challenge" {
         return challenge(context, request).await;
     }
+    let source = context.source(&request);
     let (headers, body) = browser_body(request).await?;
     match operation.as_str() {
         "complete" => provider::complete(&context.service, &state, &headers, &body).await,
@@ -381,7 +382,7 @@ async fn dispatch(
         "authenticator" => {
             authenticator::change(context, &headers, &body, BrowserOperation::Authenticator).await
         }
-        "step-up" => step_up(context, &headers, &body).await,
+        "step-up" => step_up(context, source, &headers, &body).await,
         "renew" | "logout" => lifecycle(context, &headers, &body, &operation).await,
         _ => Err(invalid_request()),
     }
@@ -765,6 +766,7 @@ struct StepUpBody {
 
 async fn step_up(
     context: &BrowserHttpContext,
+    source: Result<std::net::IpAddr, BrowserRejection>,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<Response, BrowserRejection> {
@@ -787,6 +789,7 @@ async fn step_up(
                 && !password.trim().is_empty()
                 && password.len() <= 4096 =>
         {
+            let source = source?;
             context
                 .service
                 .step_up_password(
@@ -795,6 +798,13 @@ async fn step_up(
                     &email,
                     &password,
                     context.replicated_account(),
+                    || async {
+                        context
+                            .limiter
+                            .admit_browser_password(source, &email)
+                            .await
+                            .map_err(guard::admission_error)
+                    },
                 )
                 .await?
         }

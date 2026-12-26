@@ -14,14 +14,24 @@
     "controller": {
       "bound_service_account_names": "controller",
       "bound_service_account_namespaces": "aiforall-local-apparatus",
-      "policies": "local-full-transit-verify",
-      "ttl": "15m"
+      "audience": "openbao-controller",
+      "token_policies": "local-full-transit-verify",
+      "token_no_default_policy": true,
+      "token_type": "service",
+      "token_ttl": "15m",
+      "token_max_ttl": "15m",
+      "token_explicit_max_ttl": "15m"
     },
     "admit-sign": {
       "bound_service_account_names": "admit-sign",
       "bound_service_account_namespaces": "aiforall-local-apparatus",
-      "policies": "local-full-transit-sign",
-      "ttl": "15m"
+      "audience": "openbao-admit-sign",
+      "token_policies": "local-full-transit-sign",
+      "token_no_default_policy": true,
+      "token_type": "service",
+      "token_ttl": "15m",
+      "token_max_ttl": "15m",
+      "token_explicit_max_ttl": "15m"
     },
     "lazaret": {
       "bound_service_account_names": "lazaret",

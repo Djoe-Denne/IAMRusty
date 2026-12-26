@@ -107,6 +107,7 @@ impl HttpIdpConnector {
         validate_connector_url(&base_url, mode)
             .map_err(|message| DomainError::OAuth2Error(message.to_string()))?;
         let mut builder = reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none());
@@ -217,8 +218,8 @@ impl HttpIdpConnector {
 ///
 /// Rejects non-UTF-8 bytes, missing/invalid CERTIFICATE guard lines, empty
 /// bodies, and any PEM the platform parser itself rejects.
-pub fn parse_certificate_pem(pem: &[u8]) -> Result<reqwest::Certificate, DomainError> {
-    let text = std::str::from_utf8(pem)
+pub fn parse_certificate_pem(pem_bytes: &[u8]) -> Result<reqwest::Certificate, DomainError> {
+    let text = std::str::from_utf8(pem_bytes)
         .map_err(|_| DomainError::OAuth2Error("CA PEM is not UTF-8".to_string()))?;
     let trimmed = text.trim();
     let body = trimmed
@@ -230,8 +231,19 @@ pub fn parse_certificate_pem(pem: &[u8]) -> Result<reqwest::Certificate, DomainE
     if body.trim().is_empty() {
         return Err(DomainError::OAuth2Error("CA PEM body is empty".to_string()));
     }
-    reqwest::Certificate::from_pem(pem)
-        .map_err(|_| DomainError::OAuth2Error("CA PEM rejected by the platform parser".into()))
+    let parsed = pem::parse(pem_bytes)
+        .map_err(|_| DomainError::OAuth2Error("CA PEM base64 decoding failed".to_string()))?;
+    if parsed.tag() != "CERTIFICATE" || parsed.contents().is_empty() {
+        return Err(DomainError::OAuth2Error(
+            "CA PEM must be a non-empty CERTIFICATE PEM block".to_string(),
+        ));
+    }
+    let mut store = rustls::RootCertStore::empty();
+    store
+        .add(rustls::pki_types::CertificateDer::from(parsed.contents()))
+        .map_err(|_| DomainError::OAuth2Error("CA PEM rejected by the X.509 parser".into()))?;
+    reqwest::Certificate::from_der(parsed.contents())
+        .map_err(|_| DomainError::OAuth2Error("CA PEM rejected by the TLS parser".into()))
 }
 
 #[async_trait]

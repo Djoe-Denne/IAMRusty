@@ -16,12 +16,11 @@ async function mockVerification(page: Page, expired: boolean) {
     const url = new URL(request.url());
     expect(await request.headerValue("authorization"), "Verification must not transport platform credentials").toBeNull();
     if (url.pathname === "/iam/api/auth/verify") {
-      expect(request.method()).toBe("GET");
-      expect([...url.searchParams.keys()].sort()).toEqual(["email", "token"]);
-      expect(url.searchParams.get("email")).toBe(email);
-      expect(url.searchParams.get("token")).toBe(token);
+      expect(request.method()).toBe("POST");
+      expect(url.search, "Verification token must never be transmitted in request URL query").toBe("");
+      expect(request.postDataJSON()).toEqual({ email, token });
       calls.verify += 1;
-      // Pinned sources: auth.rs verify_email; error.rs verification_failed;
+      // Pinned sources: auth.rs verify_email_post; error.rs verification_failed;
       // rustycog-http ErrorDetails serializes error_code, message and status.
       await route.fulfill(expired ? {
         status: 400,

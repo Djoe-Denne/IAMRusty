@@ -1,0 +1,20 @@
+[package]
+name = "security-invariants"
+publish = false
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Shared compiled security invariants across oodhive services and workers"
+
+[features]
+default = []
+http = ["dep:axum", "dep:rustycog"]
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true, optional = true }
+rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"], optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

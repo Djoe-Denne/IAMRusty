@@ -18,6 +18,10 @@ spec:
   activeDeadlineSeconds: 150
   # No TTL: preserve ambiguous native results for explicit operator recovery.
   template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: openfga-{{ $job.name }}
+        app.kubernetes.io/part-of: aiforall
     spec:
       automountServiceAccountToken: false
       restartPolicy: Never
@@ -37,6 +41,11 @@ spec:
           env:
             - name: FGA_API_URL
               value: https://openfga.{{ $.Release.Namespace }}.svc.cluster.local:8080
+            - name: FGA_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.openfga.authSecret }}
+                  key: token
             - name: SSL_CERT_FILE
               value: /ca/ca.crt
             - name: NO_COLOR

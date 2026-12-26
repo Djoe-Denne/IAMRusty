@@ -1,5 +1,6 @@
 [package]
 name = "work-connect-service"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

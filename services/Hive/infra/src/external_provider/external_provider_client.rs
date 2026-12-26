@@ -30,7 +30,27 @@ impl HttpExternalProviderClient {
         timeout_seconds: u64,
         _max_retries: u32,
     ) -> Result<Self, DomainError> {
+        let parsed = reqwest::Url::parse(base_url.as_ref().trim()).map_err(|_| {
+            DomainError::external_service_error(
+                "external_provider_service",
+                "invalid external provider base URL",
+            )
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(DomainError::external_service_error(
+                "external_provider_service",
+                "external provider base URL must be a plain HTTP(S) origin",
+            ));
+        }
         let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .min_tls_version(reqwest::tls::Version::TLS_1_2)
             .timeout(Duration::from_secs(timeout_seconds))
             .user_agent("Hive/1.0")
             .build()
@@ -88,27 +108,21 @@ impl HttpExternalProviderClient {
             DomainError::external_service_error("external_provider_service", &e.to_string())
         })?;
 
-        debug!(
-            "External provider service response: status={}, body={}",
-            status, response_text
-        );
+        debug!("External provider service response: status={}", status);
 
         if !status.is_success() {
-            error!(
-                "External provider service error: status={}, body={}",
-                status, response_text
-            );
+            error!("External provider service error: status={}", status);
             return Err(DomainError::external_service_error(
                 "external_provider_service",
-                &format!("HTTP {status}: {response_text}"),
+                &format!("HTTP {status}"),
             ));
         }
 
-        serde_json::from_str(&response_text).map_err(|e| {
-            error!("Failed to parse response: {}, body: {}", e, response_text);
+        serde_json::from_str(&response_text).map_err(|_| {
+            error!("Failed to parse external provider JSON response");
             DomainError::external_service_error(
                 "external_provider_service",
-                &format!("Invalid JSON response: {e}"),
+                "Invalid JSON response",
             )
         })
     }
@@ -119,7 +133,7 @@ impl HttpExternalProviderClient {
         T: serde::de::DeserializeOwned,
     {
         let url = format!("{}/{}", self.base_url, endpoint.trim_start_matches('/'));
-        debug!("Making POST request to: {} with body: {}", url, body);
+        debug!(endpoint = %endpoint, "Making POST request to external provider service");
 
         let response = self
             .client
@@ -128,9 +142,12 @@ impl HttpExternalProviderClient {
             .json(body)
             .send()
             .await
-            .map_err(|e| {
-                error!("Failed to make POST request: {}", e);
-                DomainError::external_service_error("external_provider_service", &e.to_string())
+            .map_err(|_| {
+                error!(endpoint = %endpoint, "Failed to make POST request to external provider");
+                DomainError::external_service_error(
+                    "external_provider_service",
+                    "External provider request failed",
+                )
             })?;
 
         self.handle_response(response).await
@@ -271,5 +288,95 @@ impl ExternalProviderClient for HttpExternalProviderClient {
                     "Invalid response format for membership check",
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod client_hardening_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn rejects_non_origin_urls_and_accepts_plain_http_or_https() {
+        for bad in [
+            "not-a-url",
+            "ftp://provider.example",
+            "https://user:pass@provider.example",
+            "https://provider.example?leak=1",
+            "https://provider.example#frag",
+        ] {
+            assert!(
+                HttpExternalProviderClient::new(bad, None, 5, 0).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+        let cfg = ExternalProviderServiceConfig {
+            base_url: "https://provider.example/".into(),
+            api_key: Some("secret-token".into()),
+            timeout_seconds: 5,
+            max_retries: 0,
+        };
+        let client = HttpExternalProviderClient::from_config(&cfg).expect("valid config");
+        assert_eq!(client.base_url, "https://provider.example");
+    }
+
+    #[tokio::test]
+    async fn disables_redirects_and_redacts_upstream_error_bodies() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/connection/test"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"connected": true})),
+            )
+            .mount(&server)
+            .await;
+        let client =
+            HttpExternalProviderClient::new(server.uri(), Some("k".into()), 5, 0).expect("client");
+        assert!(client
+            .test_connection("github", &serde_json::json!({}))
+            .await
+            .expect("connected"));
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/config/validate"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "http://169.254.169.254/latest/meta-data"),
+            )
+            .mount(&server)
+            .await;
+        let redirect_err = client
+            .validate_config("github", &serde_json::json!({}))
+            .await
+            .expect_err("redirect must not be followed");
+        assert!(redirect_err.to_string().contains("302"));
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/config/validate"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("SUPER_SECRET_TOKEN_12345"))
+            .mount(&server)
+            .await;
+        let err = client
+            .validate_config("github", &serde_json::json!({}))
+            .await
+            .expect_err("500 error");
+        let msg = err.to_string();
+        assert!(msg.contains("500"));
+        assert!(!msg.contains("SUPER_SECRET_TOKEN_12345"));
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/config/validate"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&server)
+            .await;
+        let json_err = client
+            .validate_config("github", &serde_json::json!({}))
+            .await
+            .expect_err("invalid json");
+        assert!(json_err.to_string().contains("Invalid JSON"));
     }
 }

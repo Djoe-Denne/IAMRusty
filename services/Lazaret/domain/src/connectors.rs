@@ -110,7 +110,8 @@ impl ConnectorRegistry {
 
     /// Verify that `binding_id` is authorized to inject `secret_path` into connector `name`.
     ///
-    /// Allows `bindings/{binding_id}/...` or an operator-allowlisted path/prefix on this connector.
+    /// Allows connector-scoped binding secrets (`bindings/{binding_id}/connectors/{name}/...`)
+    /// or an operator-allowlisted path/prefix explicitly bound to this connector.
     ///
     /// # Errors
     ///
@@ -123,7 +124,7 @@ impl ConnectorRegistry {
         secret_path: &str,
     ) -> Result<(), ConnectorError> {
         let rule = self.lookup_entry(name)?;
-        if is_binding_scoped_secret(binding_id, secret_path) {
+        if is_connector_binding_secret(binding_id, name, secret_path) {
             return Ok(());
         }
         if rule
@@ -229,16 +230,30 @@ pub trait ConnectorProxy: Send + Sync {
     /// Returns [`ConnectorError::Rejected`] when `secret_path` is not authorized.
     fn authorize_secret(
         &self,
-        _name: &str,
+        name: &str,
         binding_id: &str,
         secret_path: &str,
     ) -> Result<(), ConnectorError> {
-        if is_binding_scoped_secret(binding_id, secret_path) {
+        if is_connector_binding_secret(binding_id, name, secret_path) {
             Ok(())
         } else {
             Err(ConnectorError::Rejected)
         }
     }
+}
+
+fn is_connector_binding_secret(binding_id: &str, connector_name: &str, secret_path: &str) -> bool {
+    if !is_binding_scoped_secret(binding_id, secret_path)
+        || connector_name.is_empty()
+        || connector_name.contains('/')
+        || connector_name.contains("..")
+    {
+        return false;
+    }
+    let prefix = format!("bindings/{binding_id}/connectors/{connector_name}/");
+    secret_path
+        .strip_prefix(&prefix)
+        .is_some_and(|rest| !rest.is_empty())
 }
 
 #[cfg(test)]
@@ -311,13 +326,35 @@ mod tests {
             ),
         ]);
 
-        // Own binding secret is allowed on any admitted connector.
+        // Own binding secret MUST be scoped to the specific target connector.
         assert!(registry
-            .authorize_secret("billing", "binding-a", "bindings/binding-a/stripe")
+            .authorize_secret(
+                "billing",
+                "binding-a",
+                "bindings/binding-a/connectors/billing/stripe"
+            )
             .is_ok());
+        // Cross-connector confusion for the same binding is strictly rejected.
+        assert_eq!(
+            registry.authorize_secret(
+                "docs",
+                "binding-a",
+                "bindings/binding-a/connectors/billing/stripe"
+            ),
+            Err(ConnectorError::Rejected)
+        );
+        // Unscoped binding-wide secret is strictly rejected.
+        assert_eq!(
+            registry.authorize_secret("billing", "binding-a", "bindings/binding-a/stripe"),
+            Err(ConnectorError::Rejected)
+        );
         // Cross-binding secret is strictly rejected.
         assert_eq!(
-            registry.authorize_secret("billing", "binding-a", "bindings/binding-b/stripe"),
+            registry.authorize_secret(
+                "billing",
+                "binding-a",
+                "bindings/binding-b/connectors/billing/stripe"
+            ),
             Err(ConnectorError::Rejected)
         );
         // Connector-allowlisted path/prefix works ONLY on the connector that declared it.
@@ -340,7 +377,11 @@ mod tests {
             Err(ConnectorError::Rejected)
         );
         assert_eq!(
-            registry.authorize_secret("unknown", "binding-a", "bindings/binding-a/stripe"),
+            registry.authorize_secret(
+                "unknown",
+                "binding-a",
+                "bindings/binding-a/connectors/unknown/stripe"
+            ),
             Err(ConnectorError::Unknown)
         );
 
@@ -349,9 +390,18 @@ mod tests {
             &proxy,
             "docs",
             "binding-a",
-            "bindings/binding-a/key",
+            "bindings/binding-a/connectors/docs/key",
         )
         .is_ok());
+        assert_eq!(
+            super::ConnectorProxy::authorize_secret(
+                &proxy,
+                "docs",
+                "binding-a",
+                "bindings/binding-a/connectors/billing/key",
+            ),
+            Err(ConnectorError::Rejected)
+        );
         assert_eq!(
             super::ConnectorProxy::authorize_secret(&proxy, "docs", "binding-a", "ops/token"),
             Err(ConnectorError::Rejected)

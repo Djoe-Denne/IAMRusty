@@ -143,7 +143,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: migrate
-          image: openfga/openfga:v1.8.5@sha256:d023be1d5b75df633c1efa6ab6b86748e77b05d5e78d0f40973a5e47d4264ce7
+          image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {cpu: "1", memory: 256Mi}
@@ -166,7 +166,7 @@ spec:
               type: RuntimeDefault
       containers:
         - name: openfga
-          image: openfga/openfga:v1.8.5@sha256:d023be1d5b75df633c1efa6ab6b86748e77b05d5e78d0f40973a5e47d4264ce7
+          image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {cpu: "1", memory: 256Mi}
@@ -179,6 +179,11 @@ spec:
               value: postgres://postgres:postgres@postgres:5432/openfga_dev?sslmode=disable
             - name: OPENFGA_PLAYGROUND_ENABLED
               value: "false"
+            - name: OPENFGA_AUTHN_METHOD
+              value: preshared
+            - name: OPENFGA_AUTHN_PRESHARED_KEYS
+              valueFrom:
+                secretKeyRef: {name: openfga-authn, key: keys}
           ports:
             - name: http
               containerPort: 8080
@@ -268,6 +273,8 @@ spec:
               value: postgres://postgres:postgres@postgres:5432/iam_dev
             - name: IAM_INTERNAL_SERVICE_TOKEN
               value: iam-internal-dev-token
+            - name: IAM_SERVER__PORT
+              value: "0"
             - name: IAM_SERVER__TLS_REQUIRE_CLIENT_CERT
               value: "true"
             - name: IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN
@@ -429,6 +436,8 @@ spec:
               value: iam-internal-dev-token
             - name: HIVE_IAM_SERVICE__BASE_URL
               value: https://iam.aiforall-platform.svc.cluster.local:8443
+            - name: HIVE_SERVER__PORT
+              value: "0"
             - name: HIVE_SERVER__TLS_REQUIRE_CLIENT_CERT
               value: "true"
             - name: HIVE_AUTH__MESH__TRUSTED_GATEWAY_SAN
@@ -441,6 +450,9 @@ spec:
               value: ""
             - name: HIVE_OPENFGA__AUTHORIZATION_MODEL_ID
               value: ""
+            - name: HIVE_OPENFGA__API_TOKEN
+              valueFrom:
+                secretKeyRef: {name: openfga-authn, key: token}
           ports:
             - name: https
               containerPort: 8443
@@ -548,8 +560,13 @@ spec:
               value: development
             - name: DATABASE_URL
               value: postgres://postgres:postgres@postgres:5432/telegraph_dev
+            - name: TELEGRAPH_SERVER__PORT
+              value: "0"
             - name: TELEGRAPH_SERVER__TLS_REQUIRE_CLIENT_CERT
               value: "true"
+            - name: TELEGRAPH_OPENFGA__API_TOKEN
+              valueFrom:
+                secretKeyRef: {name: openfga-authn, key: token}
             - name: TELEGRAPH_AUTH__MESH__TRUSTED_GATEWAY_SAN
               value: envoy-mesh
             - name: TELEGRAPH_AUTH__JWT__JWKS_URL
@@ -665,8 +682,13 @@ spec:
               value: postgres://postgres:postgres@postgres:5432/manifesto_dev
             - name: MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__HS256_SECRET
               value: manifesto-grant-snapshot-dev-hs256
+            - name: MANIFESTO_SERVER__PORT
+              value: "0"
             - name: MANIFESTO_SERVER__TLS_REQUIRE_CLIENT_CERT
               value: "true"
+            - name: MANIFESTO_OPENFGA__API_TOKEN
+              valueFrom:
+                secretKeyRef: {name: openfga-authn, key: token}
             - name: MANIFESTO_AUTH__MESH__TRUSTED_GATEWAY_SAN
               value: envoy-mesh
             - name: MANIFESTO_AUTH__JWT__JWKS_URL

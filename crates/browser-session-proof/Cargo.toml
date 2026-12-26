@@ -1,5 +1,6 @@
 [package]
 name = "browser-session-proof"
+publish = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -15,6 +16,7 @@ postgres-replay = ["dep:sqlx", "dep:tokio"]
 [dependencies]
 base64 = { workspace = true }
 chrono = { workspace = true }
+security-invariants = { workspace = true }
 hmac = { workspace = true }
 jsonwebtoken = { workspace = true }
 rand = { workspace = true }

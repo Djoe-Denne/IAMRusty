@@ -487,13 +487,7 @@ fn allow_insecure_for_env_with_opt_in(
     in_kubernetes: bool,
     explicit_opt_in: bool,
 ) -> bool {
-    let Some(env) = run_env.map(str::trim).filter(|e| !e.is_empty()) else {
-        return false;
-    };
-    let is_local = env.eq_ignore_ascii_case("development")
-        || env.eq_ignore_ascii_case("dev")
-        || env.eq_ignore_ascii_case("test")
-        || env.eq_ignore_ascii_case("local");
+    let is_local = !security_invariants::is_hardened_runtime(run_env);
     is_local && (!in_kubernetes || explicit_opt_in)
 }
 

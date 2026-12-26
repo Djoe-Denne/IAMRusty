@@ -247,6 +247,18 @@ impl LoginUseCase for StepUpLoginStub {
             LoginOutcome::BackendError => Err(LoginError::AuthServiceError("down".into())),
         }
     }
+    async fn prepare_browser_password_for_user(
+        &self,
+        expected_user_id: Uuid,
+        email: &str,
+        password: &str,
+    ) -> Result<PreparedPasswordAuthentication, LoginError> {
+        let prepared = self.prepare_browser_password(email, password).await?;
+        if prepared.user_id != expected_user_id {
+            return Err(LoginError::InvalidCredentials);
+        }
+        Ok(prepared)
+    }
     async fn totp_status(&self, _: Uuid) -> Result<TotpStatus, TotpError> {
         Err(TotpError::Unavailable)
     }
@@ -295,7 +307,14 @@ async fn step_up_totp_and_password_delegate_and_map_login_errors() {
     );
     assert_eq!(
         ok_uc
-            .step_up_password("ref", "proof", "u@example.invalid", "secret", true)
+            .step_up_password(
+                "ref",
+                "proof",
+                "u@example.invalid",
+                "secret",
+                true,
+                || async { Ok(()) }
+            )
             .await
             .expect("password ok"),
         now
@@ -318,9 +337,21 @@ async fn step_up_totp_and_password_delegate_and_map_login_errors() {
     );
     assert!(matches!(
         err_auth
-            .step_up_password("ref", "proof", "u@example.invalid", "pw", false)
+            .step_up_password("ref", "proof", "u@example.invalid", "pw", false, || async {
+                Ok(())
+            })
             .await,
         Err(BrowserSessionError::SessionUnavailable)
+    ));
+
+    let err_throttled = mk(Ok(now), Ok((uid, None)), LoginOutcome::Ok(uid));
+    assert!(matches!(
+        err_throttled
+            .step_up_password("ref", "proof", "u@example.invalid", "pw", false, || async {
+                Err::<(), _>(BrowserSessionError::Throttled)
+            })
+            .await,
+        Err(BrowserSessionError::Throttled)
     ));
 
     for (outcome, expect_invalid) in [
@@ -330,7 +361,9 @@ async fn step_up_totp_and_password_delegate_and_map_login_errors() {
     ] {
         let uc = mk(Ok(now), Ok((uid, None)), outcome);
         let res = uc
-            .step_up_password("ref", "proof", "u@example.invalid", "pw", false)
+            .step_up_password("ref", "proof", "u@example.invalid", "pw", false, || async {
+                Ok(())
+            })
             .await;
         if expect_invalid {
             assert!(matches!(res, Err(BrowserSessionError::InvalidCredentials)));
@@ -338,4 +371,44 @@ async fn step_up_totp_and_password_delegate_and_map_login_errors() {
             assert!(matches!(res, Err(BrowserSessionError::Unavailable)));
         }
     }
+}
+
+struct MinimalLoginUseCase;
+
+#[async_trait::async_trait]
+impl LoginUseCase for MinimalLoginUseCase {
+    async fn signup(&self, _: SignupRequest) -> Result<String, LoginError> {
+        Err(LoginError::AuthServiceError("unused".into()))
+    }
+    async fn totp_status(&self, _: Uuid) -> Result<TotpStatus, TotpError> {
+        Err(TotpError::Unavailable)
+    }
+    async fn begin_totp(&self, _: Uuid) -> Result<TotpEnrollment, TotpError> {
+        Err(TotpError::Unavailable)
+    }
+    async fn confirm_totp(&self, _: Uuid, _: Uuid, _: &str, _: &str) -> Result<String, TotpError> {
+        Err(TotpError::Unavailable)
+    }
+    async fn cancel_totp(&self, _: Uuid, _: Uuid) -> Result<(), TotpError> {
+        Err(TotpError::Unavailable)
+    }
+    async fn verify_email(&self, _: VerifyEmailRequest) -> Result<VerifyEmailResponse, LoginError> {
+        Err(LoginError::AuthServiceError("unused".into()))
+    }
+    async fn resend_verification_email(
+        &self,
+        _: ResendVerificationEmailRequest,
+    ) -> Result<ResendVerificationEmailResponse, LoginError> {
+        Err(LoginError::AuthServiceError("unused".into()))
+    }
+}
+
+#[tokio::test]
+async fn default_prepare_browser_password_for_user_fails_closed() {
+    let uc = MinimalLoginUseCase;
+    assert!(matches!(
+        uc.prepare_browser_password_for_user(Uuid::new_v4(), "a@b.c", "pw")
+            .await,
+        Err(LoginError::AuthServiceError(_))
+    ));
 }
