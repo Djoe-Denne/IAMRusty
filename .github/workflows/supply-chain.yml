@@ -60,6 +60,8 @@ jobs:
     name: Audit Rust supply chain (cargo-deny, cargo-audit, architecture invariants)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     permissions:
       contents: read
     steps:
