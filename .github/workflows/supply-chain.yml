@@ -69,13 +69,13 @@ jobs:
           persist-credentials: false
       - uses: taiki-e/install-action@72f835688cb6c15903b796f704b01e652a2b8835 # install-action
         with:
-          tool: cargo-deny,cargo-audit
+          tool: cargo-deny@0.22.3,cargo-audit@0.22.2
       - name: Run cargo-deny (advisories, bans, licenses, sources)
         run: cargo deny check advisories bans licenses sources
       - name: Run cargo-audit on workspace and web runtime lockfiles
         run: |
-          cargo audit --file Cargo.lock
-          cargo audit --file runtime/web/Cargo.lock
+          cargo audit --db "${RUNNER_TEMP}/cargo-audit-db" --file Cargo.lock
+          cargo audit --db "${RUNNER_TEMP}/cargo-audit-db" --file runtime/web/Cargo.lock
       - name: Run compiled security and orphan-artifact architecture checks
         run: cargo run --locked --manifest-path ops/architecture-check/Cargo.toml
 
@@ -90,6 +90,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
       - name: Install PyYAML for pinned image extraction
         run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
       - name: Scan pinned Redis and OpenFGA images for fixed HIGH/CRITICAL CVEs

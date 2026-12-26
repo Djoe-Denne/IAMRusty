@@ -370,7 +370,19 @@ async fn write_member_can_flip_private_internal_but_not_public() {
     assert_eq!(added.status(), StatusCode::CREATED);
     grant_write(&openfga, writer_id, project_id).await;
 
-    put_visibility(&client, &base_url, &writer_jwt, project_id, "internal").await;
+    let internal_resp = client
+        .put(format!("{base_url}/api/projects/{project_id}"))
+        .browser_session(&writer_jwt)
+        .header("Content-Type", "application/json")
+        .json(&json!({ "visibility": "internal" }))
+        .send()
+        .await
+        .expect("PUT internal");
+    assert_eq!(
+        internal_resp.status(),
+        StatusCode::FORBIDDEN,
+        "write-only member must not widen private project visibility to internal"
+    );
 
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
@@ -382,6 +394,8 @@ async fn write_member_can_flip_private_internal_but_not_public() {
         .expect("PUT public");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(!has_public_wildcard(&openfga, project_id).await);
+
+    put_visibility(&client, &base_url, &owner_jwt, project_id, "internal").await;
 }
 
 #[tokio::test]
