@@ -40,7 +40,7 @@
     "sentinel":     {"uid": 1000},
     "ext-authz":    {"uid": 65534, "port": 8090, "path": "/check", "mtls": true, "status": 405},
     "monolith":     {"uid": 65534, "port": 8443, "path": "/ready", "mtls": false, "service": "oodhive-monolith"},
-    "web":          {"uid": 1000, "port": 8085, "path": "/_web/health"},
+    "web":          {"uid": 1000, "port": 8085, "path": "/_web/health", "mtls": true},
     "iam-migration":       {"uid": 1000, "job": true},
     "hive-migration":      {"uid": 1000, "job": true},
     "telegraph-migration": {"uid": 1000, "job": true},

@@ -22,7 +22,7 @@ pub async fn start_owned_http(
     if !config.tls_enabled && config.port == 0 {
         config.port = config.actual_port();
     }
-    rustycog::http::start_router_owned(router, config).await
+    security_invariants::start_hardened_router_owned(router, config).await
 }
 
 /// Abort every owned parent if the supervising future itself is cancelled.
@@ -401,7 +401,7 @@ mod tests {
                 }
             }),
         );
-        let mut http = rustycog::http::start_router_owned(
+        let mut http = security_invariants::start_hardened_router_owned(
             router,
             rustycog::config::ServerConfig {
                 host: "127.0.0.1".into(),

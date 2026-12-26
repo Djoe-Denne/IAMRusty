@@ -8,7 +8,7 @@ description = "Telegraph setup layer"
 license.workspace = true
 
 [dependencies]
-security-invariants = { workspace = true }
+security-invariants = { workspace = true, features = ["http"] }
 # Internal crates
 telegraph-domain = { path = "../domain" }
 telegraph-application = { path = "../application" }

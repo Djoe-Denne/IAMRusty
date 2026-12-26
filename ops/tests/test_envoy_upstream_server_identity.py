@@ -212,6 +212,22 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                         ]["patterns"]
                     }
                     self.assertIn("x-principal-step-up-verified-at", upstream_patterns, label)
+                    verify_routes = [
+                        r for r in routes[:iam_catchall_idx]
+                        if (
+                            r.get("match", {}).get("path") == "/iam/api/auth/verify"
+                            or re.fullmatch(
+                                r.get("match", {}).get("safe_regex", {}).get("regex", ""),
+                                "/iam/api/auth/verify",
+                            )
+                        )
+                    ]
+                    self.assertEqual(len(verify_routes), 1, f"{label} must expose single POST /iam/api/auth/verify")
+                    self.assertEqual(
+                        verify_routes[0]["match"]["headers"],
+                        [{"name": ":method", "string_match": {"exact": "POST"}}],
+                        f"{label} must restrict /iam/api/auth/verify to POST only (F-8)",
+                    )
 
     def test_kind_mesh_deployments_enforce_readonly_root_filesystem(self):
         for rel in (
@@ -256,6 +272,10 @@ class UpstreamServerIdentityTests(unittest.TestCase):
         ]
         self.assertNotIn("allow-mesh-e2e-apk", {np["metadata"]["name"] for np in nps})
         gw_np = next(np for np in nps if np["metadata"]["name"] == "allow-mesh-gateway")
+        self.assertEqual(
+            gw_np["spec"]["podSelector"],
+            {"matchLabels": {"app.kubernetes.io/name": "envoy-mesh"}},
+        )
         platform_rule = next(
             r for r in gw_np["spec"]["egress"]
             if any(
@@ -264,7 +284,21 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                 for t in r.get("to", [])
             )
         )
-        self.assertNotIn(8080, {p["port"] for p in platform_rule["ports"]})
+        self.assertEqual({p["port"] for p in platform_rule["ports"]}, {8443})
+        ext_np = next(np for np in nps if np["metadata"]["name"] == "allow-mesh-ext-authz")
+        self.assertEqual(
+            ext_np["spec"]["podSelector"],
+            {"matchLabels": {"app.kubernetes.io/name": "ext-authz"}},
+        )
+        pg_rules = [
+            r for r in ext_np["spec"]["egress"]
+            if any(p["port"] == 5432 for p in r.get("ports", []))
+        ]
+        self.assertEqual(len(pg_rules), 1)
+        self.assertEqual(
+            pg_rules[0]["to"][0]["podSelector"],
+            {"matchLabels": {"app.kubernetes.io/name": "postgres"}},
+        )
 
 if __name__ == "__main__":
     unittest.main()

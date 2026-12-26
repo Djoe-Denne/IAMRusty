@@ -19,6 +19,7 @@ spec:
       labels: {app.kubernetes.io/name: localstack, aiforall.dev/kind-minimal: "true"}
     spec:
       automountServiceAccountToken: false
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: localstack
           image: {{ .Values.localstack.image | quote }}
@@ -76,6 +77,7 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: initialize
           image: {{ .Values.localstack.image | quote }}

@@ -112,7 +112,7 @@ static_resources:
                           typed_per_filter_config: *public_route
                         - match:
                             path: /iam/api/auth/verify
-                            headers: [{name: ':method', string_match: {exact: GET}}]
+                            headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:

@@ -1,5 +1,5 @@
 # Kyverno admission policies enforcing keyless GitHub OIDC Cosign digest signatures,
-# SBOM attestation, and shell-free distroless:nonroot runtime immutability
+# SPDX SBOM attestation, and shell-free distroless:nonroot runtime immutability
 # (STORY-040.04 E1 / ADR 0511 Pillar 7).
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
@@ -39,7 +39,7 @@ spec:
             - count: 1
               entries:
                 - keyless:
-                    subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/k6-images.yml@refs/heads/master"
+                    subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/master"
                     issuer: "https://token.actions.githubusercontent.com"
                     rekor:
                       url: "https://rekor.sigstore.dev"
@@ -49,7 +49,7 @@ spec:
                 - count: 1
                   entries:
                     - keyless:
-                        subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/k6-images.yml@refs/heads/master"
+                        subject: "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/master"
                         issuer: "https://token.actions.githubusercontent.com"
                         rekor:
                           url: "https://rekor.sigstore.dev"
@@ -85,7 +85,6 @@ spec:
         message: "Production oodhive pods must run non-root with readOnlyRootFilesystem=true, allowPrivilegeEscalation=false, capabilities.drop=[ALL], and RuntimeDefault seccomp."
         pattern:
           spec:
-            automountServiceAccountToken: false
             securityContext:
               runAsNonRoot: true
               seccompProfile:
@@ -114,6 +113,49 @@ spec:
                   capabilities:
                     drop:
                       - ALL
+    - name: disable-serviceaccount-automount
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - aiforall-platform
+                - aiforall-gateway
+                - aiforall-apparatus
+                - aiforall-plugins
+                - apparatus-plugins
+                - aiforall-data
+                - aiforall-secrets
+      exclude:
+        any:
+          # Only OpenBao (TokenReview) and apparatus-operator (CRD/Pod reconciliation)
+          # legitimately communicate with the Kubernetes API server.
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - aiforall-secrets
+              selector:
+                matchLabels:
+                  app.kubernetes.io/name: openbao
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - aiforall-apparatus
+              selector:
+                matchExpressions:
+                  - key: app.kubernetes.io/name
+                    operator: In
+                    values:
+                      - apparatus-controller
+                      - apparatus-admit-sign
+      validate:
+        message: "Workload pods must disable automountServiceAccountToken unless explicitly allowlisted for Kubernetes API access."
+        pattern:
+          spec:
+            automountServiceAccountToken: false
     - name: deny-unapproved-image-registries
       match:
         any:
@@ -129,15 +171,15 @@ spec:
                 - aiforall-data
                 - aiforall-secrets
       validate:
-        message: "All pod, init, and ephemeral container images must come from approved digest-pinned registries (ghcr.io/djoe-denne/*, envoyproxy/envoy:*@sha256:*, or registry.k8s.io/pause:*@sha256:*) so Cosign verification cannot be bypassed."
+        message: "All pod, init, and ephemeral container images must come from approved digest-pinned registries so Cosign and digest verification cannot be bypassed."
         pattern:
           spec:
             containers:
-              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
+              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | postgres:*@sha256:* | redis:*@sha256:* | openfga/openfga:*@sha256:* | openfga/cli:*@sha256:* | openbao/openbao:*@sha256:* | ghcr.io/project-zot/zot:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
             =(initContainers):
-              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
+              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | postgres:*@sha256:* | redis:*@sha256:* | openfga/openfga:*@sha256:* | openfga/cli:*@sha256:* | openbao/openbao:*@sha256:* | ghcr.io/project-zot/zot:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
             =(ephemeralContainers):
-              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
+              - image: "ghcr.io/djoe-denne/* | envoyproxy/envoy:*@sha256:* | postgres:*@sha256:* | redis:*@sha256:* | openfga/openfga:*@sha256:* | openfga/cli:*@sha256:* | openbao/openbao:*@sha256:* | ghcr.io/project-zot/zot:*@sha256:* | registry.k8s.io/pause:*@sha256:*"
     - name: require-plugin-sandbox-runtimeclass
       match:
         any:

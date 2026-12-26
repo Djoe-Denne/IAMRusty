@@ -6,10 +6,34 @@
 //! telemetry event and instructs the caller to require fresh step-up verification.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex, PoisonError,
+};
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
+
+/// Monotonic Prometheus counter backing `oodhive_iam_context_drift_step_up_total`
+/// (referenced by `ops/deploy/security/ids/tpm-controlplane-gate.yaml`).
+static CONTEXT_DRIFT_STEP_UP_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// Current total of mid-session privileged ASN/JA4 drift detections in this process.
+#[must_use]
+pub fn context_drift_step_up_total() -> u64 {
+    CONTEXT_DRIFT_STEP_UP_TOTAL.load(Ordering::Relaxed)
+}
+
+/// Render the Prometheus text exposition sample for `oodhive_iam_context_drift_step_up_total`.
+#[must_use]
+pub fn render_prometheus_metrics() -> String {
+    format!(
+        "# HELP oodhive_iam_context_drift_step_up_total Total privileged IAM sessions flagged for mid-session ASN/JA4 context drift.\n\
+         # TYPE oodhive_iam_context_drift_step_up_total counter\n\
+         oodhive_iam_context_drift_step_up_total {}\n",
+        context_drift_step_up_total()
+    )
+}
 
 /// Trusted gateway header carrying the client Autonomous System Number.
 pub const CLIENT_ASN_HEADER: &str = "x-oodhive-client-asn";
@@ -147,8 +171,11 @@ impl ContextDriftDetector {
             _ => DriftVerdict::Consistent,
         };
         if let DriftVerdict::RequireStepUp(reason) = verdict {
+            let total = CONTEXT_DRIFT_STEP_UP_TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
             tracing::warn!(
                 event = "context_drift_detected",
+                metric = "oodhive_iam_context_drift_step_up_total",
+                oodhive_iam_context_drift_step_up_total = total,
                 severity = "P1",
                 reason = reason.as_str(),
                 "Privileged session context drifted mid-session; requiring step-up re-verification"
@@ -289,6 +316,10 @@ mod tests {
         assert_eq!(
             detector.evaluate("sess-1", &asn_shift, t0 + Duration::from_secs(20)),
             DriftVerdict::RequireStepUp(DriftReason::AsnChanged)
+        );
+        assert!(super::context_drift_step_up_total() >= 1);
+        assert!(
+            super::render_prometheus_metrics().contains("oodhive_iam_context_drift_step_up_total")
         );
 
         let ja4_shift = SessionContextObservation {

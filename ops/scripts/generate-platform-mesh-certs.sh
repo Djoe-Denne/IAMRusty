@@ -227,6 +227,23 @@ issue_workload "ext-authz" "$CERTS" "DNS:ext-authz.aiforall-gateway.svc.cluster.
 issue_workload "web" "$CERTS" "DNS:web.aiforall-gateway.svc.cluster.local"
 issue_leaf "mesh-client"
 
+# Stage per-workload read-only directories containing only ca.crt and that
+# workload's own leaf pair (never ca.key or another workload's private key).
+stage_workload_dir() {
+  wname=$1
+  wdir="$CERTS/workloads/$wname"
+  mkdir -p "$wdir"
+  cp "$CERTS/ca.crt" "$wdir/ca.crt"
+  cp "$CERTS/$wname.crt" "$wdir/$wname.crt"
+  cp "$CERTS/$wname.key" "$wdir/$wname.key"
+  chmod 644 "$wdir/ca.crt" "$wdir/$wname.crt"
+  chmod 640 "$wdir/$wname.key"
+}
+
+for svc_leaf in iam-service hive-service telegraph-service manifesto-service oauth-connect-service ext-authz web envoy-mesh; do
+  stage_workload_dir "$svc_leaf"
+done
+
 # This volume is separate from the platform mesh directory, which other
 # services also mount. Only the IAM and Telegraph runtime group can read it.
 if [ -n "${RESET_DELIVERY_CAPABILITY_DIR:-}" ]; then

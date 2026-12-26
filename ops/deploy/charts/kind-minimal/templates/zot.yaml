@@ -27,7 +27,7 @@ spec:
       labels: {app.kubernetes.io/name: zot, aiforall.dev/kind-minimal: "true"}
     spec:
       automountServiceAccountToken: false
-      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, fsGroup: 65534}
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, fsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: zot
           image: {{ .Values.zot.image | quote }}
@@ -41,7 +41,7 @@ spec:
             - {name: config, mountPath: /etc/zot/htpasswd, subPath: htpasswd, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
             - {name: data, mountPath: /var/lib/zot}
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
       volumes:
         - {name: config, secret: {secretName: {{ .Values.zot.configSecret }}, defaultMode: 0440}}

@@ -117,6 +117,7 @@ spec:
         app.kubernetes.io/name: openbao
         app.kubernetes.io/component: secrets
         app.kubernetes.io/part-of: aiforall
+        aiforall.dev/kind-minimal: "true"
     spec:
       serviceAccountName: openbao
       securityContext:

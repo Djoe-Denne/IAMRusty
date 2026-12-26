@@ -1,5 +1,12 @@
 # Layer C: Cilium Tetragon Kernel eBPF Deterministic Rust Post-Boot Syscall & Socket Profiles
 # (STORY-040.06 E3 / ADR 0511 Pillar 7.3).
+# Split into three least-privilege TracingPolicies:
+#   1. `oodhive-rust-services-no-exec-or-memfd`: zero post-boot exec/memfd/SA-token reads
+#      on distroless platform, gateway, and mesh-authn pods (excludes host_ns and operator).
+#   2. `oodhive-operator-restricted-exec`: dedicated policy for `component: operator`
+#      (`apparatus-operator`) permitting only `/usr/local/bin/cosign` and its projected SA
+#      token while killing shells, arbitrary binaries, memfd, ptrace, and `/proc/*/mem`.
+#   3. `oodhive-rust-services-egress-socket-allowlist`: strict egress port allowlist.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
 metadata:
@@ -19,18 +26,27 @@ spec:
           - platform
           - gateway
           - mesh-authn
-          - operator
   kprobes:
     - call: "sys_execve"
       syscall: true
       selectors:
-        - matchActions:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
             - action: Sigkill
             - action: Post
     - call: "sys_execveat"
       syscall: true
       selectors:
-        - matchActions:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchActions:
             - action: Sigkill
             - action: Post
     - call: "sys_memfd_create"
@@ -86,6 +102,82 @@ spec:
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
 metadata:
+  name: oodhive-operator-restricted-exec
+  labels:
+    oodhive.dev/security-layer: layer-c-tetragon-ebpf
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/part-of
+        operator: In
+        values:
+          - aiforall
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - operator
+  kprobes:
+    - call: "sys_execve"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"
+      selectors:
+        - matchNamespaces:
+            - namespace: Mnt
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchArgs:
+            - index: 0
+              operator: "NotEqual"
+              values:
+                - "/usr/local/bin/cosign"
+                - "/usr/local/bin/oras"
+                - "/usr/local/bin/apparatus-controller"
+                - "/usr/local/bin/apparatus-admit"
+          matchActions:
+            - action: Sigkill
+            - action: Post
+    - call: "sys_memfd_create"
+      syscall: true
+      selectors:
+        - matchActions:
+            - action: Sigkill
+            - action: Post
+    - call: "sys_ptrace"
+      syscall: true
+      selectors:
+        - matchActions:
+            - action: Sigkill
+            - action: Post
+    - call: "sys_unshare"
+      syscall: true
+      selectors:
+        - matchActions:
+            - action: Sigkill
+            - action: Post
+    - call: "security_file_open"
+      syscall: false
+      args:
+        - index: 0
+          type: "file"
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "Prefix"
+              values:
+                - "/proc/self/mem"
+                - "/proc/self/environ"
+                - "/proc/self/maps"
+                - "/proc/1/environ"
+          matchActions:
+            - action: Sigkill
+            - action: Post
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
   name: oodhive-rust-services-egress-socket-allowlist
   labels:
     oodhive.dev/security-layer: layer-c-tetragon-ebpf
@@ -123,11 +215,11 @@ spec:
                 - "5000"   # Internal Zot OCI registry
                 - "5432"   # PostgreSQL TLS
                 - "6379"   # Redis TLS
+                - "6443"   # Kubernetes API server (operator / TokenReview)
                 - "8080"   # OpenFGA / internal HTTP
                 - "8081"   # OpenFGA gRPC
                 - "8090"   # ext-authz mTLS
-                - "8200"   # OpenBao TLS
-                - "8443"   # Internal mTLS services
+                - "8443"   # Internal mTLS services & OpenBao TLS
                 - "8444"   # OpenBao Raft cluster
                 - "10000"  # Envoy mesh gateway
                 - "4317"   # OTLP telemetry

@@ -1,4 +1,4 @@
-use std::{env, fs, io::BufReader, net::SocketAddr, path::Path, sync::Arc};
+use std::{env, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -9,10 +9,15 @@ use axum::{
     routing::{get, get_service},
 };
 use axum_server::tls_rustls::RustlsConfig;
-use rustls::{RootCertStore, ServerConfig as RustlsServerConfig, server::WebPkiClientVerifier};
+use rustls::{
+    RootCertStore, ServerConfig as RustlsServerConfig,
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _},
+    server::WebPkiClientVerifier,
+};
 use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
+    timeout::TimeoutLayer,
 };
 
 // Client-side navigation preserves the policy from the original entry document.
@@ -25,14 +30,20 @@ const WEB_CSP: &str = concat!(
     "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 );
 
-fn is_hardened_runtime(run_env: Option<&str>) -> bool {
-    let Some(env) = run_env.map(str::trim).filter(|v| !v.is_empty()) else {
-        return true;
-    };
-    !(env.eq_ignore_ascii_case("development")
-        || env.eq_ignore_ascii_case("dev")
-        || env.eq_ignore_ascii_case("test")
-        || env.eq_ignore_ascii_case("local"))
+struct WebTlsPolicy;
+
+impl WebTlsPolicy {
+    /// Fail-closed runtime environment classification matching
+    /// `crates/security-invariants::is_hardened_runtime`.
+    fn requires_mtls(run_env: Option<&str>) -> bool {
+        let Some(env) = run_env.map(str::trim).filter(|v| !v.is_empty()) else {
+            return true;
+        };
+        !(env.eq_ignore_ascii_case("development")
+            || env.eq_ignore_ascii_case("dev")
+            || env.eq_ignore_ascii_case("test")
+            || env.eq_ignore_ascii_case("local"))
+    }
 }
 
 fn load_mtls_config(
@@ -41,12 +52,10 @@ fn load_mtls_config(
     client_ca_path: &str,
 ) -> Result<RustlsConfig, Box<dyn std::error::Error>> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(fs::File::open(cert_path)?))
-        .collect::<Result<_, _>>()?;
-    let key = rustls_pemfile::private_key(&mut BufReader::new(fs::File::open(key_path)?))?
-        .ok_or("missing TLS private key in WEB_TLS_KEY_PATH")?;
+    let certs: Vec<_> = CertificateDer::pem_file_iter(cert_path)?.collect::<Result<_, _>>()?;
+    let key = PrivateKeyDer::from_pem_file(key_path)?;
     let mut roots = RootCertStore::empty();
-    for ca in rustls_pemfile::certs(&mut BufReader::new(fs::File::open(client_ca_path)?)) {
+    for ca in CertificateDer::pem_file_iter(client_ca_path)? {
         roots.add(ca?)?;
     }
     if roots.is_empty() {
@@ -136,10 +145,6 @@ fn routes(dist: &Path) -> Router {
             header::HeaderName::from_static("cross-origin-opener-policy"),
             HeaderValue::from_static("same-origin"),
         ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::HeaderName::from_static("cross-origin-resource-policy"),
-            HeaderValue::from_static("same-origin"),
-        ))
         .route_layer(middleware::from_fn(require_canonical_resource_path));
 
     let assets = Router::new()
@@ -161,6 +166,14 @@ fn routes(dist: &Path) -> Router {
         .merge(shell)
         .merge(assets)
         .route("/_web/health", get(|| async { "ok" }))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(15),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("same-origin"),
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
@@ -191,7 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .serve(app.into_make_service())
                 .await?;
         }
-        (None, None, None) if !is_hardened_runtime(env::var("RUN_ENV").ok().as_deref()) => {
+        (None, None, None) if !WebTlsPolicy::requires_mtls(env::var("RUN_ENV").ok().as_deref()) => {
             let listener = tokio::net::TcpListener::bind(address).await?;
             axum::serve(listener, app).await?;
         }
@@ -218,6 +231,7 @@ mod tests {
     fn assert_shell_policy(response: &Response, shell: bool) {
         let headers = response.headers();
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
         if shell {
             let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
             assert!(csp.split("; ").any(|rule| rule == "script-src 'self'"));
@@ -233,7 +247,6 @@ mod tests {
             assert!(!headers.contains_key("integrity-policy-report-only"));
             assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
             assert_eq!(headers["cross-origin-opener-policy"], "same-origin");
-            assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
         } else {
             assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
             assert!(!headers.contains_key(header::REFERRER_POLICY));
@@ -242,7 +255,6 @@ mod tests {
             assert!(!headers.contains_key("integrity-policy-report-only"));
             assert!(!headers.contains_key(header::X_FRAME_OPTIONS));
             assert!(!headers.contains_key("cross-origin-opener-policy"));
-            assert!(!headers.contains_key("cross-origin-resource-policy"));
         }
     }
 
@@ -338,11 +350,11 @@ mod tests {
 
     #[test]
     fn hardened_runtime_fails_closed_and_mtls_rejects_missing_files() {
-        assert!(is_hardened_runtime(None));
-        assert!(is_hardened_runtime(Some("")));
-        assert!(is_hardened_runtime(Some("production")));
-        assert!(!is_hardened_runtime(Some("development")));
-        assert!(!is_hardened_runtime(Some("test")));
+        assert!(WebTlsPolicy::requires_mtls(None));
+        assert!(WebTlsPolicy::requires_mtls(Some("")));
+        assert!(WebTlsPolicy::requires_mtls(Some("production")));
+        assert!(!WebTlsPolicy::requires_mtls(Some("development")));
+        assert!(!WebTlsPolicy::requires_mtls(Some("test")));
         assert!(load_mtls_config("missing.crt", "missing.key", "missing.ca").is_err());
     }
 }

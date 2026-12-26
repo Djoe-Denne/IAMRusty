@@ -4,7 +4,7 @@
 # slim-bookworm + apt cmake/clang/nasm : même runtime/deps que Dockerfile.controller.
 # rustc 1.94 (pas 1.89 J2) : Cargo.lock aws-sdk/smithy exige rustc >= 1.91.1.
 # Runtime debian:bookworm-slim inchangé (glibc aligné J2).
-FROM rust:1.94-slim-bookworm AS builder
+FROM rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release -p oodhive-monolith \
     && cp /usr/src/target/release/oodhive-monolith /tmp/oodhive-monolith
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

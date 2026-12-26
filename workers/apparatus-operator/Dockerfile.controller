@@ -3,7 +3,7 @@
 # Contexte de build = racine du workspace Cargo.
 # kube 4.2.0 exige rustc 1.89. slim (Debian testing) produit glibc 2.38+ ;
 # slim-bookworm aligne le runtime debian:bookworm-slim (Hive / Dockerfile.build).
-FROM rust:1.94-slim-bookworm AS builder
+FROM rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -30,21 +30,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p apparatus-operator --bin apparatus-controller --features controller,admit \
     && cp /usr/src/target/release/apparatus-controller /tmp/apparatus-controller
 
-# Cosign pin aligné sur workers/apparatus-operator/src/admit.rs (COSIGN_IMAGE) / Dockerfile.admit.
-# ORAS non requis sur le controller (verify seulement).
+# Cosign pin aligned with workers/apparatus-operator/src/admit.rs (COSIGN_IMAGE) / Dockerfile.admit.
 ARG COSIGN_VERSION=2.4.3
+ARG COSIGN_SHA256=caaad125acef1cb81d58dcdc454a1e429d09a750d1e9e2b3ed1aed8964454708
 RUN cd /tmp \
     && curl -fsSL "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64" \
       -o cosign-linux-amd64 \
-    && curl -fsSL "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign_checksums.txt" \
-      -o cosign_checksums.txt \
-    && grep -E '  cosign-linux-amd64$' cosign_checksums.txt > cosign.sha \
-    && test -s cosign.sha \
-    && sha256sum -c cosign.sha \
+    && printf '%s  cosign-linux-amd64\n' "${COSIGN_SHA256}" | sha256sum -c - \
     && mv cosign-linux-amd64 cosign \
     && chmod 0555 /tmp/cosign
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG SOURCE_REVISION=unattested
 ARG SDK_REVISION=unattested
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION aiforall.dev.sdk-revision=$SDK_REVISION

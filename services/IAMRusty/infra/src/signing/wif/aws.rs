@@ -1,6 +1,6 @@
 //! AWS STS `AssumeRoleWithWebIdentity` WIF adapter (ADR-0307).
 
-use super::{build_wif_http_client, extract_xml_tag, read_subject_token};
+use super::{build_wif_http_client, extract_xml_tag, read_bounded_wif_body, read_subject_token};
 use async_trait::async_trait;
 use iam_configuration::AwsWorkloadConfig;
 use iam_domain::error::DomainError;
@@ -27,7 +27,7 @@ impl AwsWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &AwsWorkloadConfig) -> Result<Self, DomainError> {
-        let client = build_wif_http_client()?;
+        let client = build_wif_http_client(&config.token_url)?;
         Ok(Self {
             client,
             token_url: config.token_url.clone(),
@@ -68,9 +68,7 @@ impl WorkloadIdentity for AwsWif {
                 DomainError::external_service_error("workload_identity", "AWS token request failed")
             })?;
         let status = response.status();
-        let body = response.text().await.map_err(|_| {
-            DomainError::external_service_error("workload_identity", "AWS token response failed")
-        })?;
+        let body = read_bounded_wif_body(response, "AWS").await?;
         if !status.is_success() {
             return Err(DomainError::external_service_error(
                 "workload_identity",

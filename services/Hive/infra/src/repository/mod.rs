@@ -3,6 +3,7 @@
 pub mod entity;
 
 // Repository implementations
+pub mod external_link_cipher;
 pub mod external_link_repository;
 pub mod external_provider_repository;
 pub mod member_role_repository;

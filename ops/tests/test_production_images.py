@@ -261,9 +261,10 @@ class AdmissionFixtureTests(unittest.TestCase):
             pod = request["podSpec"]
             app, = pod["containers"]
             if name == "web":
-                for key in ("readinessProbe", "livenessProbe"):
-                    self.assertEqual(app[key]["httpGet"], {"path": "/_web/health", "port": 8085})
-                continue
+                env = {item["name"]: item["value"] for item in app["env"]}
+                self.assertEqual(env["AIFORALL_WEB_TLS_CERT_PATH"], "/app/certs/web.crt")
+                self.assertEqual(env["AIFORALL_WEB_TLS_KEY_PATH"], "/app/certs/web.key")
+                self.assertEqual(env["AIFORALL_WEB_TLS_CLIENT_CA_PATH"], "/app/certs/ca.crt")
             self.assertNotIn("readinessProbe", app)
             mounts = {m["mountPath"] for m in app["volumeMounts"]}
             self.assertTrue({"/app/trust", "/app/certs", "/run/openbao-ca"} <= mounts)
@@ -283,12 +284,13 @@ class AdmissionFixtureTests(unittest.TestCase):
             self.assertEqual(check["caFile"], "/app/identity-ca/ca.crt" if name == "lazaret"
                              else "/app/certs/ca.crt")
             self.assertEqual(check["scheme"], "HTTPS")
-            if name in MESH | {"ext-authz"}:
+            if name in MESH | {"ext-authz", "web"}:
                 self.assertEqual(check["clientCertificate"], "/app/certs/mesh-client.crt")
                 self.assertEqual(check["clientKey"], "/app/certs/mesh-client.key")
-            paths = {"ext-authz": "/check", "oauth": "/oauth-connect/ready", "monolith": "/ready"}
+            paths = {"ext-authz": "/check", "oauth": "/oauth-connect/ready", "monolith": "/ready",
+                     "web": "/_web/health"}
             self.assertEqual(check["path"], paths.get(name, f"/{name}/ready"))
-            self.assertEqual(check["port"], {"lazaret": 8080, "ext-authz": 8090}.get(name, 8443))
+            self.assertEqual(check["port"], {"lazaret": 8080, "ext-authz": 8090, "web": 8085}.get(name, 8443))
 
     def test_mesh_server_requires_client_authentication_and_preserves_gateway_authority(self):
         for name in MESH:

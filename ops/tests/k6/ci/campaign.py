@@ -777,8 +777,11 @@ class Campaign:
             proofs = receive({account["email"]: account["id"] for account in accounts.values()})
         for account in accounts.values():
             email = account["email"]
-            status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/verify?"
-                                  + urllib.parse.urlencode({"email": email, "token": proofs.pop(email)}), method="GET")
+            status, _ = self.http(
+                "https://127.0.0.1:18443/iam/api/auth/verify",
+                method="POST",
+                payload={"email": email, "token": proofs.pop(email)},
+            )
             require(status == 200, "E2E_BROWSER_FIXTURE_VERIFY")
             verified = self.sql(f"SELECT is_verified FROM user_emails WHERE user_id='{account['id']}' "
                                 f"AND email='{email}';", self.session_replica.writer)

@@ -18,7 +18,7 @@ class NativePostgresDeclarationsTests(unittest.TestCase):
         pod = deployment["spec"]["template"]["spec"]
         self.assertFalse(pod["automountServiceAccountToken"])
         container = pod["containers"][0]
-        self.assertIn("postgres:15.12-alpine3.21@sha256:", container["image"])
+        self.assertIn("postgres:15.20-alpine@sha256:", container["image"])
         self.assertIn("ssl=on", container["args"])
         self.assertIn("ssl_min_protocol_version=TLSv1.2", container["args"])
         self.assertNotIn("wal_level=logical", container["args"], "browser admission must be explicitly enabled")

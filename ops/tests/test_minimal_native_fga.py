@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CALLER = ROOT / "ops/deploy/kind-local-fga.ps1"
 STORE = "01H0H015178Y2V4CX10C2KGHF4"
 MODEL = "01GXSA8YR785C4FYS3C0RTG7B1"
-IMAGE = "openfga/cli:v0.8.2@sha256:31a565d14d1c5ca8170d3a2225eb66517d9f490539967bcb3421613c5e2538a4"
+IMAGE = "openfga/cli:v0.9.0@sha256:7a7f9fb0a27a788a0fa7907eb5fc751c3134ca0776245578308e011606b61091"
 
 
 class NativeFgaDeclarationsTests(unittest.TestCase):

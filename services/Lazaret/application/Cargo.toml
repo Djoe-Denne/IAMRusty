@@ -8,6 +8,7 @@ description = "Application layer for Lazaret capability-boundary service"
 license.workspace = true
 
 [dependencies]
+security-invariants = { workspace = true }
 lazaret-domain = { path = "../domain" }
 apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }

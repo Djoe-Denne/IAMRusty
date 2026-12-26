@@ -334,18 +334,6 @@ pub struct SuccessResponse {
     pub message: String,
 }
 
-/// Verify an email address using its delivery token via `GET` query (legacy in-flight links).
-///
-/// # Errors
-///
-/// Returns [`AuthError`] if verification fails.
-pub async fn verify_email(
-    State(state): State<AppState>,
-    Valid(Query(request)): Valid<Query<VerifyEmailQuery>>,
-) -> Result<Json<SuccessResponse>, AuthError> {
-    execute_verify_email(&state, request).await
-}
-
 /// Verify an email address using its delivery token via `POST` JSON body (avoids URL/log leakage).
 ///
 /// # Errors
@@ -354,13 +342,6 @@ pub async fn verify_email(
 pub async fn verify_email_post(
     State(state): State<AppState>,
     ValidatedJson(request): ValidatedJson<VerifyEmailQuery>,
-) -> Result<Json<SuccessResponse>, AuthError> {
-    execute_verify_email(&state, request).await
-}
-
-async fn execute_verify_email(
-    state: &AppState,
-    request: VerifyEmailQuery,
 ) -> Result<Json<SuccessResponse>, AuthError> {
     let context =
         CommandContext::new().with_metadata("operation".to_string(), "verify_email".to_string());
@@ -609,10 +590,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verify_email_post_and_get_dispatch_and_redact_query_debug() {
-        use super::{verify_email, verify_email_post, VerifyEmailQuery};
-        use axum::extract::{Query, State};
-        use axum_valid::Valid;
+    async fn verify_email_post_dispatches_and_redacts_query_debug() {
+        use super::{verify_email_post, VerifyEmailQuery};
+        use axum::extract::State;
         use rustycog::command::{CommandRegistry, GenericCommandService};
         use rustycog::http::{AppState, UserIdExtractor, ValidatedJson};
         use rustycog::permission::InMemoryPermissionChecker;
@@ -629,13 +609,8 @@ mod tests {
         };
         assert!(!format!("{query:?}").contains("secret-verify-token"));
 
-        assert!(verify_email_post(state.clone(), ValidatedJson(query))
+        assert!(verify_email_post(state, ValidatedJson(query))
             .await
             .is_err());
-        let query2 = VerifyEmailQuery {
-            email: "user@example.com".into(),
-            token: "secret-verify-token-2".into(),
-        };
-        assert!(verify_email(state, Valid(Query(query2))).await.is_err());
     }
 }

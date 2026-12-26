@@ -4,6 +4,7 @@ mod m20241015_000001_initial_schema;
 mod m20261020_000001_apparatus_runtime_control;
 mod m20261020_000002_apparatus_runtime_admission;
 mod m20261221_000002_authorization_journal;
+mod m20261226_000001_tenant_rls_policies;
 
 pub struct Migrator;
 
@@ -15,6 +16,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261020_000001_apparatus_runtime_control::Migration),
             Box::new(m20261020_000002_apparatus_runtime_admission::Migration),
             Box::new(m20261221_000002_authorization_journal::Migration),
+            Box::new(m20261226_000001_tenant_rls_policies::Migration),
         ]
     }
 }

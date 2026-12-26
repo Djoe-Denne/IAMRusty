@@ -245,11 +245,11 @@ async fn assert_email_verified_event(fixture: &TestFixture, base_url: &str, clie
     .expect("failed to create verification record");
 
     let response = client
-        .get(format!("{base_url}/api/auth/verify"))
-        .query(&[
-            ("email", "sqs-verified@example.com"),
-            ("token", verification_token),
-        ])
+        .post(format!("{base_url}/api/auth/verify"))
+        .json(&serde_json::json!({
+            "email": "sqs-verified@example.com",
+            "token": verification_token,
+        }))
         .send()
         .await
         .expect("failed to verify email");

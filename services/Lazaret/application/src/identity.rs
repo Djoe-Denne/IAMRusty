@@ -181,10 +181,14 @@ impl IdentityService {
         if snapshot.component_id != command.identity.binding {
             return Err(IdentityError::InvalidIdentity);
         }
-        if let Some(expected_digest) = snapshot.digest.as_deref() {
-            if command.identity.release != expected_digest {
+        match snapshot.digest.as_deref() {
+            Some(expected_digest) if command.identity.release != expected_digest => {
                 return Err(IdentityError::InvalidIdentity);
             }
+            None if security_invariants::is_hardened_process_env() => {
+                return Err(IdentityError::InvalidIdentity);
+            }
+            _ => {}
         }
         if let Some(attestor) = &self.attestor {
             let attestation = attestation.ok_or_else(|| {
@@ -441,7 +445,7 @@ mod attestation_tests {
             store.clone(),
             Arc::new(StubSnapshots {
                 binding,
-                digest: None,
+                digest: Some("r1".into()),
             }),
             5,
             1,
@@ -472,7 +476,7 @@ mod attestation_tests {
             store,
             Arc::new(StubSnapshots {
                 binding,
-                digest: None,
+                digest: Some("r1".into()),
             }),
             5,
             1,
@@ -539,5 +543,29 @@ mod attestation_tests {
             project_id: project,
         };
         assert!(svc.enroll(ok_cmd).await.is_ok());
+
+        let unpinned = IdentityService::new(
+            Arc::new(StubCa),
+            Arc::new(StubSigner),
+            Arc::new(StubStore::default()),
+            Arc::new(StubSnapshots {
+                binding,
+                digest: None,
+            }),
+            5,
+            1,
+        );
+        let unpinned_cmd = EnrollCommand {
+            csr_pem: "CSR".into(),
+            identity: WorkloadIdentity::try_new(Uuid::new_v4(), binding, expected.into(), 2, 1)
+                .expect("unpinned id"),
+            project_id: project,
+        };
+        if security_invariants::is_hardened_process_env() {
+            assert!(matches!(
+                unpinned.enroll(unpinned_cmd).await,
+                Err(IdentityError::InvalidIdentity)
+            ));
+        }
     }
 }

@@ -50,8 +50,8 @@ References for the pinned Envoy 1.31.2:
 The [Compose routes](envoy.yaml) and [Kind routes](../apps/overlays/kind-mesh/envoy-mesh.yaml) explicitly match the methods and paths that do not use ordinary resource admission:
 
 - GET `/iam/.well-known/jwks.json`
-- GET `/iam/api/auth/verify`, `/iam/api/auth/username/check`
-- POST `/iam/api/auth/resend-verification`
+- GET `/iam/api/auth/username/check`
+- POST `/iam/api/auth/verify`, `/iam/api/auth/resend-verification`
 - POST `/iam/api/auth/password/reset-request`, `reset-validate`, `reset-confirm`
 - GET/HEAD `/iam/api/auth/github/callback`, `/iam/api/auth/github/signup-callback`
 - Explicit browser signup, sign-in, challenge, link and lifecycle routes.

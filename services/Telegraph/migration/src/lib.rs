@@ -2,6 +2,7 @@ pub use sea_orm_migration::prelude::*;
 
 mod m20250201_000001_create_notification_tables;
 mod m20261025_000001_create_notification_outbox;
+mod m20261226_000001_tenant_rls_policies;
 
 pub struct Migrator;
 
@@ -11,6 +12,7 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m20250201_000001_create_notification_tables::Migration),
             Box::new(m20261025_000001_create_notification_outbox::Migration),
+            Box::new(m20261226_000001_tenant_rls_policies::Migration),
         ]
     }
 }

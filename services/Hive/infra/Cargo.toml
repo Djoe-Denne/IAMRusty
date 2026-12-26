@@ -19,6 +19,7 @@ delivery-envelope = { path = "../../../crates/delivery-envelope" }
 iam-events = { path = "../../../crates/iam-events" }
 rate-admission = { path = "../../../crates/rate-admission" }
 readiness = { path = "../../../crates/readiness" }
+security-invariants = { workspace = true }
 tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
@@ -63,6 +64,7 @@ lettre = { workspace = true }
 test-utils = ["rate-admission/test-fixtures"]
 
 [dev-dependencies]
+sea-orm = { workspace = true, features = ["mock"] }
 tokio = { workspace = true, features = ["test-util"] }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }

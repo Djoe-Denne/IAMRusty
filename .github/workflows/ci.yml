@@ -281,7 +281,7 @@ jobs:
           npx --no-install playwright install --with-deps chromium
       - name: Start the smoke edge and IAM fixture
         run: |
-          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+          python3 -m pip install --disable-pip-version-check --require-hashes -r ops/ci/requirements-yaml.txt
           mkdir -p .tmp "$WEB_SMOKE_CERTS"
           CERTS="$WEB_SMOKE_CERTS" sh ops/scripts/generate-platform-mesh-certs.sh
           chmod 644 "$WEB_SMOKE_CERTS"/ca.crt "$WEB_SMOKE_CERTS"/web.crt "$WEB_SMOKE_CERTS"/web.key "$WEB_SMOKE_CERTS"/envoy-mesh.crt "$WEB_SMOKE_CERTS"/envoy-mesh.key
@@ -510,7 +510,7 @@ jobs:
           persist-credentials: false
       # kubectl is used only as an offline kustomize renderer; no cluster access.
       - name: Install YAML parser
-        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+        run: python3 -m pip install --disable-pip-version-check --require-hashes -r ops/ci/requirements-yaml.txt
       - name: Install pinned Helm renderer (no cluster)
         shell: bash
         run: |
@@ -550,6 +550,8 @@ jobs:
         run: bash ops/tests/infra-static.sh
       - name: Enforce mechanical CI shard budgets and workflow invariants
         run: python3 -B ops/ci/budget_check.py
+      - name: Verify tenant-vault mutation and PostgreSQL RLS proofs
+        run: python3 -B ops/ci/tenant_vault_proof.py --verify-mutations
       - name: Retained native Ops and target boundary regressions
         env:
           AIFORALL_IMAGE_REBUILD_PROOF: '0'

@@ -406,7 +406,7 @@ def unique_json(pairs):
     return result
 
 
-_ENVOY_IMAGE = "envoyproxy/envoy:v1.31.2@sha256:c56804e9fc8d5184c45862ad851173a925ff383151cb94156f86bed047da29bc"
+_ENVOY_IMAGE = "envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb"
 _ENVOY_STATS = tuple("cluster." + cluster + "." + suffix
                      for cluster in ("ext_authz", "iam", "hive", "telegraph", "manifesto")
                      for suffix in ("upstream_cx_total", "upstream_cx_connect_fail",

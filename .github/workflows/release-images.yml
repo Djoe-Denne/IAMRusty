@@ -1,0 +1,93 @@
+name: Publish signed production images (Cosign + SPDX SBOM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional immutable image tag (defaults to commit SHA)
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions: {}
+
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-sign-and-attest:
+    name: Build, sign (keyless Cosign), and attach SPDX SBOM attestations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      REGISTRY: ghcr.io
+      IMAGE_PREFIX: ghcr.io/djoe-denne/oodhive
+      COSIGN_VERSION: 2.4.3
+      COSIGN_SHA256: caaad125acef1cb81d58dcdc454a1e429d09a750d1e9e2b3ed1aed8964454708
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Verify release source ref is master or signed version tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF}" in
+            refs/heads/master|refs/tags/v*) ;;
+            *) echo "Refusing unsigned/non-release ref: ${GITHUB_REF}" >&2; exit 1 ;;
+          esac
+      - name: Install pinned Cosign binary with SHA-256 verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool_dir="${RUNNER_TEMP}/cosign-bin"
+          mkdir -p "${tool_dir}"
+          curl --fail --silent --show-error --location \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64" \
+            --output "${tool_dir}/cosign"
+          printf '%s  %s\n' "${COSIGN_SHA256}" "${tool_dir}/cosign" | sha256sum --check --status
+          chmod 0755 "${tool_dir}/cosign"
+          printf '%s\n' "${tool_dir}" >> "${GITHUB_PATH}"
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+      - name: Log in to GitHub Container Registry
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GHCR_TOKEN}" | docker login "${REGISTRY}" -u "${GITHUB_ACTOR}" --password-stdin
+      - name: Build, push, sign with keyless Cosign, and attest SPDX SBOM
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${GITHUB_SHA}}"
+          if ! [[ "${tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "Invalid release tag format" >&2
+            exit 1
+          fi
+          docker buildx bake -f ops/deploy/production-images/bake.json production-artifacts
+          for target in iam hive telegraph manifesto lazaret oauth work-connect sentinel ext-authz monolith web; do
+            ref="${IMAGE_PREFIX}-${target}:${tag}"
+            docker buildx bake -f ops/deploy/production-images/bake.json \
+              --set "production-${target}.tags=${ref}" \
+              --set "production-${target}.output=type=registry" \
+              "production-${target}"
+            digest="$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            pinned="${IMAGE_PREFIX}-${target}@${digest}"
+            sbom="${RUNNER_TEMP}/${target}.spdx.json"
+            trivy image --image-src remote --format spdx-json --output "${sbom}" "${pinned}"
+            cosign sign --yes "${pinned}"
+            cosign attest --yes --predicate "${sbom}" --type spdxjson "${pinned}"
+          done

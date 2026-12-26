@@ -1,6 +1,6 @@
 //! Azure AD client-assertion WIF adapter (ADR-0307).
 
-use super::{build_wif_http_client, read_subject_token};
+use super::{build_wif_http_client, read_bounded_wif_body, read_subject_token};
 use async_trait::async_trait;
 use iam_configuration::AzureWorkloadConfig;
 use iam_domain::error::DomainError;
@@ -31,7 +31,7 @@ impl AzureWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &AzureWorkloadConfig) -> Result<Self, DomainError> {
-        let client = build_wif_http_client()?;
+        let client = build_wif_http_client(&config.token_url)?;
         Ok(Self {
             client,
             token_url: config.token_url.clone(),
@@ -93,7 +93,8 @@ impl WorkloadIdentity for AzureWif {
                 &format!("Azure token HTTP {status}"),
             ));
         }
-        let parsed: AzureTokenResponse = response.json().await.map_err(|_| {
+        let body = read_bounded_wif_body(response, "Azure").await?;
+        let parsed: AzureTokenResponse = serde_json::from_str(&body).map_err(|_| {
             DomainError::external_service_error("workload_identity", "Azure token response invalid")
         })?;
         if parsed.access_token.trim().is_empty() {

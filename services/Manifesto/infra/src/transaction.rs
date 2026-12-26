@@ -56,6 +56,81 @@ impl ProjectAuthorizationUnitOfWorkImpl {
         }
         Ok(out)
     }
+
+    async fn begin_scoped_for_project(
+        &self,
+        project: &Project,
+    ) -> Result<sea_orm::DatabaseTransaction, ApplicationError> {
+        let txn =
+            self.db.begin_write_transaction().await.map_err(|e| {
+                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
+            })?;
+        scope_project_txn(
+            &txn,
+            Some((project.owner_type, project.owner_id)),
+            project.id,
+        )
+        .await?;
+        Ok(txn)
+    }
+
+    async fn begin_scoped_for_project_id(
+        &self,
+        project_id: uuid::Uuid,
+    ) -> Result<sea_orm::DatabaseTransaction, ApplicationError> {
+        let txn =
+            self.db.begin_write_transaction().await.map_err(|e| {
+                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
+            })?;
+        scope_project_txn(&txn, None, project_id).await?;
+        Ok(txn)
+    }
+}
+
+async fn scope_project_txn(
+    txn: &sea_orm::DatabaseTransaction,
+    owner: Option<(manifesto_domain::value_objects::OwnerType, uuid::Uuid)>,
+    project_id: uuid::Uuid,
+) -> Result<(), ApplicationError> {
+    if let Some((owner_type, owner_id)) = owner {
+        install_owner_rls_scope(txn, owner_type, owner_id).await?;
+    }
+    tenant_vault::set_project_scope(txn, project_id)
+        .await
+        .map_err(|_| ApplicationError::Internal("failed to install project RLS scope".into()))
+}
+
+async fn install_owner_rls_scope(
+    txn: &sea_orm::DatabaseTransaction,
+    owner_type: manifesto_domain::value_objects::OwnerType,
+    owner_id: uuid::Uuid,
+) -> Result<(), ApplicationError> {
+    if owner_id.is_nil() {
+        return Err(ApplicationError::Validation("Invalid project owner".into()));
+    }
+    let setting = match owner_type {
+        manifesto_domain::value_objects::OwnerType::Organization => "app.current_org_id",
+        manifesto_domain::value_objects::OwnerType::Personal => "app.current_user_id",
+    };
+    let owner = owner_id.to_string();
+    let row = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT set_config($1, $2, true) AS owner_scope",
+            [setting.into(), owner.as_str().into()],
+        ))
+        .await
+        .map_err(|_| ApplicationError::Internal("failed to install owner RLS scope".into()))?
+        .ok_or_else(|| ApplicationError::Internal("missing owner RLS scope confirmation".into()))?;
+    let installed: String = row
+        .try_get("", "owner_scope")
+        .map_err(|_| ApplicationError::Internal("invalid owner RLS scope confirmation".into()))?;
+    if installed != owner {
+        return Err(ApplicationError::Internal(
+            "mismatched owner RLS scope confirmation".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -67,10 +142,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         owner_resource_names: &[&str],
         event: Box<dyn DomainEvent>,
     ) -> Result<(Project, ProjectMember), ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project(&project).await?;
 
         let result = async {
             if owner_member.project_id != project.id {
@@ -109,10 +181,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         project: Project,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<Project, ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project(&project).await?;
 
         let result = async {
             let expected_revision = expected_persisted_revision(project.revision);
@@ -152,10 +221,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         member_limit: u32,
         event: Box<dyn DomainEvent>,
     ) -> Result<ProjectMember, ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(member.project_id).await?;
 
         let result = async {
             lock_project_for_member_change(&txn, member.project_id, member.user_id, member_limit)
@@ -247,10 +313,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         project: Project,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<(), ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project(&project).await?;
         let result = async {
             lock_project_revision(&txn, project.id, project.revision, false).await?;
             let change = Change::capture(&txn, project.id, Focus::All).await?;
@@ -477,10 +540,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         attach: manifesto_application::ManagedBindingAttach,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<manifesto_domain::entity::ProjectComponent, ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(project_id).await?;
         let result = async {
             lock_project_row(&txn, project_id).await?;
             if component.project_id != project_id {
@@ -543,10 +603,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         component_id: uuid::Uuid,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<(), ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(project_id).await?;
         let result = async {
             lock_project_row(&txn, project_id).await?;
             lock_component(&txn, project_id, component_id, false).await?;
@@ -1054,4 +1111,62 @@ where
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod rls_scope_tests {
+    use super::{install_owner_rls_scope, scope_project_txn};
+    use manifesto_domain::value_objects::OwnerType;
+    use sea_orm::{DbBackend, MockDatabase, TransactionTrait as _};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    fn row_str(col: &str, value: &str) -> BTreeMap<String, sea_orm::Value> {
+        BTreeMap::from([(col.to_owned(), sea_orm::Value::from(value.to_owned()))])
+    }
+
+    #[tokio::test]
+    async fn install_owner_rls_scope_covers_org_personal_nil_and_readback_mismatch() {
+        let org = Uuid::new_v4();
+        let user = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let project = Uuid::new_v4();
+
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([
+                vec![row_str("owner_scope", &org.to_string())],
+                vec![row_str("owner_scope", &user.to_string())],
+                vec![row_str("owner_scope", &other.to_string())],
+                vec![],
+                vec![row_str("owner_scope", &org.to_string())],
+                vec![row_str("project_scope", &project.to_string())],
+                vec![row_str("project_scope", &project.to_string())],
+            ])
+            .into_connection();
+        let txn = db.begin().await.unwrap();
+        assert!(
+            install_owner_rls_scope(&txn, OwnerType::Organization, Uuid::nil())
+                .await
+                .is_err()
+        );
+        assert!(install_owner_rls_scope(&txn, OwnerType::Organization, org)
+            .await
+            .is_ok());
+        assert!(install_owner_rls_scope(&txn, OwnerType::Personal, user)
+            .await
+            .is_ok());
+        assert!(install_owner_rls_scope(&txn, OwnerType::Personal, user)
+            .await
+            .is_err());
+        assert!(install_owner_rls_scope(&txn, OwnerType::Personal, user)
+            .await
+            .is_err());
+        assert!(
+            scope_project_txn(&txn, Some((OwnerType::Organization, org)), project)
+                .await
+                .is_ok()
+        );
+        assert!(scope_project_txn(&txn, None, project).await.is_ok());
+        assert!(scope_project_txn(&txn, None, Uuid::nil()).await.is_err());
+    }
 }

@@ -100,34 +100,40 @@ impl RateCounter {
 
 struct RateLimiter {
     by_binding: HashMap<Uuid, RateCounter>,
-    auth_failures: RateCounter,
+    auth_failures_by_source: HashMap<String, RateCounter>,
 }
 
 impl RateLimiter {
     fn new() -> Self {
-        let now = Instant::now();
         Self {
             by_binding: HashMap::new(),
-            auth_failures: RateCounter {
+            auth_failures_by_source: HashMap::new(),
+        }
+    }
+
+    fn record_auth_failure(&mut self, source_key: &str) -> bool {
+        let now = Instant::now();
+        if self.auth_failures_by_source.len() >= 256 {
+            self.auth_failures_by_source
+                .retain(|_, c| now.duration_since(c.window_start) < SCIM_RATE_WINDOW);
+            if self.auth_failures_by_source.len() >= 256 {
+                if let Some(oldest_key) = self
+                    .auth_failures_by_source
+                    .iter()
+                    .min_by_key(|(_, c)| c.window_start)
+                    .map(|(k, _)| k.clone())
+                {
+                    self.auth_failures_by_source.remove(&oldest_key);
+                }
+            }
+        }
+        self.auth_failures_by_source
+            .entry(source_key.to_owned())
+            .or_insert(RateCounter {
                 window_start: now,
                 count: 0,
-            },
-        }
-    }
-
-    fn allow_auth_attempt(&mut self) -> bool {
-        let now = Instant::now();
-        if now.duration_since(self.auth_failures.window_start) >= SCIM_RATE_WINDOW {
-            self.auth_failures.window_start = now;
-            self.auth_failures.count = 0;
-        }
-        self.auth_failures.count < SCIM_MAX_AUTH_FAILURES_PER_WINDOW
-    }
-
-    fn record_auth_failure(&mut self) {
-        let _ = self
-            .auth_failures
-            .hit(Instant::now(), SCIM_MAX_AUTH_FAILURES_PER_WINDOW);
+            })
+            .hit(now, SCIM_MAX_AUTH_FAILURES_PER_WINDOW)
     }
 
     fn allow_binding(&mut self, binding_id: Uuid) -> bool {
@@ -144,6 +150,26 @@ impl RateLimiter {
             })
             .hit(now, SCIM_MAX_REQUESTS_PER_WINDOW)
     }
+}
+
+fn failure_source_key(headers: &HeaderMap) -> String {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+    {
+        return format!("xff:{}", digest(xff));
+    }
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        let prefix: String = auth.chars().take(24).collect();
+        return format!("auth:{}", digest(&prefix));
+    }
+    "unattributed".to_owned()
 }
 
 struct Service {
@@ -221,40 +247,27 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 impl Service {
     fn authorize(&self, headers: &HeaderMap) -> Result<Binding, ScimRejection> {
-        {
-            let mut limiter = self
-                .limiter
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !limiter.allow_auth_attempt() {
-                return Err(ScimRejection::Throttled);
-            }
-        }
         if headers.contains_key(header::COOKIE) || headers.contains_key(header::ORIGIN) {
-            self.record_auth_failure();
-            return Err(ScimRejection::Problem(Problem::Denied));
+            return Err(self.reject_auth_failure(headers));
         }
         let Some(token) = single(headers, "authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
             .filter(|v| is_digest(v))
         else {
-            self.record_auth_failure();
-            return Err(ScimRejection::Problem(Problem::Denied));
+            return Err(self.reject_auth_failure(headers));
         };
         let verifier = digest(token);
         let mut selected = None;
         for registration in &self.registrations {
             if registration.matches(&verifier) {
                 if selected.is_some() {
-                    self.record_auth_failure();
-                    return Err(ScimRejection::Problem(Problem::Denied));
+                    return Err(self.reject_auth_failure(headers));
                 }
                 selected = Some(registration.binding);
             }
         }
         let Some(binding) = selected else {
-            self.record_auth_failure();
-            return Err(ScimRejection::Problem(Problem::Denied));
+            return Err(self.reject_auth_failure(headers));
         };
         let allowed = self
             .limiter
@@ -267,11 +280,18 @@ impl Service {
         Ok(binding)
     }
 
-    fn record_auth_failure(&self) {
-        self.limiter
+    fn reject_auth_failure(&self, headers: &HeaderMap) -> ScimRejection {
+        let source_key = failure_source_key(headers);
+        let within_budget = self
+            .limiter
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .record_auth_failure();
+            .record_auth_failure(&source_key);
+        if within_budget {
+            ScimRejection::Problem(Problem::Denied)
+        } else {
+            ScimRejection::Throttled
+        }
     }
 
     async fn serve(
@@ -496,10 +516,10 @@ mod rotation_and_rate_limit_tests {
         assert!(!limiter.allow_binding(org));
 
         for _ in 0..SCIM_MAX_AUTH_FAILURES_PER_WINDOW {
-            assert!(limiter.allow_auth_attempt());
-            limiter.record_auth_failure();
+            assert!(limiter.record_auth_failure("attacker-a"));
         }
-        assert!(!limiter.allow_auth_attempt());
+        assert!(!limiter.record_auth_failure("attacker-a"));
+        assert!(limiter.record_auth_failure("attacker-b"));
         assert_eq!(too_many_requests().status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
@@ -561,17 +581,32 @@ mod rotation_and_rate_limit_tests {
 
         let unknown = digest("router-unknown-scim-secret");
         for _ in 0..SCIM_MAX_AUTH_FAILURES_PER_WINDOW {
-            let _ = server
+            let denied = server
                 .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
                 .add_header(AUTHORIZATION, format!("Bearer {unknown}"))
                 .await;
+            assert_eq!(denied.status_code(), StatusCode::UNAUTHORIZED);
         }
-        let throttled = server
+        // The offending invalid caller is throttled, while a valid tenant IdP
+        // token is never blocked by cross-tenant auth-failure noise.
+        let attacker_throttled = server
+            .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
+            .add_header(AUTHORIZATION, format!("Bearer {unknown}"))
+            .await;
+        assert_eq!(
+            attacker_throttled.status_code(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(attacker_throttled.header(RETRY_AFTER), "60");
+
+        let valid_still_admitted = server
             .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
             .add_header(AUTHORIZATION, format!("Bearer {primary}"))
             .await;
-        assert_eq!(throttled.status_code(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(throttled.header(RETRY_AFTER), "60");
+        assert_eq!(
+            valid_still_admitted.status_code(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[tokio::test]

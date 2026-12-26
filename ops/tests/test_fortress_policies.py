@@ -44,8 +44,8 @@ class FortressPolicyContractTests(unittest.TestCase):
         )
         self.assertEqual(verify_img["attestations"][0]["predicateType"], "https://spdx.dev/Document")
 
-        pattern = pod_pol["spec"]["rules"][0]["validate"]["pattern"]["spec"]
-        self.assertIs(pattern["automountServiceAccountToken"], False)
+        rules_by_name = {r["name"]: r for r in pod_pol["spec"]["rules"]}
+        pattern = rules_by_name["require-readonly-nonroot-drop-all"]["validate"]["pattern"]["spec"]
         for container_group in ("containers", "=(initContainers)", "=(ephemeralContainers)"):
             self.assertIn(container_group, pattern)
             c_sec = pattern[container_group][0]["securityContext"]
@@ -53,7 +53,9 @@ class FortressPolicyContractTests(unittest.TestCase):
             self.assertIs(c_sec["runAsNonRoot"], True)
             self.assertIs(c_sec["allowPrivilegeEscalation"], False)
             self.assertEqual(c_sec["capabilities"]["drop"], ["ALL"])
-        img_pattern = pod_pol["spec"]["rules"][1]["validate"]["pattern"]["spec"]
+        sa_rule = rules_by_name["disable-serviceaccount-automount"]
+        self.assertIs(sa_rule["validate"]["pattern"]["spec"]["automountServiceAccountToken"], False)
+        img_pattern = rules_by_name["deny-unapproved-image-registries"]["validate"]["pattern"]["spec"]
         for container_group in ("containers", "=(initContainers)", "=(ephemeralContainers)"):
             self.assertIn(container_group, img_pattern)
             self.assertIn("@sha256:*", img_pattern[container_group][0]["image"])
@@ -158,26 +160,43 @@ class FortressPolicyContractTests(unittest.TestCase):
         alert_names_b = {r["alert"] for r in layer_b[1]["spec"]["groups"][0]["rules"]}
         self.assertIn("UnattestedExternalSource", alert_names_b)
 
-        # Layer C: Cilium Tetragon Sigkill policies
+        # Layer C: Cilium Tetragon Sigkill policies (3 split least-privilege policies)
         tetragon = _load_yaml_docs("ops/deploy/security/ids/tetragon-rust-services.yaml")
-        self.assertEqual(len(tetragon), 2)
-        syscalls = {kp["call"] for kp in tetragon[0]["spec"]["kprobes"]}
+        self.assertEqual(len(tetragon), 3)
+        by_name = {doc["metadata"]["name"]: doc for doc in tetragon}
+        no_exec = by_name["oodhive-rust-services-no-exec-or-memfd"]
+        op_exec = by_name["oodhive-operator-restricted-exec"]
+        egress = by_name["oodhive-rust-services-egress-socket-allowlist"]
+
+        syscalls = {kp["call"] for kp in no_exec["spec"]["kprobes"]}
         self.assertTrue({"sys_execve", "sys_execveat", "sys_memfd_create", "security_file_open"} <= syscalls)
-        for kp in tetragon[0]["spec"]["kprobes"]:
+        for kp in no_exec["spec"]["kprobes"]:
             actions = [a["action"] for sel in kp["selectors"] for a in sel["matchActions"]]
             self.assertIn("Sigkill", actions)
-        file_open = next(kp for kp in tetragon[0]["spec"]["kprobes"] if kp["call"] == "security_file_open")
+        execve_kp = next(kp for kp in no_exec["spec"]["kprobes"] if kp["call"] == "sys_execve")
+        self.assertEqual(
+            execve_kp["selectors"][0]["matchNamespaces"][0],
+            {"namespace": "Mnt", "operator": "NotIn", "values": ["host_ns"]},
+        )
+        file_open = next(kp for kp in no_exec["spec"]["kprobes"] if kp["call"] == "security_file_open")
         blocked_prefixes = set(file_open["selectors"][0]["matchArgs"][0]["values"])
         self.assertTrue(
             {"/run/secrets/kubernetes.io/serviceaccount/", "/proc/self/environ"} <= blocked_prefixes
         )
-        egress_calls = {kp["call"] for kp in tetragon[1]["spec"]["kprobes"]}
-        self.assertTrue({"tcp_connect", "udp_sendmsg"} <= egress_calls)
-        components = next(
-            e["values"] for e in tetragon[0]["spec"]["podSelector"]["matchExpressions"]
+        no_exec_components = next(
+            e["values"] for e in no_exec["spec"]["podSelector"]["matchExpressions"]
             if e["key"] == "app.kubernetes.io/component"
         )
-        self.assertIn("operator", components)
+        self.assertNotIn("operator", no_exec_components)
+        op_components = next(
+            e["values"] for e in op_exec["spec"]["podSelector"]["matchExpressions"]
+            if e["key"] == "app.kubernetes.io/component"
+        )
+        self.assertEqual(op_components, ["operator"])
+        op_allowed = set(op_exec["spec"]["kprobes"][0]["selectors"][0]["matchArgs"][0]["values"])
+        self.assertIn("/usr/local/bin/cosign", op_allowed)
+        egress_calls = {kp["call"] for kp in egress["spec"]["kprobes"]}
+        self.assertTrue({"tcp_connect", "udp_sendmsg"} <= egress_calls)
 
         # Base gateway NetworkPolicy scopes plugin ingress strictly to lazaret pods.
         base_nps = _load_yaml_docs("ops/deploy/apps/base/networkpolicies.yaml")
@@ -246,24 +265,31 @@ class FortressPolicyContractTests(unittest.TestCase):
     def test_waves_1_2_3_hardening_and_zero_orphan_security_artifacts(self):
         import json
 
-        # 1. OpenFGA authentication and patched Redis/OpenFGA image pins
+        # 1. OpenFGA authentication and patched Redis/OpenFGA/Envoy/Postgres/Zot image pins
         values = yaml.safe_load((ROOT / "ops/deploy/charts/kind-minimal/values.yaml").read_text(encoding="utf-8"))
         self.assertTrue(values["redis"]["image"].startswith("redis:7.2.17-bookworm@sha256:"))
         self.assertTrue(values["openfga"]["image"].startswith("openfga/openfga:v1.23.1@sha256:"))
+        self.assertTrue(values["openfga"]["cliImage"].startswith("openfga/cli:v0.9.0@sha256:"))
+        self.assertTrue(values["postgres"]["image"].startswith("postgres:15.20-alpine@sha256:"))
+        self.assertTrue(values["zot"]["image"].startswith("ghcr.io/project-zot/zot:v2.1.24@sha256:"))
         self.assertEqual(values["openfga"]["authSecret"], "openfga-authn")
 
         openfga_tpl = (ROOT / "ops/deploy/charts/kind-minimal/templates/openfga.yaml").read_text(encoding="utf-8")
         self.assertIn("OPENFGA_AUTHN_METHOD", openfga_tpl)
         self.assertIn("OPENFGA_AUTHN_PRESHARED_KEYS", openfga_tpl)
 
-        # 2. Role-scoped NetworkPolicies (no blanket apparatus -> OpenFGA/Postgres/Redis ingress)
+        # 2. Role-scoped NetworkPolicies + OpenBao pod label/port 8443 alignment (F-2, F-15)
+        openbao_tpl = (ROOT / "ops/deploy/charts/kind-minimal/templates/openbao.yaml").read_text(encoding="utf-8")
+        self.assertIn('aiforall.dev/kind-minimal: "true"', openbao_tpl)
         net_tpl = (ROOT / "ops/deploy/charts/kind-minimal/templates/network.yaml").read_text(encoding="utf-8")
         self.assertNotIn("kind-local-native-ingress", net_tpl)
+        self.assertNotIn("port: 8200", net_tpl.split("kind-local-openbao-ingress")[1].split("kind-local-platform-services-ingress")[0])
         for policy_name in (
             "kind-local-openfga-ingress",
             "kind-local-postgres-ingress",
             "kind-local-redis-ingress",
             "kind-local-openbao-ingress",
+            "kind-local-apparatus-ingress",
         ):
             self.assertIn(policy_name, net_tpl)
 
@@ -277,15 +303,19 @@ class FortressPolicyContractTests(unittest.TestCase):
                 f"OpenBao role {role_name} must set token_no_default_policy=true",
             )
 
-        # 4. Kyverno enforces plugin sandbox RuntimeClass and points to an existing workflow
+        # 4. Kyverno enforces plugin sandbox RuntimeClass and points to real Cosign signing+attesting workflow (F-7)
         kyverno_docs = _load_yaml_docs("ops/deploy/production-images/kyverno-cosign-admission.yaml")
         pod_rule_names = {r["name"] for r in kyverno_docs[1]["spec"]["rules"]}
         self.assertIn("require-plugin-sandbox-runtimeclass", pod_rule_names)
         subject = kyverno_docs[0]["spec"]["rules"][0]["verifyImages"][0]["attestors"][0]["entries"][0]["keyless"]["subject"]
         workflow_name = subject.split(".github/workflows/")[1].split("@")[0]
-        self.assertTrue((ROOT / ".github/workflows" / workflow_name).is_file())
+        wf_path = ROOT / ".github/workflows" / workflow_name
+        self.assertTrue(wf_path.is_file())
+        wf_text = wf_path.read_text(encoding="utf-8")
+        for token in ("id-token: write", "cosign sign", "cosign attest"):
+            self.assertIn(token, wf_text)
 
-        # 5. Security baseline kustomization wires every security artifact (zero orphans)
+        # 5. Security baseline kustomization wires every security artifact and is composed by production-security overlay
         sec_kust = (ROOT / "ops/deploy/security/kustomization.yaml").read_text(encoding="utf-8")
         for expected_ref in (
             "ids/",
@@ -297,6 +327,8 @@ class FortressPolicyContractTests(unittest.TestCase):
             "k8s-audit-policy.yaml",
         ):
             self.assertIn(expected_ref, sec_kust)
+        prod_sec = (ROOT / "ops/deploy/apps/overlays/production-security/kustomization.yaml").read_text(encoding="utf-8")
+        self.assertIn("../../../security", prod_sec)
 
         # 6. Supply-chain workflow enforces cargo-deny, cargo-audit, architecture-check, and Trivy
         sc_wf = (ROOT / ".github/workflows/supply-chain.yml").read_text(encoding="utf-8")
@@ -308,11 +340,19 @@ class FortressPolicyContractTests(unittest.TestCase):
             '"trivy", "image"',
         ):
             self.assertIn(required_cmd, sc_wf)
+        self.assertIn("ignore-scripts=true", (ROOT / "web/.npmrc").read_text(encoding="utf-8"))
+        self.assertIn('unsafe_code = "forbid"', (ROOT / "runtime/web/Cargo.toml").read_text(encoding="utf-8"))
 
-        # 7. Redis ACLs cover Lazaret CAS namespace and rate-admission users
+        # 7. Redis ACLs cover Lazaret CAS namespace, rate-admission users, and scoped &<channel> rules (F-4)
         acl = (ROOT / "ops/deploy/security/redis-acls.conf").read_text(encoding="utf-8")
         self.assertIn("~lazaret:cas:*", acl)
         self.assertIn("user admission-iam ", acl)
+        for line in acl.splitlines():
+            if not line.startswith("user ") or line.startswith("user default "):
+                continue
+            self.assertIn("resetchannels", line, f"Redis ACL user missing resetchannels: {line}")
+            if "+@pubsub" in line or "+publish" in line:
+                self.assertIn("&", line, f"Redis pub/sub user missing channel pattern: {line}")
 
         # 8. Workspace Cargo.lock bans openssl-sys, native-tls, and legacy reqwest 0.11
         lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))

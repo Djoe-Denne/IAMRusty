@@ -11,6 +11,7 @@ description = "Composition root for standalone and embedded WorkConnect"
 workspace = true
 
 [dependencies]
+security-invariants = { workspace = true, features = ["http"] }
 work-connect-configuration = { path = "../configuration" }
 work-connect-domain = { path = "../domain" }
 work-connect-application = { path = "../application" }
@@ -21,3 +22,6 @@ readiness = { path = "../../../crates/readiness" }
 axum.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

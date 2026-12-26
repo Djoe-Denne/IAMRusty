@@ -60,9 +60,6 @@ spec:
   ingress:
     - from:
         - podSelector: {}
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: aiforall-gateway
       ports:
         - port: 5432
           protocol: TCP
@@ -70,6 +67,28 @@ spec:
           protocol: TCP
         - port: 8081
           protocol: TCP
+        - port: 8443
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: aiforall-gateway
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ext-authz
+      ports:
+        - port: 5432
+          protocol: TCP
+        - port: 8443
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: aiforall-gateway
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: envoy-mesh
+      ports:
         - port: 8443
           protocol: TCP
 ---
@@ -106,7 +125,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/component: mesh-authn
+      app.kubernetes.io/name: envoy-mesh
   policyTypes: ["Ingress", "Egress"]
   egress:
     - to:
@@ -126,18 +145,14 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: aiforall-platform
       ports:
-        - port: 5432
-          protocol: TCP
         - port: 8443
           protocol: TCP
     - to:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/component: mesh-authn
+              app.kubernetes.io/name: ext-authz
       ports:
         - port: 8090
-          protocol: TCP
-        - port: 10000
           protocol: TCP
   ingress:
     - from:
@@ -145,7 +160,60 @@ spec:
             matchLabels:
               app.kubernetes.io/component: mesh-authn
       ports:
-        - port: 8090
-          protocol: TCP
         - port: 10000
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mesh-ext-authz
+  namespace: aiforall-gateway
+  labels:
+    app.kubernetes.io/part-of: aiforall
+    app.kubernetes.io/component: mesh-authn
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ext-authz
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: aiforall-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: aiforall-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam
+      ports:
+        - port: 8443
+          protocol: TCP
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: envoy-mesh
+      ports:
+        - port: 8090
           protocol: TCP
