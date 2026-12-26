@@ -723,7 +723,7 @@ async fn connect_telegraph_nobypassrls_db(
     base_url: &str,
 ) -> Arc<sea_orm::DatabaseConnection> {
     use sea_orm::{ConnectionTrait, DbBackend, Statement};
-    use sea_orm_migration::{MigratorTrait, SchemaManager};
+    use telegraphmigration::{MigratorTrait, SchemaManager};
 
     let cred = format!("rls_{}", Uuid::new_v4().simple());
     admin_db

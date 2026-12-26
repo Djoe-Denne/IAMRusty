@@ -306,9 +306,8 @@ async fn connect_manifesto_nobypassrls_pool(
     rustycog::db::DbConnectionPool,
     std::sync::Arc<sea_orm::DatabaseConnection>,
 ) {
-    use manifesto_migration::{Migrator, MigratorTrait};
+    use manifesto_migration::{Migrator, MigratorTrait, SchemaManager};
     use sea_orm::{ConnectionTrait, DbBackend, Statement};
-    use sea_orm_migration::SchemaManager;
 
     let cred = format!("rls_{}", uuid::Uuid::new_v4().simple());
     admin_db

@@ -410,8 +410,8 @@ async fn connect_hive_nobypassrls_pool(
     rustycog::db::DbConnectionPool,
     Arc<sea_orm::DatabaseConnection>,
 ) {
+    use hive_migration::{MigratorTrait, SchemaManager};
     use sea_orm::{ConnectionTrait, DbBackend, Statement};
-    use sea_orm_migration::{MigratorTrait, SchemaManager};
 
     let cred = format!("rls_{}", Uuid::new_v4().simple());
     admin_db
