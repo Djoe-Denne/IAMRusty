@@ -27,13 +27,14 @@ pub(super) fn field<T: TryGetable>(row: &QueryResult, column: &str) -> Result<T,
 }
 
 // Only the Hive organization catalogue is used for bootstrap. Its id is
-// checked against the service's claim before any protected table is touched.
+// checked inside the scoped transaction so FORCE ROW LEVEL SECURITY roles
+// (`hive_app` NOBYPASSRLS) can verify existence without bypassing RLS.
 // This lookup grants neither a key nor a membership or recovery permission.
-struct RegisteredOrganization(QueryResult);
+struct RegisteredOrganization(Uuid);
 
 impl TenantAuthority for RegisteredOrganization {
     fn current_owner(&self) -> Option<Uuid> {
-        self.0.try_get("", "id").ok()
+        (!self.0.is_nil()).then_some(self.0)
     }
 }
 
@@ -44,19 +45,34 @@ async fn registered(
     if org.is_nil() {
         return Err(Fault::Denied);
     }
-    let row = db
+    let tx = VerifiedTenantCap::verify(&RegisteredOrganization(org), org)
+        .map_err(|_| Fault::Denied)?
+        .begin(db)
+        .await
+        .map_err(storage)?;
+    let row = match tx
+        .transaction()
         .query_one_raw(sql(
             "SELECT id FROM organizations WHERE id=$1",
             [org.into()],
         ))
         .await
-        .map_err(storage)?
-        .ok_or(Fault::Denied)?;
-    VerifiedTenantCap::verify(&RegisteredOrganization(row), org)
-        .map_err(|_| Fault::Denied)?
-        .begin(db)
-        .await
-        .map_err(storage)
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            let _ = tx.rollback().await;
+            return Err(Fault::Denied);
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(storage(err));
+        }
+    };
+    if row.try_get::<Uuid>("", "id").ok() != Some(org) {
+        let _ = tx.rollback().await;
+        return Err(Fault::Denied);
+    }
+    Ok(tx)
 }
 
 impl TenantAuthority for Current {
@@ -418,5 +434,64 @@ impl Record {
             .await
             .map_err(storage)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod registered_scope_tests {
+    use super::registered;
+    use sea_orm::{DbBackend, MockDatabase};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn registered_sets_rls_scope_before_existence_check_and_rejects_missing_or_mismatch() {
+        let org = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let nil_db = MockDatabase::new(DbBackend::Postgres).into_connection();
+        assert!(registered(&nil_db, Uuid::nil()).await.is_err());
+
+        let missing_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([
+                vec![BTreeMap::from([(
+                    "tenant_scope".to_owned(),
+                    sea_orm::Value::from(org.to_string()),
+                )])],
+                Vec::new(),
+            ])
+            .into_connection();
+        assert!(registered(&missing_db, org).await.is_err());
+
+        let mismatch_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([
+                vec![BTreeMap::from([(
+                    "tenant_scope".to_owned(),
+                    sea_orm::Value::from(org.to_string()),
+                )])],
+                vec![BTreeMap::from([(
+                    "id".to_owned(),
+                    sea_orm::Value::from(other),
+                )])],
+            ])
+            .into_connection();
+        assert!(registered(&mismatch_db, org).await.is_err());
+
+        let ok_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([
+                vec![BTreeMap::from([(
+                    "tenant_scope".to_owned(),
+                    sea_orm::Value::from(org.to_string()),
+                )])],
+                vec![BTreeMap::from([(
+                    "id".to_owned(),
+                    sea_orm::Value::from(org),
+                )])],
+            ])
+            .into_connection();
+        let scoped = registered(&ok_db, org)
+            .await
+            .expect("scoped registered org");
+        assert_eq!(scoped.organization(), org);
+        scoped.rollback().await.unwrap();
     }
 }

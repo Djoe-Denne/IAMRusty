@@ -226,7 +226,8 @@ manifest_file = "{MOUNT}/manifest.json"
         image = parent.state["images"]["roles"][RECOVERY_ROLE]
         require(image["abi"]["resolution"] == "PASS" and BINARY in image["abi"]["paths"], "E2E_MANAGED_IMAGE")
         main = container(role, image["tag"], [BINARY],
-                         [{"name": "WORK_CONNECT_CONFIG", "value": MOUNT + "/work-connect.toml"}],
+                         [{"name": "RUN_ENV", "value": "k6"},
+                          {"name": "WORK_CONNECT_CONFIG", "value": MOUNT + "/work-connect.toml"}],
                          [{"name": "config", "mountPath": MOUNT, "readOnly": True}])
         main["securityContext"]["readOnlyRootFilesystem"] = True
         main["ports"] = [{"name": "https", "containerPort": 8443}]

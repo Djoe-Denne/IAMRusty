@@ -4,6 +4,7 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
+    security_invariants::require_run_env()?;
     let config = load_config()?;
 
     // Initialize logging

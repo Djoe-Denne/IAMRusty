@@ -234,7 +234,8 @@ def _deployment(name, run_id, image, envoy, files, port, *, enterprise=False):
     host = LDAP_HOST if enterprise else "127.0.0.1"
     labels = {"aiforall.dev/k6-run": run_id, "aiforall.dev/k6-role": LDAP_ROLE if enterprise else ROLE}
     main = container(ROLE, image, [BINARY],
-                     [{"name": "WORK_CONNECT_CONFIG", "value": MOUNT + "/work-connect.toml"}],
+                     [{"name": "RUN_ENV", "value": "k6"},
+                      {"name": "WORK_CONNECT_CONFIG", "value": MOUNT + "/work-connect.toml"}],
                      [{"name": "config", "mountPath": MOUNT, "readOnly": True}])
     main["securityContext"]["readOnlyRootFilesystem"] = True
     main["ports"] = [{"name": "https", "containerPort": 8443}]

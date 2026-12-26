@@ -19,6 +19,7 @@ lazaret-http = { path = "http" }
 lazaret-configuration = { path = "configuration" }
 lazaret-setup = { path = "setup" }
 lazaret-migration = { path = "migration" }
+security-invariants = { workspace = true }
 
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full", "test-utils"] }
 

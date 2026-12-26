@@ -298,3 +298,183 @@ async fn t1_migration_idempotent_up_and_clean_down_up() {
         .expect("up après down");
     let _ = require_extension_table(&db).await;
 }
+
+async fn connect_manifesto_nobypassrls_pool(
+    admin_db: &sea_orm::DatabaseConnection,
+    base_url: &str,
+) -> (
+    rustycog::db::DbConnectionPool,
+    std::sync::Arc<sea_orm::DatabaseConnection>,
+) {
+    use manifesto_migration::{Migrator, MigratorTrait, SchemaManager};
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+
+    let cred = format!("rls_{}", uuid::Uuid::new_v4().simple());
+    admin_db
+        .execute_unprepared(&format!(
+            "DO $$ BEGIN \
+             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manifesto_app') THEN \
+               CREATE ROLE manifesto_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; \
+             END IF; \
+             ALTER ROLE manifesto_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '{cred}'; \
+             END $$;"
+        ))
+        .await
+        .expect("provision manifesto_app NOBYPASSRLS role");
+    let rls = Migrator::migrations()
+        .into_iter()
+        .find(|m| m.name() == "m20261226_000001_tenant_rls_policies")
+        .expect("manifesto RLS migration");
+    rls.up(&SchemaManager::new(admin_db))
+        .await
+        .expect("apply manifesto_app RLS grants");
+    let mut parsed = reqwest::Url::parse(base_url).expect("parse db url");
+    parsed.set_username("manifesto_app").expect("set user");
+    parsed.set_password(Some(&cred)).expect("set cred");
+    let pool = rustycog::db::DbConnectionPool::new_from_url(parsed.as_str(), vec![])
+        .await
+        .expect("connect as manifesto_app");
+    let conn = pool.get_write_connection();
+    let role_check = conn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT current_user = 'manifesto_app' AND NOT rolsuper AND NOT rolbypassrls AS ok \
+             FROM pg_roles WHERE rolname = current_user",
+        ))
+        .await
+        .expect("role check")
+        .expect("role row");
+    assert!(role_check.try_get::<bool>("", "ok").expect("bool"));
+    (pool, conn)
+}
+
+async fn assert_manifesto_rls_isolation(
+    app_db: &sea_orm::DatabaseConnection,
+    user_a: uuid::Uuid,
+    proj_b: uuid::Uuid,
+) {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+
+    let unscoped = app_db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS cnt FROM projects",
+        ))
+        .await
+        .expect("unscoped count")
+        .expect("row");
+    assert_eq!(unscoped.try_get::<i64>("", "cnt").expect("cnt"), 0);
+
+    let txn = app_db.begin().await.expect("begin");
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT set_config('app.current_user_id', $1, true)",
+        [user_a.to_string().into()],
+    ))
+    .await
+    .expect("scope to user_a");
+    let visible = txn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS cnt FROM projects",
+        ))
+        .await
+        .expect("scoped count")
+        .expect("row");
+    assert_eq!(visible.try_get::<i64>("", "cnt").expect("cnt"), 1);
+    let cross_update = txn
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE projects SET name = 'hijacked' WHERE id = $1",
+            [proj_b.into()],
+        ))
+        .await
+        .expect("cross update");
+    assert_eq!(cross_update.rows_affected(), 0);
+    txn.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+#[serial]
+async fn manifesto_app_nobypassrls_enforces_rls_and_supports_project_uow() {
+    use manifesto_application::ProjectAuthorizationUnitOfWork;
+    use manifesto_domain::entity::{Project, ProjectMember};
+    use manifesto_domain::port::ProjectReadRepository;
+    use manifesto_domain::value_objects::{MemberSource, OwnerType, Visibility};
+    use manifesto_events::{ManifestoDomainEvent, ProjectCreatedEvent};
+    use manifesto_infra::repository::ProjectReadRepositoryImpl;
+    use manifesto_infra::transaction::ProjectAuthorizationUnitOfWorkImpl;
+
+    let (fixture, _base_url, _client, _openfga, _components) =
+        setup_test_server().await.expect("serveur de test");
+    let database = fixture.database.as_ref().expect("database");
+    let (app_pool, app_db) =
+        connect_manifesto_nobypassrls_pool(fixture.db().as_ref(), &database.database_url).await;
+    let uow =
+        ProjectAuthorizationUnitOfWorkImpl::new(app_pool, rustycog::outbox::OutboxRecorder::new());
+    let read_repo = ProjectReadRepositoryImpl::new(app_db.clone());
+
+    let user_a = uuid::Uuid::new_v4();
+    let user_b = uuid::Uuid::new_v4();
+    let proj_a = Project::builder()
+        .name("Private A".into())
+        .owner_type(OwnerType::Personal)
+        .owner_id(user_a)
+        .created_by(user_a)
+        .visibility(Visibility::Private)
+        .build()
+        .expect("project a");
+    let proj_b = Project::builder()
+        .name("Private B".into())
+        .owner_type(OwnerType::Personal)
+        .owner_id(user_b)
+        .created_by(user_b)
+        .visibility(Visibility::Private)
+        .build()
+        .expect("project b");
+    for (proj, owner) in [(&proj_a, user_a), (&proj_b, user_b)] {
+        let mut member = ProjectMember::new(proj.id, owner, MemberSource::Direct, Some(owner));
+        member.is_owner = true;
+        let ev = ManifestoDomainEvent::ProjectCreated(ProjectCreatedEvent::new(
+            proj.id,
+            proj.name.clone(),
+            proj.owner_type.as_str().into(),
+            proj.owner_id,
+            proj.created_by,
+            proj.visibility.as_str().into(),
+            proj.created_at,
+        ));
+        uow.create_project_with_owner_permissions(proj.clone(), member, &["project"], ev.into())
+            .await
+            .expect("create private project under manifesto_app NOBYPASSRLS");
+    }
+
+    let found_a = read_repo
+        .find_by_id(&proj_a.id)
+        .await
+        .expect("scoped find_by_id")
+        .expect("project a visible");
+    assert_eq!(found_a.id, proj_a.id);
+    assert_eq!(
+        read_repo
+            .find_by_owner(OwnerType::Personal, &user_a)
+            .await
+            .expect("scoped find_by_owner")
+            .len(),
+        1
+    );
+
+    let extra_user = uuid::Uuid::new_v4();
+    let extra_member =
+        ProjectMember::new(proj_a.id, extra_user, MemberSource::Direct, Some(user_a));
+    uow.restore_or_insert_member_with_permission_and_event(
+        extra_member,
+        "project",
+        "read",
+        10,
+        user_a,
+    )
+    .await
+    .expect("scoped member UoW under manifesto_app NOBYPASSRLS");
+    assert_manifesto_rls_isolation(app_db.as_ref(), user_a, proj_b.id).await;
+}

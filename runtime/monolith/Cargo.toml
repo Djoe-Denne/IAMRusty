@@ -19,6 +19,7 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 readiness = { path = "../../crates/readiness" }
+security-invariants = { workspace = true }
 work-connect-configuration = { path = "../../services/WorkConnect/configuration" }
 work-connect-http = { path = "../../services/WorkConnect/http" }
 work-connect-setup = { path = "../../services/WorkConnect/setup" }

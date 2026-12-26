@@ -24,6 +24,7 @@ manifesto-migration = { path = "migration" }
 
 # Shared crates
 iam-events = { path = "../../crates/iam-events" }
+security-invariants = { workspace = true }
 manifesto-events = { path = "../../crates/manifesto-events" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full", "test-utils"] }
 

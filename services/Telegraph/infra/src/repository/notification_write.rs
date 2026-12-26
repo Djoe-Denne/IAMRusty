@@ -6,12 +6,24 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use std::sync::Arc;
 use uuid::Uuid;
 
-struct NotificationRecipientAuthority(Uuid);
+pub(crate) struct NotificationRecipientAuthority(Uuid);
 
 impl tenant_vault::UserAuthority for NotificationRecipientAuthority {
     fn current_user(&self) -> Option<Uuid> {
         (!self.0.is_nil()).then_some(self.0)
     }
+}
+
+pub(crate) async fn begin_scoped_user_txn(
+    db: &DatabaseConnection,
+    user_id: Uuid,
+) -> Result<tenant_vault::ScopedUserTxn<NotificationRecipientAuthority>, DomainError> {
+    let authority = NotificationRecipientAuthority(user_id);
+    let cap = tenant_vault::VerifiedUserCap::verify(&authority, user_id)
+        .map_err(|_| DomainError::invalid_recipient("Notification recipient user_id is invalid"))?;
+    cap.begin(db).await.map_err(|_| {
+        DomainError::infrastructure_error("Failed to open scoped notification transaction")
+    })
 }
 
 struct NotificationInsertMeta<'a> {
@@ -267,6 +279,69 @@ impl NotificationWriteRepository for NotificationWriteRepositoryImpl {
             })?;
 
         mappers::to_domain_notification(updated_notification)
+    }
+
+    /// Mark a notification as read strictly inside the recipient's RLS scope.
+    async fn mark_as_read_for_user(
+        &self,
+        user_id: Uuid,
+        notification_id: Uuid,
+    ) -> Result<NotificationCommunication, DomainError> {
+        debug!(
+            "Marking notification {} as read for user {}",
+            notification_id, user_id
+        );
+        let scoped = begin_scoped_user_txn(self.db.as_ref(), user_id).await?;
+        let now = Utc::now();
+        let outcome = async {
+            let result = notifications::Entity::update_many()
+                .col_expr(notifications::Column::IsRead, Expr::value(true))
+                .col_expr(notifications::Column::ReadAt, Expr::value(now))
+                .col_expr(notifications::Column::UpdatedAt, Expr::value(now))
+                .filter(notifications::Column::Id.eq(notification_id))
+                .filter(notifications::Column::UserId.eq(user_id))
+                .exec(scoped.transaction())
+                .await
+                .map_err(|e| {
+                    DomainError::infrastructure_error(format!(
+                        "Failed to mark notification as read: {e}"
+                    ))
+                })?;
+            if result.rows_affected == 0 {
+                return Err(DomainError::notification_not_found(format!(
+                    "Notification not found: {notification_id}"
+                )));
+            }
+            let updated = notifications::Entity::find_by_id(notification_id)
+                .one(scoped.transaction())
+                .await
+                .map_err(|e| {
+                    DomainError::infrastructure_error(format!(
+                        "Failed to fetch updated notification: {e}"
+                    ))
+                })?
+                .ok_or_else(|| {
+                    DomainError::notification_not_found(format!(
+                        "Notification not found after update: {notification_id}"
+                    ))
+                })?;
+            mappers::to_domain_notification(updated)
+        }
+        .await;
+        match outcome {
+            Ok(notification) => {
+                scoped.commit().await.map_err(|_| {
+                    DomainError::infrastructure_error(
+                        "Failed to commit scoped notification update".to_owned(),
+                    )
+                })?;
+                Ok(notification)
+            }
+            Err(err) => {
+                let _ = scoped.rollback().await;
+                Err(err)
+            }
+        }
     }
 
     /// Delete expired notifications
@@ -662,5 +737,109 @@ mod scoped_write_tests {
         let outbox_err_repo =
             NotificationWriteRepositoryImpl::new(Arc::new(outbox_err_db), OutboxRecorder::new());
         assert!(outbox_err_repo.create_notification(notif).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn mark_as_read_for_user_scopes_update_and_rejects_missing() {
+        use sea_orm::MockExecResult;
+
+        let user_id = Uuid::new_v4();
+        let notif_id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+        let scope_row = BTreeMap::from([(
+            "user_scope".to_owned(),
+            sea_orm::Value::from(user_id.to_string()),
+        )]);
+        let read_model = notifications::Model {
+            id: notif_id,
+            user_id,
+            title: "Alert".into(),
+            content: b"Payload".to_vec(),
+            content_type: "application/json".into(),
+            is_read: true,
+            priority: 3,
+            expires_at: None,
+            created_at: now,
+            updated_at: now,
+            read_at: Some(now),
+        };
+        let ok_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row.clone()]])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .append_query_results([vec![read_model]])
+            .into_connection();
+        let ok_repo = NotificationWriteRepositoryImpl::new(Arc::new(ok_db), OutboxRecorder::new());
+        assert_eq!(
+            ok_repo
+                .mark_as_read_for_user(user_id, notif_id)
+                .await
+                .ok()
+                .and_then(|n| n.is_read),
+            Some(true)
+        );
+
+        let missing_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row]])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 0,
+            }])
+            .into_connection();
+        let missing_repo =
+            NotificationWriteRepositoryImpl::new(Arc::new(missing_db), OutboxRecorder::new());
+        assert!(missing_repo
+            .mark_as_read_for_user(user_id, notif_id)
+            .await
+            .is_err());
+        assert!(missing_repo
+            .mark_as_read_for_user(Uuid::nil(), notif_id)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn mark_as_read_for_user_rolls_back_on_scope_exec_and_refetch_errors() {
+        use sea_orm::MockExecResult;
+
+        let user_id = Uuid::new_v4();
+        let notif_id = Uuid::new_v4();
+        let scope_row = BTreeMap::from([(
+            "user_scope".to_owned(),
+            sea_orm::Value::from(user_id.to_string()),
+        )]);
+        let scope_err_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_errors([DbErr::Custom("scope fail".into())])
+            .into_connection();
+        let scope_err_repo =
+            NotificationWriteRepositoryImpl::new(Arc::new(scope_err_db), OutboxRecorder::new());
+        assert!(scope_err_repo
+            .mark_as_read_for_user(user_id, notif_id)
+            .await
+            .is_err());
+
+        let exec_err_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![scope_row.clone()]])
+            .append_exec_errors([DbErr::Custom("exec fail".into())])
+            .append_query_results([vec![scope_row.clone()]])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .append_query_errors([DbErr::Custom("refetch fail".into())])
+            .append_query_results([vec![scope_row]])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .append_query_results([Vec::<notifications::Model>::new()])
+            .into_connection();
+        let repo =
+            NotificationWriteRepositoryImpl::new(Arc::new(exec_err_db), OutboxRecorder::new());
+        assert!(repo.mark_as_read_for_user(user_id, notif_id).await.is_err());
+        assert!(repo.mark_as_read_for_user(user_id, notif_id).await.is_err());
+        assert!(repo.mark_as_read_for_user(user_id, notif_id).await.is_err());
     }
 }

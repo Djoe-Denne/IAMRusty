@@ -90,6 +90,24 @@ impl MemberReadRepositoryImpl {
     }
 }
 
+async fn finish_project_read<T>(
+    txn: sea_orm::DatabaseTransaction,
+    outcome: Result<T, DomainError>,
+) -> Result<T, DomainError> {
+    match outcome {
+        Ok(value) => {
+            txn.commit()
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = txn.rollback().await;
+            Err(err)
+        }
+    }
+}
+
 #[async_trait]
 impl MemberReadRepository for MemberReadRepositoryImpl {
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<ProjectMember>, DomainError> {
@@ -108,14 +126,20 @@ impl MemberReadRepository for MemberReadRepositoryImpl {
     }
 
     async fn find_by_project(&self, project_id: &Uuid) -> Result<Vec<ProjectMember>, DomainError> {
+        if project_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
         let members = ProjectMembers::find()
             .filter(project_members::Column::ProjectId.eq(*project_id))
-            .all(self.db.as_ref())
+            .all(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let rows = finish_project_read(txn, members).await?;
 
         let mut result = Vec::new();
-        for model in members {
+        for model in rows {
             let member = MemberMapper::to_domain(model)?;
             result.push(self.load_with_permissions(member).await?);
         }
@@ -155,13 +179,19 @@ impl MemberReadRepository for MemberReadRepositoryImpl {
         project_id: &Uuid,
         user_id: &Uuid,
     ) -> Result<Option<ProjectMember>, DomainError> {
+        if project_id.is_nil() {
+            return Ok(None);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
         let member = ProjectMembers::find()
             .filter(project_members::Column::ProjectId.eq(*project_id))
             .filter(project_members::Column::UserId.eq(*user_id))
             .filter(project_members::Column::RemovedAt.is_null())
-            .one(self.db.as_ref())
+            .one(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let member = finish_project_read(txn, member).await?;
 
         match member {
             Some(model) => {
@@ -469,3 +499,86 @@ impl MemberWriteRepository for MemberRepositoryImpl {
 }
 
 impl MemberRepository for MemberRepositoryImpl {}
+
+#[cfg(test)]
+mod scoped_read_tests {
+    use super::MemberReadRepositoryImpl;
+    use crate::repository::project_member_role_permission_repository::ProjectMemberRolePermissionReadRepositoryImpl;
+    use crate::repository::role_permission_repository::RolePermissionReadRepositoryImpl;
+    use manifesto_domain::port::MemberReadRepository;
+    use sea_orm::{DbBackend, DbErr, MockDatabase};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn find_by_project_and_active_member_scope_reads(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let member_id = Uuid::new_v4();
+        let now = chrono::Utc::now().fixed_offset();
+        let member_row = super::project_members::Model {
+            id: member_id,
+            project_id,
+            user_id,
+            source: "direct".into(),
+            added_by: None,
+            added_at: now,
+            removed_at: None,
+            removal_reason: None,
+            grace_period_ends_at: None,
+            last_access_at: None,
+            is_owner: true,
+        };
+        let scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(project_id.to_string()),
+        )])];
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results([scope.clone()])
+                .append_query_results([vec![member_row.clone()]])
+                .append_query_results([Vec::<
+                    crate::repository::entity::project_member_role_permissions::Model,
+                >::new()])
+                .append_query_results([scope.clone()])
+                .append_query_results([vec![member_row]])
+                .append_query_results([Vec::<
+                    crate::repository::entity::project_member_role_permissions::Model,
+                >::new()])
+                .append_query_results([scope.clone()])
+                .append_query_errors([DbErr::Custom("list fail".into())])
+                .append_query_results([scope])
+                .append_query_errors([DbErr::Custom("active fail".into())])
+                .into_connection(),
+        );
+        let rp = Arc::new(RolePermissionReadRepositoryImpl::new(db.clone()));
+        let pmrp = Arc::new(ProjectMemberRolePermissionReadRepositoryImpl::new(
+            db.clone(),
+            rp,
+        ));
+        let repo = MemberReadRepositoryImpl::new(db, pmrp);
+        assert!(matches!(
+            repo.find_by_project(&Uuid::nil()).await?.as_slice(),
+            []
+        ));
+        assert_eq!(repo.find_by_project(&project_id).await?.len(), 1);
+        assert!(repo
+            .find_active_by_project_and_user(&Uuid::nil(), &user_id)
+            .await?
+            .is_none());
+        assert_eq!(
+            repo.find_active_by_project_and_user(&project_id, &user_id)
+                .await?
+                .map(|m| m.id),
+            Some(member_id)
+        );
+        assert!(repo.find_by_project(&project_id).await.is_err());
+        assert!(repo
+            .find_active_by_project_and_user(&project_id, &user_id)
+            .await
+            .is_err());
+        Ok(())
+    }
+}

@@ -22,6 +22,7 @@ use sentinel_sync::translator::{
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    security_invariants::require_run_env()?;
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

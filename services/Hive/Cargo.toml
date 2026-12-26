@@ -24,6 +24,7 @@ hive-migration = { path = "migration" }
 
 # Shared crates
 hive-events = { path = "../../crates/hive-events" }
+security-invariants = { workspace = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full", "test-utils"] }
 
 # Web & HTTP

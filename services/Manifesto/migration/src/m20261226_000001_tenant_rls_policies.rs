@@ -10,6 +10,7 @@ DROP POLICY IF EXISTS projects_tenant_isolation ON projects;
 CREATE POLICY projects_tenant_isolation ON projects
     USING (
         visibility = 'public'
+        OR id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
         OR (owner_type = 'organization' AND owner_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
         OR (owner_type = 'personal' AND owner_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid)
     )
@@ -48,15 +49,23 @@ CREATE INDEX IF NOT EXISTS idx_project_components_project_id_id
     ON project_components (project_id, id);
 
 DO $$
+DECLARE
+    tbl RECORD;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manifesto_app') THEN
+        GRANT USAGE ON SCHEMA public TO manifesto_app;
         REVOKE CREATE ON SCHEMA public FROM manifesto_app;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON
-            projects,
-            manifesto_custody_deliveries,
-            project_members,
-            project_components
-        TO manifesto_app;
+        FOR tbl IN
+            SELECT tablename FROM pg_tables
+            WHERE schemaname = 'public' AND tablename <> 'seaql_migrations'
+        LOOP
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO manifesto_app', tbl.tablename);
+        END LOOP;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO manifesto_app;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO manifesto_app;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO manifesto_app;
     END IF;
 END
 $$;

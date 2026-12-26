@@ -26,6 +26,9 @@ impl HasLoggingConfig for BinaryLogging {
 /// No listener is started before the complete application has initialized.
 #[tokio::main]
 async fn main() -> Result<(), DomainError> {
+    security_invariants::require_run_env().map_err(|_| DomainError::InvalidInput {
+        message: "RUN_ENV must be explicitly set".to_owned(),
+    })?;
     let config = load_config().map_err(|_| DomainError::InvalidInput {
         message: "Invalid OAuthConnect configuration".to_owned(),
     })?;

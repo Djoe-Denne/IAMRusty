@@ -2,6 +2,7 @@ services:
   web:
     image: aiforall-web:ci
     environment:
+      - RUN_ENV=production
       - AIFORALL_WEB_TLS_CERT_PATH=/etc/certs/web.crt
       - AIFORALL_WEB_TLS_KEY_PATH=/etc/certs/web.key
       - AIFORALL_WEB_TLS_CLIENT_CA_PATH=/etc/certs/ca.crt

@@ -260,8 +260,11 @@ class AdmissionFixtureTests(unittest.TestCase):
             request, _, _ = self.sample(name)
             pod = request["podSpec"]
             app, = pod["containers"]
+            env = {item["name"]: item["value"] for item in app["env"]}
+            self.assertEqual(env.get("RUN_ENV"), "production")
+            if name in {"hive", "monolith"}:
+                self.assertEqual(env.get("HIVE_EXTERNAL_LINK_KEY_FILE"), "/run/hive-external-link/key")
             if name == "web":
-                env = {item["name"]: item["value"] for item in app["env"]}
                 self.assertEqual(env["AIFORALL_WEB_TLS_CERT_PATH"], "/app/certs/web.crt")
                 self.assertEqual(env["AIFORALL_WEB_TLS_KEY_PATH"], "/app/certs/web.key")
                 self.assertEqual(env["AIFORALL_WEB_TLS_CLIENT_CA_PATH"], "/app/certs/ca.crt")

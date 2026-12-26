@@ -109,6 +109,16 @@ impl NotificationWriteRepository for CombinedNotificationRepositoryImpl {
         self.write_repo.mark_as_read(notification_id).await
     }
 
+    async fn mark_as_read_for_user(
+        &self,
+        user_id: Uuid,
+        notification_id: Uuid,
+    ) -> Result<NotificationCommunication, DomainError> {
+        self.write_repo
+            .mark_as_read_for_user(user_id, notification_id)
+            .await
+    }
+
     /// Delete expired notifications
     async fn delete_expired_notifications(&self) -> Result<u64, DomainError> {
         self.write_repo.delete_expired_notifications().await
@@ -146,3 +156,30 @@ impl NotificationWriteRepository for CombinedNotificationRepositoryImpl {
 }
 
 impl NotificationRepository for CombinedNotificationRepositoryImpl {}
+
+#[cfg(test)]
+mod tests {
+    use super::CombinedNotificationRepositoryImpl;
+    use crate::repository::{NotificationReadRepositoryImpl, NotificationWriteRepositoryImpl};
+    use rustycog::outbox::OutboxRecorder;
+    use sea_orm::{DbBackend, MockDatabase};
+    use std::sync::Arc;
+    use telegraph_domain::port::repository::NotificationWriteRepository;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn mark_as_read_for_user_delegates_to_write_repository() {
+        let db = Arc::new(MockDatabase::new(DbBackend::Postgres).into_connection());
+        let combined = CombinedNotificationRepositoryImpl::new(
+            Arc::new(NotificationReadRepositoryImpl::new(db.clone())),
+            Arc::new(NotificationWriteRepositoryImpl::new(
+                db,
+                OutboxRecorder::new(),
+            )),
+        );
+        assert!(combined
+            .mark_as_read_for_user(Uuid::nil(), Uuid::new_v4())
+            .await
+            .is_err());
+    }
+}

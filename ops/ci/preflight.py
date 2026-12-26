@@ -618,10 +618,12 @@ def _run_stage2_ci_parity(
                 )
 
         pkg_args = [arg for pkg in packages for arg in ("-p", pkg)]
+        rust_test_env = {**os.environ, "RUN_ENV": os.environ.get("RUN_ENV", "test")}
         err = _run_step(
             "rust-unit-tests",
             ["cargo", "test", "--locked", *pkg_args, "--lib", "--bins"],
             cwd=root,
+            env=rust_test_env,
         )
         if err:
             failures.append(err)
@@ -690,10 +692,12 @@ def _run_stage3_coverage(
     with tempfile.TemporaryDirectory(prefix="preflight-lcov-") as tmp_dir:
         lcov_path = Path(tmp_dir) / "lcov.info"
         pkg_args = [arg for pkg in packages for arg in ("-p", pkg)]
+        rust_test_env = {**os.environ, "RUN_ENV": os.environ.get("RUN_ENV", "test")}
         err = _run_step(
             "llvm-cov-unit",
             ["cargo", "llvm-cov", "--locked", "--no-report", *pkg_args, "--lib", "--bins"],
             cwd=root,
+            env=rust_test_env,
         )
         if err:
             return [err]

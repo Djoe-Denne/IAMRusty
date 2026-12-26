@@ -257,10 +257,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         member_limit: u32,
         added_by: uuid::Uuid,
     ) -> Result<ProjectMember, ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(member.project_id).await?;
         let result = async {
             lock_project_row(&txn, member.project_id).await?;
             if let Some(active) =
@@ -338,10 +335,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         grants: &[(String, String)],
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<ProjectMember, ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(member.project_id).await?;
         let result = async {
             lock_project_row(&txn, member.project_id).await?;
             let member =
@@ -380,10 +374,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         grace_period_days: i64,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<(), ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(member.project_id).await?;
         let result = async {
             lock_project_row(&txn, member.project_id).await?;
             let mut member =
@@ -405,10 +396,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         permission: &str,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<ProjectMember, ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(member.project_id).await?;
         let result = async {
             lock_project_row(&txn, member.project_id).await?;
             let member =
@@ -437,10 +425,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         role_permission_id: uuid::Uuid,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<(), ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project_id(member.project_id).await?;
         let result = async {
             lock_project_row(&txn, member.project_id).await?;
             let member =
@@ -467,10 +452,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         personal_project_limit: u32,
         events: Vec<Box<dyn DomainEvent>>,
     ) -> Result<(Project, ProjectMember, ProjectMember), ApplicationError> {
-        let txn =
-            self.db.begin_write_transaction().await.map_err(|e| {
-                ApplicationError::Internal(format!("failed to begin transaction: {e}"))
-            })?;
+        let txn = self.begin_scoped_for_project(&project).await?;
         let result = async {
             lock_project_revision(
                 &txn,

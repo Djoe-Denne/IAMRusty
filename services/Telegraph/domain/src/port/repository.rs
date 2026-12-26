@@ -77,6 +77,16 @@ pub trait NotificationWriteRepository: Send + Sync {
         notification_id: Uuid,
     ) -> Result<NotificationCommunication, DomainError>;
 
+    /// Mark a notification as read within the owning user's RLS scope.
+    #[must_use = "await the future"]
+    async fn mark_as_read_for_user(
+        &self,
+        _user_id: Uuid,
+        notification_id: Uuid,
+    ) -> Result<NotificationCommunication, DomainError> {
+        self.mark_as_read(notification_id).await
+    }
+
     /// Delete expired notifications
     #[must_use = "await the future"]
     async fn delete_expired_notifications(&self) -> Result<u64, DomainError>;

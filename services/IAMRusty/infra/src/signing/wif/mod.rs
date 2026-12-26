@@ -79,9 +79,8 @@ fn validate_wif_token_url_for_env(
 }
 
 fn validate_wif_token_url(field: &str, raw: &str) -> Result<bool, DomainError> {
-    let explicit_hardened = std::env::var("RUN_ENV")
-        .is_ok_and(|env| security_invariants::is_hardened_runtime(Some(&env)));
-    validate_wif_token_url_for_env(field, raw, explicit_hardened)
+    let hardened = security_invariants::is_hardened_process_env();
+    validate_wif_token_url_for_env(field, raw, hardened)
 }
 
 /// Build the hardened HTTP client shared by AWS, Azure, and GCP WIF token exchangers:

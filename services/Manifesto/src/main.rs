@@ -3,6 +3,7 @@ use manifesto_setup::{load_config, setup_logging, Application};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    security_invariants::require_run_env()?;
     // Load application configuration
     let config = load_config()?;
     setup_logging(&config);

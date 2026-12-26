@@ -8,8 +8,8 @@ use manifesto_domain::value_objects::{DataClassification, OwnerType, ProjectStat
 use rustycog::core::error::DomainError;
 use sea_orm::{
     sea_query::Expr, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseConnection, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
-    QueryTrait,
+    DatabaseConnection, DbBackend, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, QueryTrait, Statement, TransactionTrait,
 };
 use std::str::FromStr;
 use std::sync::Arc;
@@ -214,19 +214,88 @@ fn visible_projects(
         .filter(Condition::any().add(independent).add(rule)))
 }
 
+pub(crate) async fn begin_project_read_txn(
+    db: &DatabaseConnection,
+    project_id: Uuid,
+) -> Result<sea_orm::DatabaseTransaction, DomainError> {
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+    if tenant_vault::set_project_scope(&txn, project_id)
+        .await
+        .is_err()
+    {
+        let _ = txn.rollback().await;
+        return Err(DomainError::internal_error(
+            "Failed to install project RLS scope",
+        ));
+    }
+    Ok(txn)
+}
+
+async fn begin_owner_read_txn(
+    db: &DatabaseConnection,
+    owner_type: OwnerType,
+    owner_id: Uuid,
+) -> Result<sea_orm::DatabaseTransaction, DomainError> {
+    let setting = match owner_type {
+        OwnerType::Organization => "app.current_org_id",
+        OwnerType::Personal => "app.current_user_id",
+    };
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+    let owner = owner_id.to_string();
+    let installed = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT set_config($1, $2, true) AS owner_scope",
+            [setting.into(), owner.as_str().into()],
+        ))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| row.try_get::<String>("", "owner_scope").ok());
+    if installed.as_deref() != Some(owner.as_str()) {
+        let _ = txn.rollback().await;
+        return Err(DomainError::internal_error(
+            "Failed to install owner RLS scope",
+        ));
+    }
+    Ok(txn)
+}
+
 #[async_trait]
 impl ProjectReadRepository for ProjectReadRepositoryImpl {
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<Project>, DomainError> {
         debug!("Finding project by ID: {}", id);
-
+        if id.is_nil() {
+            return Ok(None);
+        }
+        let txn = begin_project_read_txn(self.db.as_ref(), *id).await?;
         let project = Projects::find_by_id(*id)
-            .one(self.db.as_ref())
+            .one(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
         match project {
-            Some(model) => Ok(Some(ProjectMapper::to_domain(model)?)),
-            None => Ok(None),
+            Ok(Some(model)) => {
+                txn.commit()
+                    .await
+                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+                Ok(Some(ProjectMapper::to_domain(model)?))
+            }
+            Ok(None) => {
+                txn.commit()
+                    .await
+                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+                Ok(None)
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                Err(err)
+            }
         }
     }
 
@@ -236,16 +305,29 @@ impl ProjectReadRepository for ProjectReadRepositoryImpl {
         owner_id: &Uuid,
     ) -> Result<Vec<Project>, DomainError> {
         debug!("Finding projects by owner: {} {}", owner_type, owner_id);
-
+        if owner_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let txn = begin_owner_read_txn(self.db.as_ref(), owner_type, *owner_id).await?;
         let projects = Projects::find()
             .filter(projects::Column::OwnerType.eq(owner_type.as_str()))
             .filter(projects::Column::OwnerId.eq(*owner_id))
             .order_by(projects::Column::CreatedAt, Order::Desc)
-            .all(self.db.as_ref())
+            .all(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        projects.into_iter().map(ProjectMapper::to_domain).collect()
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        match projects {
+            Ok(rows) => {
+                txn.commit()
+                    .await
+                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+                rows.into_iter().map(ProjectMapper::to_domain).collect()
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                Err(err)
+            }
+        }
     }
 
     async fn organization_owners(
@@ -510,3 +592,107 @@ impl ProjectWriteRepository for ProjectRepositoryImpl {
 }
 
 impl ProjectRepository for ProjectRepositoryImpl {}
+
+#[cfg(test)]
+mod scoped_read_tests {
+    use super::ProjectReadRepositoryImpl;
+    use crate::repository::entity::projects;
+    use chrono::Utc;
+    use manifesto_domain::port::ProjectReadRepository;
+    use manifesto_domain::value_objects::OwnerType;
+    use sea_orm::{DbBackend, DbErr, MockDatabase};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn sample_row(proj_id: Uuid, owner_id: Uuid) -> projects::Model {
+        let now = Utc::now().fixed_offset();
+        projects::Model {
+            id: proj_id,
+            name: "Demo".into(),
+            description: None,
+            content_id: None,
+            content_revision: None,
+            status: "active".into(),
+            owner_type: "personal".into(),
+            owner_id,
+            created_by: owner_id,
+            visibility: "private".into(),
+            external_collaboration_enabled: false,
+            data_classification: "internal".into(),
+            revision: 0,
+            created_at: now,
+            updated_at: now,
+            published_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn find_by_id_and_owner_scope_read_transactions() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let proj_id = Uuid::new_v4();
+        let owner_id = Uuid::new_v4();
+        let row = sample_row(proj_id, owner_id);
+        let proj_scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(proj_id.to_string()),
+        )])];
+        let owner_scope = vec![BTreeMap::from([(
+            "owner_scope".to_owned(),
+            sea_orm::Value::from(owner_id.to_string()),
+        )])];
+        let by_id_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([proj_scope.clone()])
+            .append_query_results([vec![row.clone()]])
+            .append_query_results([proj_scope])
+            .append_query_errors([DbErr::Custom("by_id fail".into())])
+            .append_query_errors([DbErr::Custom("scope fail".into())])
+            .into_connection();
+        let repo = ProjectReadRepositoryImpl::new(Arc::new(by_id_db));
+        assert!(repo.find_by_id(&Uuid::nil()).await?.is_none());
+        assert_eq!(
+            repo.find_by_id(&proj_id).await?.map(|p| p.id),
+            Some(proj_id)
+        );
+        assert!(repo.find_by_id(&proj_id).await.is_err());
+        assert!(repo.find_by_id(&proj_id).await.is_err());
+
+        let by_owner_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([owner_scope.clone()])
+            .append_query_results([vec![row]])
+            .append_query_results([owner_scope.clone()])
+            .append_query_results([Vec::<projects::Model>::new()])
+            .append_query_results([owner_scope])
+            .append_query_errors([DbErr::Custom("owner fail".into())])
+            .append_query_results([vec![BTreeMap::from([(
+                "owner_scope".to_owned(),
+                sea_orm::Value::from(Uuid::new_v4().to_string()),
+            )])]])
+            .into_connection();
+        let owner_repo = ProjectReadRepositoryImpl::new(Arc::new(by_owner_db));
+        assert!(owner_repo
+            .find_by_owner(OwnerType::Personal, &Uuid::nil())
+            .await?
+            .is_empty());
+        assert_eq!(
+            owner_repo
+                .find_by_owner(OwnerType::Personal, &owner_id)
+                .await?
+                .len(),
+            1
+        );
+        assert!(owner_repo
+            .find_by_owner(OwnerType::Organization, &owner_id)
+            .await?
+            .is_empty());
+        assert!(owner_repo
+            .find_by_owner(OwnerType::Personal, &owner_id)
+            .await
+            .is_err());
+        assert!(owner_repo
+            .find_by_owner(OwnerType::Personal, &owner_id)
+            .await
+            .is_err());
+        Ok(())
+    }
+}

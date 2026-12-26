@@ -217,10 +217,14 @@ impl InvitationIssuer for HiveOutboxUnitOfWorkImpl {
         proof: Zeroizing<String>,
     ) -> Result<OrganizationInvitation, DomainError> {
         let key = self.delivery.as_ref().ok_or_else(delivery_unavailable)?;
-        let txn = self.begin().await.map_err(|_| delivery_unavailable())?;
+        let scoped = self
+            .begin_for_org(invitation.organization_id)
+            .await
+            .map_err(|_| delivery_unavailable())?;
+        let txn = scoped.transaction();
         let result = async {
             invitation.role_permissions = Self::resolve_replacement_roles(
-                &txn,
+                txn,
                 invitation.organization_id,
                 &invitation.role_permissions,
             )
@@ -240,16 +244,16 @@ impl InvitationIssuer for HiveOutboxUnitOfWorkImpl {
             .await
             .map_err(|_| ApplicationError::internal_error("Expired invitation cleanup failed"))?;
             let model = OrganizationInvitationMapper::to_active_model(&invitation)?
-                .insert(&txn)
+                .insert(txn)
                 .await
                 .map_err(|_| ApplicationError::internal_error("Invitation insert failed"))?;
             let mut saved = OrganizationInvitationMapper::to_domain(model)?;
             saved.organization_name = invitation.organization_name;
-            self.record(&txn, &event).await?;
+            self.record(txn, &event).await?;
             Ok(saved)
         }
         .await;
-        Self::finish(txn, result)
+        Self::finish_scoped(scoped, result)
             .await
             .map_err(|error| match error {
                 ApplicationError::Domain(error) => error,

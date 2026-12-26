@@ -179,7 +179,7 @@ identity_file = "/app/config/sentinel-projection.pem"
             **{file: (pki / file).read_bytes() for file in files},
         },
     )
-    env = [*POSTGRES_ENV, {"name": "RUST_LOG", "value": "error"}]
+    env = [*POSTGRES_ENV, {"name": "RUN_ENV", "value": "k6"}, {"name": "RUST_LOG", "value": "error"}]
     for field, key in (("STORE_ID", "store-id"), ("AUTHORIZATION_MODEL_ID", "model-id")):
         env.append({"name": f"SENTINEL_SYNC_OPENFGA__{field}", "valueFrom": {
             "configMapKeyRef": {"name": "local-full-fga", "key": key}}})

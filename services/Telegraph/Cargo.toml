@@ -24,6 +24,7 @@ telegraph-migration = { path = "migration" }
 
 # Shared crates
 iam-events = { path = "../../crates/iam-events" }
+security-invariants = { workspace = true }
 
 # Configuration
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full", "test-utils"] }

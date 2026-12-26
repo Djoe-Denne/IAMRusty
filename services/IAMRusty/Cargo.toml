@@ -26,6 +26,7 @@ iam-configuration = { path = "configuration" }
 
 # Shared crates
 iam-events = { path = "../../crates/iam-events" }
+security-invariants = { workspace = true }
 
 # Web & HTTP
 axum = { workspace = true }
