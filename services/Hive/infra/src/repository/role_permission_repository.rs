@@ -138,24 +138,57 @@ impl RolePermissionReadRepository for RolePermissionReadRepositoryImpl {
         resource_type: &str,
         permission: &str,
     ) -> Result<Option<RolePermission>, DomainError> {
-        debug!("Finding role permissions by organization ID: {} and resource type: {} and permission ID: {}", organization_id, resource_type, permission);
+        self.find_by_org_role_scoped(organization_id, resource_type, permission)
+            .await
+    }
 
+    async fn find_by_organization(
+        &self,
+        organization_id: &Uuid,
+    ) -> Result<Vec<RolePermission>, DomainError> {
+        self.find_by_org_scoped(organization_id).await
+    }
+
+    async fn find_by_organization_roles(
+        &self,
+        organization_id: &Uuid,
+        role_permissions: &[RolePermission],
+    ) -> Result<Vec<RolePermission>, DomainError> {
+        self.find_by_org_roles_scoped(organization_id, role_permissions)
+            .await
+    }
+}
+
+impl RolePermissionReadRepositoryImpl {
+    async fn find_by_org_role_scoped(
+        &self,
+        organization_id: &Uuid,
+        resource_type: &str,
+        permission: &str,
+    ) -> Result<Option<RolePermission>, DomainError> {
+        debug!("Finding role permissions by organization ID: {} and resource type: {} and permission ID: {}", organization_id, resource_type, permission);
+        if organization_id.is_nil() {
+            return Ok(None);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
         let role_permissions = OrganizationRolePermissions::find()
             .filter(role_permissions::Column::OrganizationId.eq(*organization_id))
             .filter(role_permissions::Column::ResourceId.eq(resource_type))
             .filter(role_permissions::Column::PermissionId.eq(permission))
-            .all(self.db.as_ref())
+            .all(scoped.transaction())
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let rows = super::organization_repository::finish_org_txn(scoped, role_permissions).await?;
 
-        role_permissions
-            .into_iter()
+        rows.into_iter()
             .next()
             .map(RolePermissionMapper::to_domain)
             .transpose()
     }
 
-    async fn find_by_organization(
+    async fn find_by_org_scoped(
         &self,
         organization_id: &Uuid,
     ) -> Result<Vec<RolePermission>, DomainError> {
@@ -163,20 +196,25 @@ impl RolePermissionReadRepository for RolePermissionReadRepositoryImpl {
             "Finding role permissions by organization ID: {}",
             organization_id
         );
-
+        if organization_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
         let role_permissions = OrganizationRolePermissions::find()
             .filter(role_permissions::Column::OrganizationId.eq(*organization_id))
-            .all(self.db.as_ref())
+            .all(scoped.transaction())
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let rows = super::organization_repository::finish_org_txn(scoped, role_permissions).await?;
 
-        role_permissions
-            .into_iter()
+        rows.into_iter()
             .map(RolePermissionMapper::to_domain)
             .collect()
     }
 
-    async fn find_by_organization_roles(
+    async fn find_by_org_roles_scoped(
         &self,
         organization_id: &Uuid,
         role_permissions: &[RolePermission],
@@ -185,13 +223,19 @@ impl RolePermissionReadRepository for RolePermissionReadRepositoryImpl {
             "Finding role permissions by organization ID: {} and role permissions: {:?}",
             organization_id, role_permissions
         );
-
-        Self::find_by_organization_roles_with_connection(
-            self.db.as_ref(),
+        if organization_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let result = Self::find_by_organization_roles_with_connection(
+            scoped.transaction(),
             organization_id,
             role_permissions,
         )
-        .await
+        .await;
+        super::organization_repository::finish_org_txn(scoped, result).await
     }
 }
 
@@ -280,20 +324,46 @@ impl RolePermissionWriteRepository for RolePermissionWriteRepositoryImpl {
         organization_id: &Uuid,
         role_permission: &RolePermission,
     ) -> Result<RolePermission, DomainError> {
+        self.save_scoped(organization_id, role_permission).await
+    }
+
+    async fn delete_by_organization(&self, organization_id: &Uuid) -> Result<(), DomainError> {
+        self.delete_by_org_scoped(organization_id).await
+    }
+}
+
+impl RolePermissionWriteRepositoryImpl {
+    async fn save_scoped(
+        &self,
+        organization_id: &Uuid,
+        role_permission: &RolePermission,
+    ) -> Result<RolePermission, DomainError> {
         debug!(
             "Saving role permission with {} for organization {}",
             role_permission.name.as_deref().unwrap_or("Unknown"),
             organization_id
         );
-        Self::save_with_connection(self.db.as_ref(), organization_id, role_permission).await
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let saved =
+            Self::save_with_connection(scoped.transaction(), organization_id, role_permission)
+                .await;
+        super::organization_repository::finish_org_txn(scoped, saved).await
     }
 
-    async fn delete_by_organization(&self, organization_id: &Uuid) -> Result<(), DomainError> {
+    async fn delete_by_org_scoped(&self, organization_id: &Uuid) -> Result<(), DomainError> {
         debug!(
             "Deleting role permissions by organization ID: {}",
             organization_id
         );
-        Self::delete_by_organization_with_connection(self.db.as_ref(), organization_id).await
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let deleted =
+            Self::delete_by_organization_with_connection(scoped.transaction(), organization_id)
+                .await;
+        super::organization_repository::finish_org_txn(scoped, deleted).await
     }
 }
 
@@ -369,3 +439,94 @@ impl RolePermissionWriteRepository for RolePermissionRepositoryImpl {
 }
 
 impl RolePermissionRepository for RolePermissionRepositoryImpl {}
+
+#[cfg(test)]
+mod scoped_rls_tests {
+    use super::{
+        role_permissions, RolePermissionReadRepositoryImpl, RolePermissionWriteRepositoryImpl,
+    };
+    use chrono::Utc;
+    use hive_domain::port::repository::{
+        RolePermissionReadRepository, RolePermissionWriteRepository,
+    };
+    use sea_orm::{DbBackend, MockDatabase, MockExecResult};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn tenant_row(org: Uuid) -> Vec<BTreeMap<String, sea_orm::Value>> {
+        vec![BTreeMap::from([(
+            "tenant_scope".to_owned(),
+            sea_orm::Value::from(org.to_string()),
+        )])]
+    }
+
+    #[tokio::test]
+    async fn role_permission_repos_scope_org_reads_and_writes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let org = Uuid::new_v4();
+        let rid = Uuid::new_v4();
+        let now = Utc::now();
+        let row = role_permissions::Model {
+            id: rid,
+            organization_id: org,
+            name: "org:admin".into(),
+            resource_id: "organization".into(),
+            permission_id: "admin".into(),
+            description: None,
+            created_at: now,
+        };
+        let domain = super::RolePermissionMapper::to_domain(row.clone())?;
+        let read_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([tenant_row(org)])
+            .append_query_results([vec![row.clone()]])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([vec![row.clone()]])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([vec![row.clone()]])
+            .into_connection();
+        let r = RolePermissionReadRepositoryImpl::new(Arc::new(read_db));
+        assert!(r
+            .find_by_organization_role(&Uuid::nil(), "organization", "admin")
+            .await?
+            .is_none());
+        assert_eq!(
+            r.find_by_organization_role(&org, "organization", "admin")
+                .await?
+                .and_then(|x| x.id),
+            Some(rid)
+        );
+        assert!(matches!(
+            r.find_by_organization(&Uuid::nil()).await?.as_slice(),
+            []
+        ));
+        assert_eq!(r.find_by_organization(&org).await?.len(), 1);
+        assert!(matches!(
+            r.find_by_organization_roles(&Uuid::nil(), &[])
+                .await?
+                .as_slice(),
+            []
+        ));
+        assert_eq!(
+            r.find_by_organization_roles(&org, std::slice::from_ref(&domain))
+                .await?
+                .len(),
+            1
+        );
+
+        let write_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([tenant_row(org)])
+            .append_query_results([Vec::<role_permissions::Model>::new()])
+            .append_query_results([vec![row]])
+            .append_query_results([tenant_row(org)])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .into_connection();
+        let w = RolePermissionWriteRepositoryImpl::new(Arc::new(write_db));
+        assert_eq!(w.save(&org, &domain).await?.id, Some(rid));
+        w.delete_by_organization(&org).await?;
+        Ok(())
+    }
+}

@@ -11,8 +11,10 @@ description = "Organization-bound record authentication, transaction scope and f
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 sea-orm.workspace = true
+security-invariants = { workspace = true }
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }

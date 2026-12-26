@@ -48,6 +48,19 @@ use tracing::info;
 
 pub use telegraph_domain::port::communication::ResetDeliveryGate;
 
+async fn setup_database(config: &TelegraphConfig) -> Result<DbConnectionPool, anyhow::Error> {
+    let db_pool = Box::pin(DbConnectionPool::new(&config.database)).await?;
+    let read_conn =
+        (!config.database.read_replicas.is_empty()).then(|| db_pool.get_read_connection());
+    tenant_vault::enforce_process_postgres_role(
+        "telegraph",
+        db_pool.get_write_connection().as_ref(),
+        read_conn.as_deref(),
+    )
+    .await?;
+    Ok(db_pool)
+}
+
 /// Telegraph application context
 pub struct TelegraphApp {
     state: AppState,
@@ -85,7 +98,7 @@ impl TelegraphApp {
         let email_service = setup_email_service(&config)?;
         let gate = setup_reset_delivery_gate(&config, outbound.reset_delivery_gate)?;
 
-        let db_pool = Box::pin(DbConnectionPool::new(&config.database)).await?;
+        let db_pool = setup_database(&config).await?;
         let db_write = db_pool.get_write_connection();
         info!(
             replicas = config.database.read_replicas.len(),

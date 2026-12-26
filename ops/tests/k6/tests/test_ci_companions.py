@@ -103,12 +103,29 @@ class CompanionTests(unittest.TestCase):
                 (pki / f"{role}.key").write_text("fixture")
                 (pki / f"{role}.crt").write_text("-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n")
             campaign.directory_material = DirectoryMaterial(pki, values["run_id"])
+            campaign.sql.return_value = "t"
             recovery_mesh.create_companions(campaign)
-            self.assertEqual(campaign.sql.call_count, 3)
+            # 3 CREATE DATABASE + 3 NOBYPASSRLS role provisions + 3 live post-rollout RLS verifications
+            self.assertEqual(campaign.sql.call_count, 9)
             self.assertEqual(campaign.rollout.call_count, 3)
-            self.assertEqual({call.args[0] for call in campaign.sql.call_args_list},
+            create_db_sql = {call.args[0] for call in campaign.sql.call_args_list[:6]
+                             if call.args[0].startswith("CREATE DATABASE")}
+            self.assertEqual(create_db_sql,
                              {f'CREATE DATABASE "{campaign.state["values"]["database"]}_{service}";'
                               for service in COMPANIONS})
+            role_sql = [call.args[0] for call in campaign.sql.call_args_list[:6]
+                        if "NOBYPASSRLS" in call.args[0]]
+            self.assertEqual(len(role_sql), 3)
+            for service in COMPANIONS:
+                self.assertTrue(any(f"CREATE ROLE {service}_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS" in q
+                                    for q in role_sql))
+            verify_calls = campaign.sql.call_args_list[6:]
+            self.assertEqual([call.args[1] for call in verify_calls],
+                             [f'{campaign.state["values"]["database"]}_{service}' for service in COMPANIONS])
+            for call, service in zip(verify_calls, COMPANIONS, strict=True):
+                self.assertIn(f"rolname = '{service}_app'", call.args[0])
+                self.assertIn("NOT rolsuper AND NOT rolbypassrls", call.args[0])
+                self.assertIn("c.relrowsecurity AND c.relforcerowsecurity", call.args[0])
             # The gateway needs this image before the companion deployments.
             # Bootstrap loads it once, alongside the other admitted images.
             campaign.r.cli.assert_not_called()
@@ -125,8 +142,13 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(len(deployments), 3)
             common = campaign.secret.call_args_list[0].args[1]
             self.assertNotIn("k6.toml", common)
+            for service in COMPANIONS:
+                self.assertIn(f"{service}-app-password", common)
+                self.assertNotEqual(common[f"{service}-app-password"], values["database_password"])
             hive_name, hive_files = campaign.secret.call_args_list[1].args
             hive_config = tomllib.loads(hive_files["k6.toml"])
+            self.assertEqual(hive_config["database"]["creds"], {"username": "", "password": ""})
+            self.assertNotIn(values["database_password"], hive_files["k6.toml"])
             self.assertTrue(hive_config["work_administration_enabled"])
             self.assertEqual(hive_config["logging"]["filter"], "error")
             self.assertTrue(hive_config["directory_enrollment"]["provisioning"])
@@ -248,6 +270,11 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(env[prefix + "_SERVER__TLS_REQUIRE_CLIENT_CERT"]["value"], "true")
                 self.assertEqual(env[prefix + "_AUTH__MESH__TRUSTED_GATEWAY_SAN"]["value"], "envoy-mesh")
                 self.assertEqual(env[prefix + "_DATABASE__DB"]["value"], campaign.state["values"]["database"] + "_" + service)
+                self.assertEqual(env[prefix + "_DATABASE__CREDS__USERNAME"]["value"], f"{service}_app")
+                self.assertEqual(
+                    env[prefix + "_DATABASE__CREDS__PASSWORD"]["valueFrom"]["secretKeyRef"],
+                    {"name": values["name"] + "-companions", "key": f"{service}-app-password"},
+                )
                 migration, = spec["initContainers"]
                 self.assertEqual(migration["command"], ["/app/bin/" + service + "migration", "up"])
                 self.assertEqual(migration["volumeMounts"], [recovery_mesh.TLS_MOUNT])
@@ -290,6 +317,7 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(iam["queue"]["default_queues"], ["user-events"])
 
             campaign.reset_mock()
+            campaign.sql.return_value = "t"
             campaign.state["shard"] = "enterprise-custody"
             recovery_mesh.create_companions(campaign)
             private = dict(item.args for item in campaign.secret.call_args_list)
@@ -306,9 +334,15 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(ttl["value"], "15")
 
             campaign.reset_mock()
+            campaign.sql.return_value = "t"
             campaign.state["shard"] = "browser-protection"
             recovery_mesh.create_companions(campaign, mail_only=True)
-            campaign.sql.assert_called_once_with(f'CREATE DATABASE "{values["database"]}_telegraph";')
+            self.assertEqual(campaign.sql.call_count, 3)
+            self.assertEqual(campaign.sql.call_args_list[0].args[0],
+                             f'CREATE DATABASE "{values["database"]}_telegraph";')
+            self.assertIn("CREATE ROLE telegraph_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS",
+                          campaign.sql.call_args_list[1].args[0])
+            self.assertEqual(campaign.sql.call_args_list[2].args[1], f'{values["database"]}_telegraph')
             campaign.rollout.assert_called_once_with(values["name"] + "-mesh-telegraph")
             self.assertNotIn("hive-address.pem", str(campaign.secret.call_args_list))
             self.assertNotIn("iam-token", str(campaign.secret.call_args_list))
@@ -316,6 +350,12 @@ class CompanionTests(unittest.TestCase):
                            if call.args[0]["kind"] == "Deployment"]
             self.assertEqual([c["name"] for c in deployment["spec"]["template"]["spec"]["containers"]],
                              ["telegraph", "mailhog"])
+
+            # Fail closed when live RLS verification returns false.
+            campaign.reset_mock()
+            campaign.sql.return_value = "f"
+            with self.assertRaisesRegex(Refused, "E2E_LIVE_RLS_ENFORCEMENT_TELEGRAPH"):
+                recovery_mesh.create_companions(campaign, mail_only=True)
 
 
 if __name__ == "__main__":

@@ -101,8 +101,15 @@ async fn change_rule(
 #[async_trait]
 impl DirectoryPolicyRepository for WriterAdministration {
     async fn management(&self, org: Uuid) -> Result<Management, Error> {
-        let row = self
-            .0
+        if org.is_nil() {
+            return Ok(Management::Missing);
+        }
+        let scoped =
+            crate::repository::organization_repository::begin_org_read_txn(self.0.as_ref(), org)
+                .await
+                .map_err(unavailable)?;
+        let row = scoped
+            .transaction()
             .query_one_raw(query(
                 "SELECT o.directory_managed,e.enrollment_id,e.intent_fingerprint,e.phase,
                  e.profile_id,e.binding_id,b.receipt::text AS receipt
@@ -111,7 +118,17 @@ impl DirectoryPolicyRepository for WriterAdministration {
                 vec![org.into()],
             ))
             .await
-            .map_err(unavailable)?;
+            .map_err(unavailable);
+        let row = match row {
+            Ok(row) => {
+                scoped.commit().await.map_err(unavailable)?;
+                row
+            }
+            Err(err) => {
+                let _ = scoped.rollback().await;
+                return Err(err);
+            }
+        };
         let Some(row) = row else {
             return Ok(Management::Missing);
         };
@@ -168,7 +185,7 @@ impl DirectoryPolicyRepository for WriterAdministration {
         {
             return Err(Error::Conflict);
         }
-        let tx = self.enrollment_transaction().await?;
+        let tx = self.enrollment_transaction(org).await?;
         let managed = lock_organization(&tx, org).await?;
         lock_grant(&tx, org, actor).await?;
         if managed.is_some() || read_reservation(&tx, org).await?.is_none() {
@@ -202,7 +219,7 @@ impl DirectoryPolicyRepository for WriterAdministration {
     }
 
     async fn admin(&self, actor: &PrincipalRef, org: Uuid) -> Result<(), Error> {
-        let tx = self.enrollment_transaction().await?;
+        let tx = self.enrollment_transaction(org).await?;
         lock_organization(&tx, org).await?;
         lock_grant(&tx, org, actor).await?;
         tx.commit().await.map_err(unavailable)
@@ -281,7 +298,7 @@ impl DirectoryPolicyRepository for WriterAdministration {
         org: Uuid,
         review: Uuid,
     ) -> Result<Uuid, Error> {
-        let tx = self.enrollment_transaction().await?;
+        let tx = self.enrollment_transaction(org).await?;
         if review.is_nil() || lock_organization(&tx, org).await? != Some(true) {
             return Err(Error::Denied);
         }
@@ -423,7 +440,7 @@ impl DirectoryPolicyRepository for WriterAdministration {
         revision: u64,
         change: RuleChange,
     ) -> Result<Rule, Error> {
-        let tx = self.enrollment_transaction().await?;
+        let tx = self.enrollment_transaction(org).await?;
         if lock_organization(&tx, org).await? != Some(true) {
             return Err(Error::Denied);
         }

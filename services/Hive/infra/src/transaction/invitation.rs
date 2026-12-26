@@ -14,7 +14,8 @@ use hive_domain::{
 use rustycog::core::error::DomainError;
 use rustycog::permission::PrincipalRef;
 use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, DatabaseTransaction, DbBackend, FromQueryResult, Statement,
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend,
+    FromQueryResult, Statement, TransactionTrait as _,
 };
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -38,6 +39,44 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) async fn read_preflight(
+        db: &DatabaseConnection,
+        digest: &str,
+    ) -> Result<Self, ApplicationError> {
+        let failed = |_| ApplicationError::internal_error("Invitation lookup failed");
+        let txn = db.begin().await.map_err(failed)?;
+        let snapshot = async {
+            tenant_vault::set_rls_setting(&txn, "app.current_invitation_token_digest", digest)
+                .await
+                .map_err(|_| ApplicationError::internal_error("Invitation RLS scope failed"))?;
+            let org_row = txn
+                .query_one_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT organization_id FROM organization_invitations WHERE token_digest=$1",
+                    [digest.into()],
+                ))
+                .await
+                .map_err(failed)?
+                .ok_or_else(not_found)?;
+            let org_id: uuid::Uuid = org_row.try_get("", "organization_id").map_err(failed)?;
+            tenant_vault::set_org_scope(&txn, org_id)
+                .await
+                .map_err(|_| ApplicationError::internal_error("Organization RLS scope failed"))?;
+            Self::read(&txn, digest, false).await
+        }
+        .await;
+        match snapshot {
+            Ok(snapshot) => {
+                txn.commit().await.map_err(failed)?;
+                Ok(snapshot)
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                Err(err)
+            }
+        }
+    }
+
     pub(super) async fn read(
         db: &impl ConnectionTrait,
         digest: &str,
@@ -359,5 +398,90 @@ mod tests {
         row = original;
         row.expires_at = chrono::Utc::now();
         assert!(validate_snapshot(&row, &row, fresh).is_err());
+    }
+
+    #[tokio::test]
+    async fn read_preflight_scopes_token_digest_then_org_id() {
+        use sea_orm::{DbBackend, MockDatabase};
+        use std::collections::BTreeMap;
+
+        let org_id = Uuid::new_v4();
+        let inv_id = Uuid::new_v4();
+        let inviter = Uuid::new_v4();
+        let digest = OrganizationInvitation::digest("preflight-token");
+        let now = chrono::Utc::now();
+        let snapshot_row = BTreeMap::from([
+            ("id".to_owned(), sea_orm::Value::from(inv_id)),
+            ("organization_id".to_owned(), sea_orm::Value::from(org_id)),
+            (
+                "aggregate_id".to_owned(),
+                sea_orm::Value::from("member@example.test".to_owned()),
+            ),
+            (
+                "role_permissions".to_owned(),
+                sea_orm::Value::from(serde_json::json!([])),
+            ),
+            (
+                "token_digest".to_owned(),
+                sea_orm::Value::from(digest.clone()),
+            ),
+            (
+                "status".to_owned(),
+                sea_orm::Value::from("Pending".to_owned()),
+            ),
+            (
+                "invited_by_user_id".to_owned(),
+                sea_orm::Value::from(inviter),
+            ),
+            (
+                "expires_at".to_owned(),
+                sea_orm::Value::from(now + chrono::Duration::hours(1)),
+            ),
+            (
+                "accepted_at".to_owned(),
+                sea_orm::Value::ChronoDateTimeUtc(None),
+            ),
+            ("created_at".to_owned(), sea_orm::Value::from(now)),
+            ("message".to_owned(), sea_orm::Value::String(None)),
+            (
+                "invitation_version".to_owned(),
+                sea_orm::Value::from("10".to_owned()),
+            ),
+            (
+                "organization_version".to_owned(),
+                sea_orm::Value::from("20".to_owned()),
+            ),
+            (
+                "enrollment_version".to_owned(),
+                sea_orm::Value::String(None),
+            ),
+            ("binding_version".to_owned(), sea_orm::Value::String(None)),
+        ]);
+        let rls = |v: String| {
+            vec![BTreeMap::from([(
+                "rls_scope".to_owned(),
+                sea_orm::Value::from(v),
+            )])]
+        };
+        let ok_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([rls(digest.clone())])
+            .append_query_results([vec![BTreeMap::from([(
+                "organization_id".to_owned(),
+                sea_orm::Value::from(org_id),
+            )])]])
+            .append_query_results([rls(org_id.to_string())])
+            .append_query_results([vec![snapshot_row]])
+            .into_connection();
+        let snap = Snapshot::read_preflight(&ok_db, &digest).await.unwrap();
+        assert_eq!(snap.invitation.id, inv_id);
+        assert_eq!(snap.invitation.organization_id, org_id);
+
+        let missing_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([rls(digest.clone())])
+            .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+            .into_connection();
+        assert!(Snapshot::read_preflight(&missing_db, &digest)
+            .await
+            .is_err());
     }
 }

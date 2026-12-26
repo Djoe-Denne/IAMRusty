@@ -1,7 +1,9 @@
 //! Claim, écriture observed et writer d'échec fencé (retry / backoff / terminal).
 
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
+use sea_orm::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement, TransactionTrait as _,
+};
 use uuid::Uuid;
 
 use super::{next_backoff, APPARATUS_ERROR_BIND_FAILED, APPARATUS_LEASE_TTL};
@@ -21,7 +23,11 @@ pub async fn claim_binding(
     let ttl_secs = i64::try_from(APPARATUS_LEASE_TTL.as_secs())
         .map_err(|error| DbErr::Custom(error.to_string()))?;
     let expires = now + chrono::Duration::seconds(ttl_secs);
-    let row = db
+    let txn = db.begin().await?;
+    tenant_vault::set_rls_setting(&txn, "app.current_component_id", &component_id.to_string())
+        .await
+        .map_err(|_| DbErr::Custom("failed to install component RLS scope".to_owned()))?;
+    let row = txn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE apparatus_bindings \
@@ -44,10 +50,12 @@ pub async fn claim_binding(
             ],
         ))
         .await?;
-    match row {
-        Some(row) => Ok(Some(row.try_get("", "lease_epoch")?)),
-        None => Ok(None),
-    }
+    let epoch = match row {
+        Some(row) => Some(row.try_get("", "lease_epoch")?),
+        None => None,
+    };
+    txn.commit().await?;
+    Ok(epoch)
 }
 
 /// Écrit `observed_generation` / `observed_digest` seulement si le writer est encore valide.

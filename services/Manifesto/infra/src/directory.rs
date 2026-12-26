@@ -77,14 +77,28 @@ pub(crate) async fn project_owner(
     db: &DatabaseConnection,
     project: Uuid,
 ) -> Result<ProjectOwner, DomainError> {
-    let row = db
+    if project.is_nil() {
+        return Ok(ProjectOwner::Missing);
+    }
+    let txn = crate::repository::project_repository::begin_project_read_txn(db, project).await?;
+    let row = txn
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT owner_type,owner_id,status FROM projects WHERE id=$1",
             [project.into()],
         ))
         .await
-        .map_err(unavailable)?;
+        .map_err(unavailable);
+    let row = match row {
+        Ok(row) => {
+            txn.commit().await.map_err(unavailable)?;
+            row
+        }
+        Err(err) => {
+            let _ = txn.rollback().await;
+            return Err(err);
+        }
+    };
     let Some(row) = row else {
         return Ok(ProjectOwner::Missing);
     };
@@ -545,5 +559,67 @@ mod batch_validation_tests {
             BTreeMap::from([(org, (0..1025).map(|_| Uuid::new_v4()).collect())])
         )
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn project_owner_scopes_read_transaction_across_missing_personal_and_org(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::{project_owner, ProjectOwner};
+        use sea_orm::{DbBackend, DbErr, MockDatabase};
+
+        let proj = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        let scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(proj.to_string()),
+        )])];
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([scope.clone()])
+            .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+            .append_query_results([scope.clone()])
+            .append_query_results([vec![BTreeMap::from([
+                (
+                    "owner_type".to_owned(),
+                    sea_orm::Value::from("personal".to_owned()),
+                ),
+                ("owner_id".to_owned(), sea_orm::Value::from(org)),
+                (
+                    "status".to_owned(),
+                    sea_orm::Value::from("active".to_owned()),
+                ),
+            ])]])
+            .append_query_results([scope.clone()])
+            .append_query_results([vec![BTreeMap::from([
+                (
+                    "owner_type".to_owned(),
+                    sea_orm::Value::from("organization".to_owned()),
+                ),
+                ("owner_id".to_owned(), sea_orm::Value::from(org)),
+                (
+                    "status".to_owned(),
+                    sea_orm::Value::from("suspended".to_owned()),
+                ),
+            ])]])
+            .append_query_results([scope])
+            .append_query_errors([DbErr::Custom("db down".into())])
+            .into_connection();
+        assert!(matches!(
+            project_owner(&db, Uuid::nil()).await?,
+            ProjectOwner::Missing
+        ));
+        assert!(matches!(
+            project_owner(&db, proj).await?,
+            ProjectOwner::Missing
+        ));
+        assert!(matches!(
+            project_owner(&db, proj).await?,
+            ProjectOwner::Personal
+        ));
+        assert!(matches!(
+            project_owner(&db, proj).await?,
+            ProjectOwner::Organization { id, suspended: true } if id == org
+        ));
+        assert!(project_owner(&db, proj).await.is_err());
+        Ok(())
     }
 }

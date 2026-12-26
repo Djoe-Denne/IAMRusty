@@ -7,7 +7,7 @@ use manifesto_domain::value_objects::ComponentStatus;
 use rustycog::core::error::DomainError;
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter,
+    PaginatorTrait, QueryFilter, TransactionTrait as _,
 };
 use std::str::FromStr;
 use std::sync::Arc;
@@ -61,15 +61,30 @@ impl ComponentReadRepositoryImpl {
     pub const fn new(db: Arc<DatabaseConnection>) -> Self {
         Self { db }
     }
-}
 
-#[async_trait]
-impl ComponentReadRepository for ComponentReadRepositoryImpl {
-    async fn find_by_id(&self, id: &Uuid) -> Result<Option<ProjectComponent>, DomainError> {
-        let component = ProjectComponents::find_by_id(*id)
-            .one(self.db.as_ref())
+    async fn find_by_id_scoped(&self, id: &Uuid) -> Result<Option<ProjectComponent>, DomainError> {
+        if id.is_nil() {
+            return Ok(None);
+        }
+        let txn = self
+            .db
+            .begin()
             .await
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        if tenant_vault::set_rls_setting(&txn, "app.current_component_id", &id.to_string())
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "Failed to install component RLS scope",
+            ));
+        }
+        let component = ProjectComponents::find_by_id(*id)
+            .one(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let component = super::project_repository::finish_rls_txn(txn, component).await?;
 
         match component {
             Some(model) => Ok(Some(ComponentMapper::to_domain(model)?)),
@@ -77,7 +92,7 @@ impl ComponentReadRepository for ComponentReadRepositoryImpl {
         }
     }
 
-    async fn find_by_project(
+    async fn find_by_project_scoped(
         &self,
         project_id: &Uuid,
     ) -> Result<Vec<ProjectComponent>, DomainError> {
@@ -91,33 +106,28 @@ impl ComponentReadRepository for ComponentReadRepositoryImpl {
             .all(&txn)
             .await
             .map_err(|e| DomainError::internal_error(&e.to_string()));
-        let rows = match components {
-            Ok(rows) => {
-                txn.commit()
-                    .await
-                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-                rows
-            }
-            Err(err) => {
-                let _ = txn.rollback().await;
-                return Err(err);
-            }
-        };
+        let rows = super::project_repository::finish_rls_txn(txn, components).await?;
 
         rows.into_iter().map(ComponentMapper::to_domain).collect()
     }
 
-    async fn find_by_project_and_type(
+    async fn find_by_project_and_type_scoped(
         &self,
         project_id: &Uuid,
         component_type: &str,
     ) -> Result<Option<ProjectComponent>, DomainError> {
+        if project_id.is_nil() {
+            return Ok(None);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
         let component = ProjectComponents::find()
             .filter(project_components::Column::ProjectId.eq(*project_id))
             .filter(project_components::Column::ComponentType.eq(component_type))
-            .one(self.db.as_ref())
+            .one(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let component = super::project_repository::finish_rls_txn(txn, component).await?;
 
         match component {
             Some(model) => Ok(Some(ComponentMapper::to_domain(model)?)),
@@ -125,16 +135,49 @@ impl ComponentReadRepository for ComponentReadRepositoryImpl {
         }
     }
 
-    async fn count_active_by_project(&self, project_id: &Uuid) -> Result<i64, DomainError> {
+    async fn count_active_by_project_scoped(&self, project_id: &Uuid) -> Result<i64, DomainError> {
+        if project_id.is_nil() {
+            return Ok(0);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
         let count = ProjectComponents::find()
             .filter(project_components::Column::ProjectId.eq(*project_id))
             .filter(project_components::Column::Status.eq("active"))
-            .count(self.db.as_ref())
+            .count(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = super::project_repository::finish_rls_txn(txn, count).await?;
 
         i64::try_from(count)
             .map_err(|_| DomainError::internal_error("active component count does not fit in i64"))
+    }
+}
+
+#[async_trait]
+impl ComponentReadRepository for ComponentReadRepositoryImpl {
+    async fn find_by_id(&self, id: &Uuid) -> Result<Option<ProjectComponent>, DomainError> {
+        self.find_by_id_scoped(id).await
+    }
+
+    async fn find_by_project(
+        &self,
+        project_id: &Uuid,
+    ) -> Result<Vec<ProjectComponent>, DomainError> {
+        self.find_by_project_scoped(project_id).await
+    }
+
+    async fn find_by_project_and_type(
+        &self,
+        project_id: &Uuid,
+        component_type: &str,
+    ) -> Result<Option<ProjectComponent>, DomainError> {
+        self.find_by_project_and_type_scoped(project_id, component_type)
+            .await
+    }
+
+    async fn count_active_by_project(&self, project_id: &Uuid) -> Result<i64, DomainError> {
+        self.count_active_by_project_scoped(project_id).await
     }
 }
 
@@ -217,16 +260,84 @@ impl ComponentWriteRepositoryImpl {
         }
         Ok(())
     }
+    async fn save_scoped(
+        &self,
+        component: &ProjectComponent,
+    ) -> Result<ProjectComponent, DomainError> {
+        let txn = super::project_repository::begin_project_read_txn(
+            self.db.as_ref(),
+            component.project_id,
+        )
+        .await?;
+        let saved = Self::save_with_connection(&txn, component).await;
+        super::project_repository::finish_rls_txn(txn, saved).await
+    }
+
+    async fn delete_scoped(&self, id: &Uuid) -> Result<(), DomainError> {
+        if id.is_nil() {
+            return Err(DomainError::entity_not_found(
+                "ProjectComponent",
+                &id.to_string(),
+            ));
+        }
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        let deleted = async {
+            tenant_vault::set_rls_setting(&txn, "app.current_component_id", &id.to_string())
+                .await
+                .map_err(|_| {
+                    DomainError::internal_error("Failed to install component RLS scope")
+                })?;
+            if let Some(model) = ProjectComponents::find_by_id(*id)
+                .one(&txn)
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))?
+            {
+                tenant_vault::set_project_scope(&txn, model.project_id)
+                    .await
+                    .map_err(|_| {
+                        DomainError::internal_error("Failed to install project RLS scope")
+                    })?;
+            }
+            Self::delete_with_connection(&txn, id).await
+        }
+        .await;
+        super::project_repository::finish_rls_txn(txn, deleted).await
+    }
+
+    async fn exists_by_project_and_type_scoped(
+        &self,
+        project_id: &Uuid,
+        component_type: &str,
+    ) -> Result<bool, DomainError> {
+        if project_id.is_nil() {
+            return Ok(false);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
+        let count = ProjectComponents::find()
+            .filter(project_components::Column::ProjectId.eq(*project_id))
+            .filter(project_components::Column::ComponentType.eq(component_type))
+            .count(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = super::project_repository::finish_rls_txn(txn, count).await?;
+
+        Ok(count > 0)
+    }
 }
 
 #[async_trait]
 impl ComponentWriteRepository for ComponentWriteRepositoryImpl {
     async fn save(&self, component: &ProjectComponent) -> Result<ProjectComponent, DomainError> {
-        Self::save_with_connection(self.db.as_ref(), component).await
+        self.save_scoped(component).await
     }
 
     async fn delete(&self, id: &Uuid) -> Result<(), DomainError> {
-        Self::delete_with_connection(self.db.as_ref(), id).await
+        self.delete_scoped(id).await
     }
 
     async fn exists_by_project_and_type(
@@ -234,14 +345,8 @@ impl ComponentWriteRepository for ComponentWriteRepositoryImpl {
         project_id: &Uuid,
         component_type: &str,
     ) -> Result<bool, DomainError> {
-        let count = ProjectComponents::find()
-            .filter(project_components::Column::ProjectId.eq(*project_id))
-            .filter(project_components::Column::ComponentType.eq(component_type))
-            .count(self.db.as_ref())
+        self.exists_by_project_and_type_scoped(project_id, component_type)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        Ok(count > 0)
     }
 }
 
@@ -356,6 +461,91 @@ mod scoped_read_tests {
         ));
         assert_eq!(repo.find_by_project(&project_id).await?.len(), 1);
         assert!(repo.find_by_project(&project_id).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn component_read_and_write_repos_scope_all_rls_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::{ComponentMapper, ComponentWriteRepositoryImpl};
+        use manifesto_domain::port::ComponentWriteRepository;
+        use sea_orm::MockExecResult;
+
+        let project_id = Uuid::new_v4();
+        let comp_id = Uuid::new_v4();
+        let now = chrono::Utc::now().fixed_offset();
+        let comp_row = super::project_components::Model {
+            id: comp_id,
+            project_id,
+            component_type: "taskboard".into(),
+            status: "active".into(),
+            added_at: now,
+            configured_at: None,
+            activated_at: Some(now),
+            disabled_at: None,
+        };
+        let domain = ComponentMapper::to_domain(comp_row.clone())?;
+        let proj_scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(project_id.to_string()),
+        )])];
+        let comp_scope = vec![BTreeMap::from([(
+            "rls_scope".to_owned(),
+            sea_orm::Value::from(comp_id.to_string()),
+        )])];
+        let cnt = vec![BTreeMap::from([(
+            "num_items".to_owned(),
+            sea_orm::Value::from(1_i64),
+        )])];
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results([comp_scope.clone()])
+                .append_query_results([vec![comp_row.clone()]])
+                .append_query_results([proj_scope.clone()])
+                .append_query_results([vec![comp_row.clone()]])
+                .append_query_results([proj_scope.clone()])
+                .append_query_results([cnt.clone()])
+                .append_query_results([proj_scope.clone()])
+                .append_query_results([Vec::<super::project_components::Model>::new()])
+                .append_query_results([vec![comp_row.clone()]])
+                .append_query_results([comp_scope])
+                .append_query_results([vec![comp_row]])
+                .append_query_results([proj_scope.clone()])
+                .append_exec_results([MockExecResult {
+                    last_insert_id: 0,
+                    rows_affected: 1,
+                }])
+                .append_query_results([proj_scope])
+                .append_query_results([cnt])
+                .into_connection(),
+        );
+        let r = ComponentReadRepositoryImpl::new(db.clone());
+        let w = ComponentWriteRepositoryImpl::new(db);
+        assert!(r.find_by_id(&Uuid::nil()).await?.is_none());
+        assert_eq!(r.find_by_id(&comp_id).await?.map(|c| c.id), Some(comp_id));
+        assert!(r
+            .find_by_project_and_type(&Uuid::nil(), "taskboard")
+            .await?
+            .is_none());
+        assert_eq!(
+            r.find_by_project_and_type(&project_id, "taskboard")
+                .await?
+                .map(|c| c.id),
+            Some(comp_id)
+        );
+        assert_eq!(r.count_active_by_project(&Uuid::nil()).await?, 0);
+        assert_eq!(r.count_active_by_project(&project_id).await?, 1);
+        assert_eq!(w.save(&domain).await?.id, comp_id);
+        assert!(w.delete(&Uuid::nil()).await.is_err());
+        w.delete(&comp_id).await?;
+        assert!(
+            !w.exists_by_project_and_type(&Uuid::nil(), "taskboard")
+                .await?
+        );
+        assert!(
+            w.exists_by_project_and_type(&project_id, "taskboard")
+                .await?
+        );
         Ok(())
     }
 }

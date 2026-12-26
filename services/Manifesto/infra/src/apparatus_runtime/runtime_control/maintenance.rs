@@ -650,6 +650,9 @@ impl SqlRuntimeMaintenance {
             projects.insert(project);
         }
         for project in projects {
+            tenant_vault::set_project_scope(&txn, project)
+                .await
+                .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
             crate::transaction::lock_project_row(&txn, project)
                 .await
                 .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
@@ -658,11 +661,17 @@ impl SqlRuntimeMaintenance {
         // of one project. Interleaving domain/runtime per binding deadlocks with
         // begin-effect's sorted multi-binding lock order.
         for &(project, binding) in &closed {
+            tenant_vault::set_project_scope(&txn, project)
+                .await
+                .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
             txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "SELECT ab.component_id FROM apparatus_bindings ab JOIN project_components pc ON pc.id=ab.component_id WHERE pc.project_id=$1 AND pc.id=$2 FOR UPDATE OF ab,pc",
                 [project.into(),binding.into()])).await.map_err(db_error)?;
         }
         for &(project, binding) in &closed {
+            tenant_vault::set_project_scope(&txn, project)
+                .await
+                .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
             let row = lock_binding(&txn, project, binding).await?;
             let cas = row_cas(&row)?;
             close_binding_in_transaction(
@@ -896,6 +905,9 @@ async fn lock_business(
     txn: &DatabaseTransaction,
     p: &RuntimeBindingCutoverPlanV1,
 ) -> Result<QueryResult, RuntimeControlErrorV1> {
+    tenant_vault::set_project_scope(txn, p.project_id)
+        .await
+        .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
     crate::transaction::lock_project_row(txn, p.project_id)
         .await
         .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;

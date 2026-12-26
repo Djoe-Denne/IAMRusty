@@ -29,6 +29,9 @@ impl SqlRuntimeControl {
     ) -> Result<RuntimeEffectReservationV1, RuntimeControlErrorV1> {
         let capability = validate_effect_request(caller, project_id, binding_id, request)?;
         let txn = self.db.begin().await.map_err(db_error)?;
+        tenant_vault::set_project_scope(&txn, project_id)
+            .await
+            .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
         let bindings =
             lock_effect_bindings(&txn, project_id, request.context.source.binding, binding_id)
                 .await?;

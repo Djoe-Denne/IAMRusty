@@ -260,6 +260,36 @@ impl StartupChecklist {
         self
     }
 
+    /// `HARDENED-008`: Require runtime `PostgreSQL` pools to connect as a
+    /// non-superuser `NOBYPASSRLS` role in hardened runtimes (`k6` and production)
+    /// so `FORCE ROW LEVEL SECURITY` policies cannot be silently bypassed.
+    #[must_use]
+    pub fn rule_postgres_nobypassrls(
+        mut self,
+        role_name: &str,
+        is_superuser: bool,
+        can_bypass_rls: bool,
+    ) -> Self {
+        let trimmed = role_name.trim();
+        let res = if self.profile == RuntimeProfile::Local {
+            Ok(())
+        } else if trimmed.is_empty() {
+            Err("runtime PostgreSQL role name is empty".to_owned())
+        } else if is_superuser || can_bypass_rls {
+            Err(format!(
+                "runtime PostgreSQL role `{trimmed}` must satisfy NOT rolsuper AND NOT rolbypassrls (rolsuper={is_superuser}, rolbypassrls={can_bypass_rls})"
+            ))
+        } else {
+            Ok(())
+        };
+        self.record(
+            "HARDENED-008",
+            "Runtime PostgreSQL pool must connect as a non-superuser NOBYPASSRLS role",
+            res,
+        );
+        self
+    }
+
     /// Register a service-specific custom rule in the checklist.
     #[must_use]
     pub fn rule_custom(
@@ -510,6 +540,34 @@ mod tests {
         };
         assert!(StartupChecklist::new("hive", Some("production"))
             .rule_server_tls(&full_mtls, TlsPolicyProfile::MutualTls)
+            .enforce()
+            .is_ok());
+    }
+
+    #[test]
+    fn postgres_nobypassrls_rule_enforced_in_k6_and_production_only() {
+        assert!(StartupChecklist::new("hive", Some("development"))
+            .rule_postgres_nobypassrls("postgres", true, true)
+            .enforce()
+            .is_ok());
+        assert!(StartupChecklist::new("hive", Some("k6"))
+            .rule_postgres_nobypassrls("postgres", true, true)
+            .enforce()
+            .is_err());
+        assert!(StartupChecklist::new("hive", Some("production"))
+            .rule_postgres_nobypassrls("hive_bypass", false, true)
+            .enforce()
+            .is_err());
+        assert!(StartupChecklist::new("hive", Some("production"))
+            .rule_postgres_nobypassrls("   ", false, false)
+            .enforce()
+            .is_err());
+        assert!(StartupChecklist::new("hive", Some("k6"))
+            .rule_postgres_nobypassrls("hive_app", false, false)
+            .enforce()
+            .is_ok());
+        assert!(StartupChecklist::new("manifesto", Some("production"))
+            .rule_postgres_nobypassrls("manifesto_app", false, false)
             .enforce()
             .is_ok());
     }

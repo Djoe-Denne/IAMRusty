@@ -3902,6 +3902,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tenant-vault",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -5859,6 +5860,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "tempfile",
+ "tenant-vault",
  "thiserror 2.0.21",
  "tokio",
  "tower 0.4.13",
@@ -9360,6 +9362,7 @@ dependencies = [
  "telegraph-domain",
  "telegraph-http_server",
  "telegraph-infra",
+ "tenant-vault",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -9382,8 +9385,10 @@ dependencies = [
 name = "tenant-vault"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "aws-lc-rs",
  "sea-orm",
+ "security-invariants",
  "serde_json",
  "sha2 0.10.9",
  "tokio",

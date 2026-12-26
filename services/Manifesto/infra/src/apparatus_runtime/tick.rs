@@ -1,7 +1,9 @@
 //! Scan des bindings dûs et application via le port P0.
 
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
+use sea_orm::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement, TransactionTrait as _,
+};
 use uuid::Uuid;
 
 use apparatus_contracts::{ApparatusId, ApparatusRuntime, BindRequest, BindingId, ReleaseDigest};
@@ -96,29 +98,47 @@ async fn apply_due_once_inner(
 }
 
 async fn select_due(db: &DatabaseConnection, now: DateTime<Utc>) -> Result<Vec<DueRow>, DbErr> {
-    let rows = db
+    let candidates = db
         .query_all_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT b.component_id, b.digest, b.desired_generation, pc.component_type \
-             FROM apparatus_bindings b \
-             INNER JOIN project_components pc ON pc.id = b.component_id \
-             WHERE b.source = 'managed' \
-               AND NOT EXISTS (SELECT 1 FROM apparatus_runtime_bindings r \
-                   WHERE r.project_id=pc.project_id AND r.binding_id=b.component_id) \
-               AND b.desired_generation > b.observed_generation \
-               AND (b.next_retry_at IS NULL OR b.next_retry_at <= $1) \
-               AND NOT (b.next_retry_at IS NULL AND b.last_error_code IS NOT NULL)",
+            "SELECT component_id, digest, desired_generation \
+             FROM apparatus_bindings \
+             WHERE source = 'managed' \
+               AND desired_generation > observed_generation \
+               AND (next_retry_at IS NULL OR next_retry_at <= $1) \
+               AND NOT (next_retry_at IS NULL AND last_error_code IS NOT NULL)",
             [now.into()],
         ))
         .await?;
-    let mut due = Vec::with_capacity(rows.len());
-    for row in rows {
-        due.push(DueRow {
-            component_id: row.try_get("", "component_id")?,
-            digest: row.try_get("", "digest")?,
-            desired_generation: row.try_get("", "desired_generation")?,
-            component_type: row.try_get("", "component_type")?,
-        });
+    let mut due = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let component_id: Uuid = candidate.try_get("", "component_id")?;
+        let digest: Option<String> = candidate.try_get("", "digest")?;
+        let desired_generation: i64 = candidate.try_get("", "desired_generation")?;
+        let txn = db.begin().await?;
+        tenant_vault::set_rls_setting(&txn, "app.current_component_id", &component_id.to_string())
+            .await
+            .map_err(|_| DbErr::Custom("failed to install component RLS scope".to_owned()))?;
+        let component = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT pc.component_type \
+                 FROM project_components pc \
+                 WHERE pc.id = $1 \
+                   AND NOT EXISTS (SELECT 1 FROM apparatus_runtime_bindings r \
+                       WHERE r.project_id = pc.project_id AND r.binding_id = pc.id)",
+                [component_id.into()],
+            ))
+            .await?;
+        txn.commit().await?;
+        if let Some(component) = component {
+            due.push(DueRow {
+                component_id,
+                digest,
+                desired_generation,
+                component_type: component.try_get("", "component_type")?,
+            });
+        }
     }
     Ok(due)
 }
@@ -221,4 +241,56 @@ fn bind_request(row: &DueRow, digest_text: &str) -> Result<BindRequest, RuntimeA
         operation_id: derived_operation_id(row.component_id, generation, "bind"),
         config: None,
     })
+}
+
+#[cfg(test)]
+mod scoped_rls_tests {
+    use super::select_due;
+    use crate::apparatus_runtime::cas::claim_binding;
+    use chrono::Utc;
+    use sea_orm::{DbBackend, MockDatabase};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn select_due_and_claim_binding_install_component_rls_scope(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let comp = Uuid::new_v4();
+        let comp_scope = vec![BTreeMap::from([(
+            "rls_scope".to_owned(),
+            sea_orm::Value::from(comp.to_string()),
+        )])];
+        let due_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![BTreeMap::from([
+                ("component_id".to_owned(), sea_orm::Value::from(comp)),
+                (
+                    "digest".to_owned(),
+                    sea_orm::Value::from(Some("sha256:abc".to_owned())),
+                ),
+                ("desired_generation".to_owned(), sea_orm::Value::from(2_i64)),
+            ])]])
+            .append_query_results([comp_scope.clone()])
+            .append_query_results([vec![BTreeMap::from([(
+                "component_type".to_owned(),
+                sea_orm::Value::from("taskboard".to_owned()),
+            )])]])
+            .into_connection();
+        let due = select_due(&due_db, Utc::now()).await?;
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].component_id, comp);
+        assert_eq!(due[0].component_type, "taskboard");
+
+        let claim_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([comp_scope])
+            .append_query_results([vec![BTreeMap::from([(
+                "lease_epoch".to_owned(),
+                sea_orm::Value::from(4_i64),
+            )])]])
+            .into_connection();
+        assert_eq!(
+            claim_binding(&claim_db, comp, "worker-1", Utc::now()).await?,
+            Some(4)
+        );
+        Ok(())
+    }
 }

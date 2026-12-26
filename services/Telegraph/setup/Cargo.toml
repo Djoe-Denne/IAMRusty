@@ -20,6 +20,7 @@ telegraph-configuration = { path = "../configuration" }
 delivery-envelope = { path = "../../../crates/delivery-envelope", features = ["telegraph"] }
 readiness = { path = "../../../crates/readiness" }
 platform-user-auth = { path = "../../../crates/platform-user-auth" }
+tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # HTTP and server

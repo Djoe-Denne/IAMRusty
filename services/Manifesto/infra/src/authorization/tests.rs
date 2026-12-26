@@ -435,3 +435,131 @@ fn authority_target_resolution_and_version_assembly_reject_invalid_scopes() {
     assert_eq!(unavailable("db"), Error::Unavailable);
     assert_ne!(failure(Error::Invalid).to_string(), "");
 }
+
+#[tokio::test]
+async fn hierarchy_cache_warm_project_and_component_install_rls_scopes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sea_orm::{DbBackend, DbErr, MockDatabase};
+    use std::collections::BTreeMap;
+
+    let proj = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    let comp = Uuid::new_v4();
+    let comp_missing = Uuid::new_v4();
+    let proj_scope = vec![BTreeMap::from([(
+        "project_scope".to_owned(),
+        sea_orm::Value::from(proj.to_string()),
+    )])];
+    let comp_scope = |id: Uuid| {
+        vec![BTreeMap::from([(
+            "rls_scope".to_owned(),
+            sea_orm::Value::from(id.to_string()),
+        )])]
+    };
+    let org_owner_row = vec![BTreeMap::from([
+        (
+            "owner_type".to_owned(),
+            sea_orm::Value::from("organization".to_owned()),
+        ),
+        ("owner_id".to_owned(), sea_orm::Value::from(org)),
+    ])];
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([proj_scope.clone()])
+        .append_query_results([org_owner_row.clone()])
+        .append_query_results([comp_scope(comp)])
+        .append_query_results([vec![BTreeMap::from([(
+            "project_id".to_owned(),
+            sea_orm::Value::from(proj),
+        )])]])
+        .append_query_results([proj_scope.clone()])
+        .append_query_results([org_owner_row])
+        .append_query_results([comp_scope(comp_missing)])
+        .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+        .append_query_results([proj_scope])
+        .append_query_errors([DbErr::Custom("db fail".into())])
+        .into_connection();
+
+    let cache = ProjectHierarchyCache::new();
+    cache.warm(&db, ResourceRef::new("other", proj)).await?;
+    cache
+        .warm(&db, ResourceRef::new("project", Uuid::nil()))
+        .await?;
+    cache.warm(&db, ResourceRef::new("project", proj)).await?;
+    cache.warm(&db, ResourceRef::new("project", proj)).await?;
+    assert_eq!(
+        cache.parents(ResourceRef::new("project", proj)),
+        Some(vec![ResourceRef::new("organization", org)])
+    );
+    cache
+        .warm(&db, ResourceRef::new("component", Uuid::nil()))
+        .await?;
+    cache.warm(&db, ResourceRef::new("component", comp)).await?;
+    cache.warm(&db, ResourceRef::new("component", comp)).await?;
+    assert_eq!(
+        cache.parents(ResourceRef::new("component", comp)),
+        Some(vec![
+            ResourceRef::new("project", proj),
+            ResourceRef::new("organization", org),
+        ])
+    );
+    cache
+        .warm(&db, ResourceRef::new("component", comp_missing))
+        .await?;
+    assert!(cache
+        .warm(&db, ResourceRef::new("project", Uuid::new_v4()))
+        .await
+        .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn hierarchy_cache_handles_personal_invalid_and_scope_errors(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sea_orm::{DbBackend, DbErr, MockDatabase};
+    use std::collections::BTreeMap;
+
+    let cache = ProjectHierarchyCache::new();
+    let personal_proj = Uuid::new_v4();
+    let bad_proj = Uuid::new_v4();
+    let p_scope = |id: Uuid| {
+        vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(id.to_string()),
+        )])]
+    };
+    let err_db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([p_scope(personal_proj)])
+        .append_query_results([vec![BTreeMap::from([
+            (
+                "owner_type".to_owned(),
+                sea_orm::Value::from("personal".to_owned()),
+            ),
+            ("owner_id".to_owned(), sea_orm::Value::from(Uuid::new_v4())),
+        ])]])
+        .append_query_results([p_scope(bad_proj)])
+        .append_query_results([vec![BTreeMap::from([
+            (
+                "owner_type".to_owned(),
+                sea_orm::Value::from("invalid".to_owned()),
+            ),
+            ("owner_id".to_owned(), sea_orm::Value::from(Uuid::new_v4())),
+        ])]])
+        .append_query_errors([DbErr::Custom("comp scope fail".into())])
+        .into_connection();
+    cache
+        .warm(&err_db, ResourceRef::new("project", personal_proj))
+        .await?;
+    assert_eq!(
+        cache.parents(ResourceRef::new("project", personal_proj)),
+        Some(vec![])
+    );
+    assert!(cache
+        .warm(&err_db, ResourceRef::new("project", bad_proj))
+        .await
+        .is_err());
+    assert!(cache
+        .warm(&err_db, ResourceRef::new("component", Uuid::new_v4()))
+        .await
+        .is_err());
+    Ok(())
+}

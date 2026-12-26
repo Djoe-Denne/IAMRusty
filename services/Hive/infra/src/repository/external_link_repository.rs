@@ -108,25 +108,33 @@ impl ExternalLinkReadRepositoryImpl {
     pub const fn new(db: Arc<DatabaseConnection>) -> Self {
         Self { db }
     }
-}
 
-async fn finish_org_read<T, A: tenant_vault::TenantAuthority>(
-    scoped: tenant_vault::ScopedTenantTxn<A>,
-    outcome: Result<T, DomainError>,
-) -> Result<T, DomainError> {
-    match outcome {
-        Ok(value) => {
-            scoped.commit().await.map_err(|_| {
-                DomainError::internal_error("Failed to finish scoped external-link read")
-            })?;
-            Ok(value)
+    async fn count_by_organization_scoped(
+        &self,
+        organization_id: &Uuid,
+    ) -> Result<i64, DomainError> {
+        debug!(
+            "Counting external links in organization: {}",
+            organization_id
+        );
+        if organization_id.is_nil() {
+            return Ok(0);
         }
-        Err(err) => {
-            let _ = scoped.rollback().await;
-            Err(err)
-        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let count = ExternalLinks::find()
+            .filter(external_links::Column::OrganizationId.eq(*organization_id))
+            .count(scoped.transaction())
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let total = finish_org_read(scoped, count).await?;
+
+        i64::try_from(total).map_err(|e| DomainError::internal_error(&e.to_string()))
     }
 }
+
+use super::organization_repository::finish_org_txn as finish_org_read;
 
 #[async_trait]
 impl ExternalLinkReadRepository for ExternalLinkReadRepositoryImpl {
@@ -269,18 +277,7 @@ impl ExternalLinkReadRepository for ExternalLinkReadRepositoryImpl {
     }
 
     async fn count_by_organization(&self, organization_id: &Uuid) -> Result<i64, DomainError> {
-        debug!(
-            "Counting external links in organization: {}",
-            organization_id
-        );
-
-        let count = ExternalLinks::find()
-            .filter(external_links::Column::OrganizationId.eq(*organization_id))
-            .count(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        i64::try_from(count).map_err(|e| DomainError::internal_error(&e.to_string()))
+        self.count_by_organization_scoped(organization_id).await
     }
 }
 
@@ -333,13 +330,22 @@ impl ExternalLinkWriteRepositoryImpl {
 
         ExternalLinkMapper::to_domain(result, link.provider_source.clone())
     }
+    async fn save_scoped(&self, link: &ExternalLink) -> Result<ExternalLink, DomainError> {
+        debug!("Saving external link with ID: {}", link.id);
+        let scoped = super::organization_repository::begin_org_read_txn(
+            self.db.as_ref(),
+            link.organization_id,
+        )
+        .await?;
+        let saved = Self::save_with_connection(scoped.transaction(), link).await;
+        finish_org_read(scoped, saved).await
+    }
 }
 
 #[async_trait]
 impl ExternalLinkWriteRepository for ExternalLinkWriteRepositoryImpl {
     async fn save(&self, link: &ExternalLink) -> Result<ExternalLink, DomainError> {
-        debug!("Saving external link with ID: {}", link.id);
-        Self::save_with_connection(self.db.as_ref(), link).await
+        self.save_scoped(link).await
     }
 
     async fn delete_by_id(&self, id: &Uuid) -> Result<(), DomainError> {
@@ -552,6 +558,64 @@ mod mapper_tests {
             .find_by_organization_and_provider(&org_id, &provider_id)
             .await
             .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scoped_count_and_save_install_org_rls_scope() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use super::{ExternalLinkReadRepositoryImpl, ExternalLinkWriteRepositoryImpl};
+        use hive_domain::port::repository::{
+            ExternalLinkReadRepository, ExternalLinkWriteRepository,
+        };
+        use sea_orm::{DbBackend, MockDatabase};
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        let org_id = Uuid::new_v4();
+        let provider_id = Uuid::new_v4();
+        let link_id = Uuid::new_v4();
+        let now = Utc::now();
+        let sealed = super::super::external_link_cipher::seal_provider_config(
+            org_id,
+            link_id,
+            provider_id,
+            &json!({"org": "acme"}),
+        )?;
+        let row = super::external_links::Model {
+            id: link_id,
+            organization_id: org_id,
+            provider_id,
+            provider_config: sealed,
+            sync_enabled: true,
+            sync_settings: json!({}),
+            last_sync_at: None,
+            last_sync_status: None,
+            sync_error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let link = ExternalLinkMapper::to_domain(row.clone(), Some("github".into()))?;
+        let scope = vec![BTreeMap::from([(
+            "tenant_scope".to_owned(),
+            sea_orm::Value::from(org_id.to_string()),
+        )])];
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([scope.clone()])
+            .append_query_results([vec![BTreeMap::from([(
+                "num_items".to_owned(),
+                sea_orm::Value::from(2_i64),
+            )])]])
+            .append_query_results([scope])
+            .append_query_results([Vec::<super::external_links::Model>::new()])
+            .append_query_results([vec![row]])
+            .into_connection();
+        let conn = Arc::new(db);
+        let r = ExternalLinkReadRepositoryImpl::new(conn.clone());
+        let w = ExternalLinkWriteRepositoryImpl::new(conn);
+        assert_eq!(r.count_by_organization(&Uuid::nil()).await?, 0);
+        assert_eq!(r.count_by_organization(&org_id).await?, 2);
+        assert_eq!(w.save(&link).await?.id, link_id);
         Ok(())
     }
 }

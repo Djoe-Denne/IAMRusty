@@ -21,6 +21,27 @@ POSTGRES_ENV = [
     {"name": "PGSSLROOTCERT", "value": "/app/certs/ca.crt"},
     {"name": "SSL_CERT_FILE", "value": "/app/certs/ca-bundle.crt"},
 ]
+RLS_TABLES = {
+    "hive": (
+        "organizations",
+        "organization_members",
+        "organization_invitations",
+        "role_permissions",
+        "external_links",
+        "hive_custody",
+        "hive_protected_records",
+        "hive_project_preparations",
+    ),
+    "manifesto": (
+        "projects",
+        "project_members",
+        "project_components",
+        "manifesto_custody_deliveries",
+    ),
+    "telegraph": (
+        "notifications",
+    ),
+}
 
 
 def routes(config, listener_name):
@@ -327,6 +348,45 @@ hive_channel = "authz:v1:wake:hive"
     return {"hive": hive, "manifesto": manifesto}
 
 
+def _provision_rls_runtime_role(campaign, service, service_db):
+    """Provision a least-privilege LOGIN NOBYPASSRLS role before migrations grant DML."""
+    app_role = service + "_app"
+    app_password = secrets.token_hex(24)
+    campaign.sql(
+        "DO $$ BEGIN "
+        f"IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{app_role}') THEN "
+        f"CREATE ROLE {app_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '{app_password}'; "
+        "ELSE "
+        f"ALTER ROLE {app_role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '{app_password}'; "
+        "END IF; END $$; "
+        f'GRANT CONNECT ON DATABASE "{service_db}" TO {app_role};'
+    )
+    return app_role, app_password
+
+
+def _verify_live_rls_enforcement(campaign, services):
+    """Prove every companion database enforces FORCE RLS with a NOBYPASSRLS runtime role."""
+    database = campaign.state["values"]["database"]
+    for service in services:
+        service_db = database + "_" + service
+        role = service + "_app"
+        expected_tables = RLS_TABLES[service]
+        tables_sql = ", ".join(f"'{table}'" for table in expected_tables)
+        query = (
+            "SELECT ("
+            f"SELECT count(*) FROM pg_roles WHERE rolname = '{role}' "
+            "AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls"
+            ") = 1 AND ("
+            "SELECT count(*) FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = 'public' AND c.relname IN ({tables_sql}) "
+            "AND c.relrowsecurity AND c.relforcerowsecurity"
+            f") = {len(expected_tables)};"
+        )
+        verdict = campaign.sql(query, service_db, record_stage=False)
+        require(verdict == "t", f"E2E_LIVE_RLS_ENFORCEMENT_{service.upper()}")
+
+
 def create_companions(campaign, *, mail_only=False):
     """Signup-only shards need the admitted Telegraph binary and its own database."""
     values = campaign.state["values"]
@@ -346,8 +406,8 @@ host = "postgres.{NS}.svc.cluster.local"
 port = 5432
 db = "{database}"
 [database.creds]
-username = "postgres"
-password = "{values['database_password']}"
+username = ""
+password = ""
 [logging]
 level = "error"
 filter = "error"
@@ -367,9 +427,13 @@ max_retries = 0
 """
     services = ("telegraph",) if mail_only else COMPANIONS
     data = {} if mail_only else {"snapshot-key": secrets.token_hex(32)}
+    app_roles = {}
     for service in services:
         service_db = database + "_" + service
         campaign.sql(f'CREATE DATABASE "{service_db}";')
+        app_role, app_password = _provision_rls_runtime_role(campaign, service, service_db)
+        app_roles[service] = app_role
+        data[service + "-app-password"] = app_password
         data[service + "-database-url"] = (
             f"postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{service_db}"
             "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
@@ -387,7 +451,9 @@ max_retries = 0
         files = ("ca.crt", "ca-bundle.crt", role + ".crt", role + ".key")
         campaign.secret(tls_name, {file: (root / file).read_bytes() for file in files})
         env = [*POSTGRES_ENV, {"name": "RUN_ENV", "value": "k6"},
-               {"name": prefix + "_DATABASE__DB", "value": database + "_" + service}]
+               {"name": prefix + "_DATABASE__DB", "value": database + "_" + service},
+               {"name": prefix + "_DATABASE__CREDS__USERNAME", "value": app_roles[service]},
+               secret_env(name, prefix + "_DATABASE__CREDS__PASSWORD", service + "-app-password")]
         for field, key in (("STORE_ID", "store-id"), ("AUTHORIZATION_MODEL_ID", "model-id")):
             env.append({"name": f"{prefix}_OPENFGA__{field}", "valueFrom": {
                 "configMapKeyRef": {"name": "local-full-fga", "key": key}}})
@@ -459,3 +525,4 @@ max_retries = 0
         deployments.append(deployment)
     for deployment in deployments:
         campaign.rollout(deployment)
+    _verify_live_rls_enforcement(campaign, services)

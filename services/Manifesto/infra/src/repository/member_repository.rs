@@ -90,23 +90,7 @@ impl MemberReadRepositoryImpl {
     }
 }
 
-async fn finish_project_read<T>(
-    txn: sea_orm::DatabaseTransaction,
-    outcome: Result<T, DomainError>,
-) -> Result<T, DomainError> {
-    match outcome {
-        Ok(value) => {
-            txn.commit()
-                .await
-                .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-            Ok(value)
-        }
-        Err(err) => {
-            let _ = txn.rollback().await;
-            Err(err)
-        }
-    }
-}
+use super::project_repository::finish_rls_txn as finish_project_read;
 
 #[async_trait]
 impl MemberReadRepository for MemberReadRepositoryImpl {
@@ -151,27 +135,8 @@ impl MemberReadRepository for MemberReadRepositoryImpl {
         project_id: &Uuid,
         user_id: &Uuid,
     ) -> Result<Option<ProjectMember>, DomainError> {
-        if let Some(active) = self
-            .find_active_by_project_and_user(project_id, user_id)
-            .await?
-        {
-            return Ok(Some(active));
-        }
-        let member = ProjectMembers::find()
-            .filter(project_members::Column::ProjectId.eq(*project_id))
-            .filter(project_members::Column::UserId.eq(*user_id))
-            .order_by_desc(project_members::Column::AddedAt)
-            .one(self.db.as_ref())
+        self.find_by_project_and_user_scoped(project_id, user_id)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        match member {
-            Some(model) => {
-                let member = MemberMapper::to_domain(model)?;
-                Ok(Some(self.load_with_permissions(member).await?))
-            }
-            None => Ok(None),
-        }
     }
 
     async fn find_active_by_project_and_user(
@@ -207,45 +172,14 @@ impl MemberReadRepository for MemberReadRepositoryImpl {
         project_id: &Uuid,
         user_id: &Uuid,
     ) -> Result<Option<ProjectMember>, DomainError> {
-        let now = Utc::now();
-        let member = ProjectMembers::find()
-            .filter(project_members::Column::ProjectId.eq(*project_id))
-            .filter(project_members::Column::UserId.eq(*user_id))
-            .filter(project_members::Column::RemovedAt.is_not_null())
-            .filter(project_members::Column::GracePeriodEndsAt.gt(now))
-            .order_by_desc(project_members::Column::RemovedAt)
-            .one(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        match member {
-            Some(model) => {
-                let member = MemberMapper::to_domain(model)?;
-                Ok(Some(self.load_with_permissions(member).await?))
-            }
-            None => Ok(None),
-        }
+        self.find_restorable_scoped(project_id, user_id).await
     }
 
     async fn find_active_owner(
         &self,
         project_id: &Uuid,
     ) -> Result<Option<ProjectMember>, DomainError> {
-        let member = ProjectMembers::find()
-            .filter(project_members::Column::ProjectId.eq(*project_id))
-            .filter(project_members::Column::RemovedAt.is_null())
-            .filter(project_members::Column::IsOwner.eq(true))
-            .one(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        match member {
-            Some(model) => {
-                let member = MemberMapper::to_domain(model)?;
-                Ok(Some(self.load_with_permissions(member).await?))
-            }
-            None => Ok(None),
-        }
+        self.find_active_owner_scoped(project_id).await
     }
 
     async fn list_with_filters(
@@ -256,6 +190,119 @@ impl MemberReadRepository for MemberReadRepositoryImpl {
         page: u32,
         page_size: u32,
     ) -> Result<Vec<ProjectMember>, DomainError> {
+        self.list_with_filters_scoped(project_id, source, active_only, page, page_size)
+            .await
+    }
+
+    async fn count_active(&self, project_id: &Uuid) -> Result<i64, DomainError> {
+        self.count_active_scoped(project_id).await
+    }
+}
+
+impl MemberReadRepositoryImpl {
+    async fn find_by_project_and_user_scoped(
+        &self,
+        project_id: &Uuid,
+        user_id: &Uuid,
+    ) -> Result<Option<ProjectMember>, DomainError> {
+        if let Some(active) = self
+            .find_active_by_project_and_user(project_id, user_id)
+            .await?
+        {
+            return Ok(Some(active));
+        }
+        if project_id.is_nil() {
+            return Ok(None);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
+        let member = ProjectMembers::find()
+            .filter(project_members::Column::ProjectId.eq(*project_id))
+            .filter(project_members::Column::UserId.eq(*user_id))
+            .order_by_desc(project_members::Column::AddedAt)
+            .one(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let member = finish_project_read(txn, member).await?;
+
+        match member {
+            Some(model) => {
+                let member = MemberMapper::to_domain(model)?;
+                Ok(Some(self.load_with_permissions(member).await?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn find_restorable_scoped(
+        &self,
+        project_id: &Uuid,
+        user_id: &Uuid,
+    ) -> Result<Option<ProjectMember>, DomainError> {
+        if project_id.is_nil() {
+            return Ok(None);
+        }
+        let now = Utc::now();
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
+        let member = ProjectMembers::find()
+            .filter(project_members::Column::ProjectId.eq(*project_id))
+            .filter(project_members::Column::UserId.eq(*user_id))
+            .filter(project_members::Column::RemovedAt.is_not_null())
+            .filter(project_members::Column::GracePeriodEndsAt.gt(now))
+            .order_by_desc(project_members::Column::RemovedAt)
+            .one(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let member = finish_project_read(txn, member).await?;
+
+        match member {
+            Some(model) => {
+                let member = MemberMapper::to_domain(model)?;
+                Ok(Some(self.load_with_permissions(member).await?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn find_active_owner_scoped(
+        &self,
+        project_id: &Uuid,
+    ) -> Result<Option<ProjectMember>, DomainError> {
+        if project_id.is_nil() {
+            return Ok(None);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
+        let member = ProjectMembers::find()
+            .filter(project_members::Column::ProjectId.eq(*project_id))
+            .filter(project_members::Column::RemovedAt.is_null())
+            .filter(project_members::Column::IsOwner.eq(true))
+            .one(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let member = finish_project_read(txn, member).await?;
+
+        match member {
+            Some(model) => {
+                let member = MemberMapper::to_domain(model)?;
+                Ok(Some(self.load_with_permissions(member).await?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn list_with_filters_scoped(
+        &self,
+        project_id: &Uuid,
+        source: Option<MemberSource>,
+        active_only: bool,
+        page: u32,
+        page_size: u32,
+    ) -> Result<Vec<ProjectMember>, DomainError> {
+        if project_id.is_nil() {
+            return Ok(Vec::new());
+        }
         let query = ProjectMembers::find();
         let mut conditions =
             Condition::all().add(project_members::Column::ProjectId.eq(*project_id));
@@ -268,28 +315,37 @@ impl MemberReadRepository for MemberReadRepositoryImpl {
             conditions = conditions.add(project_members::Column::RemovedAt.is_null());
         }
 
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
         let members = query
             .filter(conditions)
-            .paginate(self.db.as_ref(), u64::from(page_size))
+            .paginate(&txn, u64::from(page_size))
             .fetch_page(u64::from(page))
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let rows = finish_project_read(txn, members).await?;
 
         let mut result = Vec::new();
-        for model in members {
+        for model in rows {
             let member = MemberMapper::to_domain(model)?;
             result.push(self.load_with_permissions(member).await?);
         }
         Ok(result)
     }
 
-    async fn count_active(&self, project_id: &Uuid) -> Result<i64, DomainError> {
+    async fn count_active_scoped(&self, project_id: &Uuid) -> Result<i64, DomainError> {
+        if project_id.is_nil() {
+            return Ok(0);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
         let count = ProjectMembers::find()
             .filter(project_members::Column::ProjectId.eq(*project_id))
             .filter(project_members::Column::RemovedAt.is_null())
-            .count(self.db.as_ref())
+            .count(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = finish_project_read(txn, count).await?;
 
         i64::try_from(count)
             .map_err(|_| DomainError::internal_error("active member count does not fit in i64"))
@@ -352,13 +408,42 @@ impl MemberWriteRepositoryImpl {
         };
         MemberMapper::to_domain(model)
     }
+    async fn save_scoped(&self, member: &ProjectMember) -> Result<ProjectMember, DomainError> {
+        let txn =
+            super::project_repository::begin_project_read_txn(self.db.as_ref(), member.project_id)
+                .await?;
+        let saved = Self::save_with_connection(&txn, member).await;
+        let member = finish_project_read(txn, saved).await?;
+        self.load_with_permissions(member).await
+    }
+
+    async fn exists_by_project_and_user_scoped(
+        &self,
+        project_id: &Uuid,
+        user_id: &Uuid,
+    ) -> Result<bool, DomainError> {
+        if project_id.is_nil() {
+            return Ok(false);
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
+        let count = ProjectMembers::find()
+            .filter(project_members::Column::ProjectId.eq(*project_id))
+            .filter(project_members::Column::UserId.eq(*user_id))
+            .filter(project_members::Column::RemovedAt.is_null())
+            .count(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = finish_project_read(txn, count).await?;
+
+        Ok(count > 0)
+    }
 }
 
 #[async_trait]
 impl MemberWriteRepository for MemberWriteRepositoryImpl {
     async fn save(&self, member: &ProjectMember) -> Result<ProjectMember, DomainError> {
-        let member = Self::save_with_connection(self.db.as_ref(), member).await?;
-        self.load_with_permissions(member).await
+        self.save_scoped(member).await
     }
 
     async fn delete(&self, id: &Uuid) -> Result<(), DomainError> {
@@ -382,15 +467,8 @@ impl MemberWriteRepository for MemberWriteRepositoryImpl {
         project_id: &Uuid,
         user_id: &Uuid,
     ) -> Result<bool, DomainError> {
-        let count = ProjectMembers::find()
-            .filter(project_members::Column::ProjectId.eq(*project_id))
-            .filter(project_members::Column::UserId.eq(*user_id))
-            .filter(project_members::Column::RemovedAt.is_null())
-            .count(self.db.as_ref())
+        self.exists_by_project_and_user_scoped(project_id, user_id)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        Ok(count > 0)
     }
 }
 
@@ -579,6 +657,152 @@ mod scoped_read_tests {
             .find_active_by_project_and_user(&project_id, &user_id)
             .await
             .is_err());
+        Ok(())
+    }
+
+    fn sample_member(
+        project_id: Uuid,
+        user_id: Uuid,
+        member_id: Uuid,
+    ) -> super::project_members::Model {
+        let now = chrono::Utc::now().fixed_offset();
+        super::project_members::Model {
+            id: member_id,
+            project_id,
+            user_id,
+            source: "direct".into(),
+            added_by: None,
+            added_at: now,
+            removed_at: None,
+            removal_reason: None,
+            grace_period_ends_at: None,
+            last_access_at: None,
+            is_owner: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn member_read_repo_scopes_restorable_owner_list_and_count(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use manifesto_domain::value_objects::MemberSource;
+
+        let (project_id, user_id, member_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let row = sample_member(project_id, user_id, member_id);
+        let scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(project_id.to_string()),
+        )])];
+        let empty_pmrp =
+            Vec::<crate::repository::entity::project_member_role_permissions::Model>::new();
+        let cnt = vec![BTreeMap::from([(
+            "num_items".to_owned(),
+            sea_orm::Value::from(1_i64),
+        )])];
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results([scope.clone()])
+                .append_query_results([Vec::<super::project_members::Model>::new()])
+                .append_query_results([scope.clone()])
+                .append_query_results([vec![row.clone()]])
+                .append_query_results([empty_pmrp.clone()])
+                .append_query_results([scope.clone()])
+                .append_query_results([vec![row.clone()]])
+                .append_query_results([empty_pmrp.clone()])
+                .append_query_results([scope.clone()])
+                .append_query_results([vec![row.clone()]])
+                .append_query_results([empty_pmrp.clone()])
+                .append_query_results([scope.clone()])
+                .append_query_results([vec![row]])
+                .append_query_results([empty_pmrp])
+                .append_query_results([scope])
+                .append_query_results([cnt])
+                .into_connection(),
+        );
+        let rp = Arc::new(RolePermissionReadRepositoryImpl::new(db.clone()));
+        let pmrp = Arc::new(ProjectMemberRolePermissionReadRepositoryImpl::new(
+            db.clone(),
+            rp,
+        ));
+        let r = MemberReadRepositoryImpl::new(db, pmrp);
+        assert!(r
+            .find_by_project_and_user(&Uuid::nil(), &user_id)
+            .await?
+            .is_none());
+        assert_eq!(
+            r.find_by_project_and_user(&project_id, &user_id)
+                .await?
+                .map(|m| m.id),
+            Some(member_id)
+        );
+        assert!(r
+            .find_restorable_by_project_and_user(&Uuid::nil(), &user_id)
+            .await?
+            .is_none());
+        assert_eq!(
+            r.find_restorable_by_project_and_user(&project_id, &user_id)
+                .await?
+                .map(|m| m.id),
+            Some(member_id)
+        );
+        assert!(r.find_active_owner(&Uuid::nil()).await?.is_none());
+        assert_eq!(
+            r.find_active_owner(&project_id).await?.map(|m| m.id),
+            Some(member_id)
+        );
+        assert!(matches!(
+            r.list_with_filters(&Uuid::nil(), None, true, 0, 10)
+                .await?
+                .as_slice(),
+            []
+        ));
+        assert_eq!(
+            r.list_with_filters(&project_id, Some(MemberSource::Direct), true, 0, 10)
+                .await?
+                .len(),
+            1
+        );
+        assert_eq!(r.count_active(&Uuid::nil()).await?, 0);
+        assert_eq!(r.count_active(&project_id).await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn member_write_repo_scopes_save_and_exists() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{MemberMapper, MemberWriteRepositoryImpl};
+        use manifesto_domain::port::MemberWriteRepository;
+
+        let (project_id, user_id, member_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let row = sample_member(project_id, user_id, member_id);
+        let domain = MemberMapper::to_domain(row.clone())?;
+        let scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(project_id.to_string()),
+        )])];
+        let empty_pmrp =
+            Vec::<crate::repository::entity::project_member_role_permissions::Model>::new();
+        let cnt = vec![BTreeMap::from([(
+            "num_items".to_owned(),
+            sea_orm::Value::from(1_i64),
+        )])];
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results([scope.clone()])
+                .append_query_results([Vec::<super::project_members::Model>::new()])
+                .append_query_results([vec![row]])
+                .append_query_results([empty_pmrp])
+                .append_query_results([scope])
+                .append_query_results([cnt])
+                .into_connection(),
+        );
+        let rp = Arc::new(RolePermissionReadRepositoryImpl::new(db.clone()));
+        let pmrp = Arc::new(ProjectMemberRolePermissionReadRepositoryImpl::new(
+            db.clone(),
+            rp,
+        ));
+        let w = MemberWriteRepositoryImpl::new(db, pmrp);
+        assert_eq!(w.save(&domain).await?.id, member_id);
+        assert!(!w.exists_by_project_and_user(&Uuid::nil(), &user_id).await?);
+        assert!(w.exists_by_project_and_user(&project_id, &user_id).await?);
         Ok(())
     }
 }
