@@ -38,6 +38,7 @@ FEATURES = {
         "authorization-journal/redis-wake",
         "idp-connect-contract/server",
         "security-invariants/http",
+        "security-invariants/wif",
     ]
 }
 TRANSIT_TARGETS = {

@@ -19,7 +19,7 @@ delivery-envelope = { path = "../../../crates/delivery-envelope" }
 iam-events = { path = "../../../crates/iam-events" }
 rate-admission = { path = "../../../crates/rate-admission" }
 readiness = { path = "../../../crates/readiness" }
-security-invariants = { workspace = true }
+security-invariants = { workspace = true, features = ["wif"] }
 tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 

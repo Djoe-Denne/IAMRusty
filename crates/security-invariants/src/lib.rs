@@ -1,6 +1,8 @@
 //! Compiled fail-closed security invariants shared across oodhive services.
 
 pub mod startup_policy;
+#[cfg(feature = "wif")]
+pub mod wif;
 
 use anyhow::{bail, ensure};
 

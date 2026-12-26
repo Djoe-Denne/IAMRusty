@@ -10,11 +10,17 @@ description = "Shared compiled security invariants across oodhive services and w
 [features]
 default = []
 http = ["dep:axum", "dep:rustycog"]
+wif = ["dep:reqwest", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"], optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 tokio = { workspace = true }
+wiremock = { workspace = true }

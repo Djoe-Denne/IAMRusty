@@ -1,26 +1,15 @@
 //! GCP STS token-exchange WIF adapter (ADR-0307).
 
-use super::{build_wif_http_client, read_bounded_wif_body, read_subject_token};
+use super::wif_error;
 use async_trait::async_trait;
 use iam_configuration::GcpWorkloadConfig;
 use iam_domain::error::DomainError;
 use iam_domain::port::{WorkloadCredential, WorkloadIdentity};
-use reqwest::Client;
-use serde::Deserialize;
+use security_invariants::wif::{GcpParams, GcpWifClient};
 use tracing::debug;
 
 /// Exchanges a file-backed OIDC JWT for a GCP `access_token`.
-pub struct GcpWif {
-    client: Client,
-    token_url: String,
-    subject_token_file: String,
-    audience: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct GcpTokenResponse {
-    access_token: String,
-}
+pub struct GcpWif(GcpWifClient);
 
 impl GcpWif {
     /// Build a GCP WIF adapter from validated config.
@@ -29,13 +18,14 @@ impl GcpWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &GcpWorkloadConfig) -> Result<Self, DomainError> {
-        let client = build_wif_http_client(&config.token_url)?;
-        Ok(Self {
-            client,
-            token_url: config.token_url.clone(),
-            subject_token_file: config.subject_token_file.clone(),
-            audience: config.audience.clone(),
-        })
+        let params = GcpParams {
+            token_url: &config.token_url,
+            subject_token_file: &config.subject_token_file,
+            audience: &config.audience,
+        };
+        GcpWifClient::new(params)
+            .map(Self)
+            .map_err(|err| wif_error(&err))
     }
 }
 
@@ -45,54 +35,38 @@ impl WorkloadIdentity for GcpWif {
     ///
     /// Returns [`DomainError`] when the subject token cannot be read or STS exchange fails.
     async fn resolve(&self, _credential_ref: &str) -> Result<WorkloadCredential, DomainError> {
-        let subject_token = read_subject_token(&self.subject_token_file)?;
-        let form = [
-            (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ),
-            ("audience", self.audience.as_str()),
-            (
-                "requested_token_type",
-                "urn:ietf:params:oauth:token-type:access_token",
-            ),
-            ("subject_token", subject_token.as_str()),
-            ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
-            ("scope", "https://www.googleapis.com/auth/cloud-platform"),
-        ];
-        debug!("GCP WIF token exchange");
-        let response = self
-            .client
-            .post(&self.token_url)
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                "application/x-www-form-urlencoded",
-            )
-            .form(&form)
-            .send()
-            .await
-            .map_err(|_| {
-                DomainError::external_service_error("workload_identity", "GCP token request failed")
-            })?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(DomainError::external_service_error(
-                "workload_identity",
-                &format!("GCP STS HTTP {status}"),
-            ));
-        }
-        let body = read_bounded_wif_body(response, "GCP").await?;
-        let parsed: GcpTokenResponse = serde_json::from_str(&body).map_err(|_| {
-            DomainError::external_service_error("workload_identity", "GCP token response invalid")
-        })?;
-        if parsed.access_token.trim().is_empty() {
-            return Err(DomainError::external_service_error(
-                "workload_identity",
-                "GCP STS response missing access_token",
-            ));
-        }
+        debug!("IAM GCP WIF token exchange");
         Ok(WorkloadCredential {
-            secret: parsed.access_token,
+            secret: self.0.exchange().await.map_err(|err| wif_error(&err))?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GcpWif;
+    use iam_configuration::GcpWorkloadConfig;
+    use iam_domain::port::WorkloadIdentity;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn iam_gcp_wif_resolves_access_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"access_token":"iam-gcp"}"#),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let jwt = dir.path().join("gcp.jwt");
+        std::fs::write(&jwt, "jwt").unwrap();
+        let wif = GcpWif::new(&GcpWorkloadConfig {
+            token_url: server.uri(),
+            subject_token_file: jwt.to_string_lossy().into_owned(),
+            audience: "aud".into(),
+        })
+        .unwrap();
+        assert_eq!(wif.resolve("k").await.unwrap().secret, "iam-gcp");
     }
 }

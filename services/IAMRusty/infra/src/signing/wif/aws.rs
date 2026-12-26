@@ -1,24 +1,15 @@
 //! AWS STS `AssumeRoleWithWebIdentity` WIF adapter (ADR-0307).
 
-use super::{build_wif_http_client, extract_xml_tag, read_bounded_wif_body, read_subject_token};
+use super::wif_error;
 use async_trait::async_trait;
 use iam_configuration::AwsWorkloadConfig;
 use iam_domain::error::DomainError;
 use iam_domain::port::{WorkloadCredential, WorkloadIdentity};
-use reqwest::Client;
+use security_invariants::wif::{AwsParams, AwsWifClient};
 use tracing::debug;
 
 /// Exchanges a file-backed OIDC JWT for an AWS STS `SessionToken`.
-pub struct AwsWif {
-    client: Client,
-    token_url: String,
-    subject_token_file: String,
-    role_arn: String,
-    role_session_name: String,
-    /// Retained for config completeness / future token audience checks (not STS form field).
-    #[allow(dead_code)]
-    audience: String,
-}
+pub struct AwsWif(AwsWifClient);
 
 impl AwsWif {
     /// Build an AWS WIF adapter from validated config.
@@ -27,15 +18,16 @@ impl AwsWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &AwsWorkloadConfig) -> Result<Self, DomainError> {
-        let client = build_wif_http_client(&config.token_url)?;
-        Ok(Self {
-            client,
-            token_url: config.token_url.clone(),
-            subject_token_file: config.subject_token_file.clone(),
-            role_arn: config.role_arn.clone(),
-            role_session_name: config.role_session_name.clone(),
-            audience: config.audience.clone(),
-        })
+        let params = AwsParams {
+            token_url: &config.token_url,
+            subject_token_file: &config.subject_token_file,
+            role_arn: &config.role_arn,
+            role_session_name: &config.role_session_name,
+            audience: &config.audience,
+        };
+        AwsWifClient::new(params)
+            .map(Self)
+            .map_err(|err| wif_error(&err))
     }
 }
 
@@ -45,44 +37,41 @@ impl WorkloadIdentity for AwsWif {
     ///
     /// Returns [`DomainError`] when the subject token cannot be read or STS exchange fails.
     async fn resolve(&self, _credential_ref: &str) -> Result<WorkloadCredential, DomainError> {
-        let subject_token = read_subject_token(&self.subject_token_file)?;
-        let form = [
-            ("Action", "AssumeRoleWithWebIdentity"),
-            ("Version", "2011-06-15"),
-            ("RoleArn", self.role_arn.as_str()),
-            ("RoleSessionName", self.role_session_name.as_str()),
-            ("WebIdentityToken", subject_token.as_str()),
-        ];
-        debug!("AWS WIF AssumeRoleWithWebIdentity");
-        let response = self
-            .client
-            .post(&self.token_url)
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                "application/x-www-form-urlencoded",
-            )
-            .form(&form)
-            .send()
-            .await
-            .map_err(|_| {
-                DomainError::external_service_error("workload_identity", "AWS token request failed")
-            })?;
-        let status = response.status();
-        let body = read_bounded_wif_body(response, "AWS").await?;
-        if !status.is_success() {
-            return Err(DomainError::external_service_error(
-                "workload_identity",
-                &format!("AWS STS HTTP {status}"),
-            ));
-        }
-        let session_token = extract_xml_tag(&body, "SessionToken").ok_or_else(|| {
-            DomainError::external_service_error(
-                "workload_identity",
-                "AWS STS response missing SessionToken",
-            )
-        })?;
+        debug!("IAM AWS WIF AssumeRoleWithWebIdentity");
         Ok(WorkloadCredential {
-            secret: session_token,
+            secret: self.0.exchange().await.map_err(|err| wif_error(&err))?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AwsWif;
+    use iam_configuration::AwsWorkloadConfig;
+    use iam_domain::port::WorkloadIdentity;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn iam_aws_wif_resolves_session_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("<R><SessionToken>iam-aws</SessionToken></R>"),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let jwt = dir.path().join("aws.jwt");
+        std::fs::write(&jwt, "jwt").unwrap();
+        let wif = AwsWif::new(&AwsWorkloadConfig {
+            token_url: server.uri(),
+            subject_token_file: jwt.to_string_lossy().into_owned(),
+            role_arn: "arn:r".into(),
+            role_session_name: "s".into(),
+            audience: "aud".into(),
+        })
+        .unwrap();
+        assert_eq!(wif.resolve("k").await.unwrap().secret, "iam-aws");
     }
 }

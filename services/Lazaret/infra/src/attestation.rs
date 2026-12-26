@@ -176,7 +176,7 @@ impl HttpTokenReviewClient {
     ) -> Result<Self, IdentityError> {
         let source = ReviewerTokenSource::File(token_file);
         // Validate readability upfront so misconfigured paths fail closed at boot.
-        let _ = source.read()?;
+        drop(source.read()?);
         Self::build(
             token_review_endpoint.as_ref(),
             api_version.into(),
