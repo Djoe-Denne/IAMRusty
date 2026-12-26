@@ -81,16 +81,30 @@ impl ComponentReadRepository for ComponentReadRepositoryImpl {
         &self,
         project_id: &Uuid,
     ) -> Result<Vec<ProjectComponent>, DomainError> {
+        if project_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let txn = super::project_repository::begin_project_read_txn(self.db.as_ref(), *project_id)
+            .await?;
         let components = ProjectComponents::find()
             .filter(project_components::Column::ProjectId.eq(*project_id))
-            .all(self.db.as_ref())
+            .all(&txn)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let rows = match components {
+            Ok(rows) => {
+                txn.commit()
+                    .await
+                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+                rows
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                return Err(err);
+            }
+        };
 
-        components
-            .into_iter()
-            .map(ComponentMapper::to_domain)
-            .collect()
+        rows.into_iter().map(ComponentMapper::to_domain).collect()
     }
 
     async fn find_by_project_and_type(
@@ -299,3 +313,49 @@ impl ComponentWriteRepository for ComponentRepositoryImpl {
 }
 
 impl ComponentRepository for ComponentRepositoryImpl {}
+
+#[cfg(test)]
+mod scoped_read_tests {
+    use super::ComponentReadRepositoryImpl;
+    use manifesto_domain::port::ComponentReadRepository;
+    use sea_orm::{DbBackend, DbErr, MockDatabase};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn find_by_project_scopes_read_and_short_circuits_nil(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let comp_id = Uuid::new_v4();
+        let now = chrono::Utc::now().fixed_offset();
+        let comp_row = super::project_components::Model {
+            id: comp_id,
+            project_id,
+            component_type: "taskboard".into(),
+            status: "active".into(),
+            added_at: now,
+            configured_at: None,
+            activated_at: Some(now),
+            disabled_at: None,
+        };
+        let scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(project_id.to_string()),
+        )])];
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([scope.clone()])
+            .append_query_results([vec![comp_row]])
+            .append_query_results([scope])
+            .append_query_errors([DbErr::Custom("query fail".into())])
+            .into_connection();
+        let repo = ComponentReadRepositoryImpl::new(Arc::new(db));
+        assert!(matches!(
+            repo.find_by_project(&Uuid::nil()).await?.as_slice(),
+            []
+        ));
+        assert_eq!(repo.find_by_project(&project_id).await?.len(), 1);
+        assert!(repo.find_by_project(&project_id).await.is_err());
+        Ok(())
+    }
+}

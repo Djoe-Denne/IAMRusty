@@ -25,6 +25,7 @@ axum-server = { workspace = true }
 base64 = { workspace = true }
 browser-session-proof = { path = "../../crates/browser-session-proof", features = ["postgres-replay"] }
 rate-admission = { path = "../../crates/rate-admission" }
+security-invariants = { workspace = true }
 chrono = { workspace = true }
 hex = { workspace = true }
 jsonwebtoken = { workspace = true }

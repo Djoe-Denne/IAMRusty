@@ -69,20 +69,23 @@ CREATE POLICY hive_project_preparations_tenant_isolation ON hive_project_prepara
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
 DO $$
+DECLARE
+    tbl RECORD;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'hive_app') THEN
+        GRANT USAGE ON SCHEMA public TO hive_app;
         REVOKE CREATE ON SCHEMA public FROM hive_app;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON
-            organizations,
-            organization_members,
-            organization_invitations,
-            role_permissions,
-            organization_member_role_permissions,
-            external_links,
-            hive_custody,
-            hive_protected_records,
-            hive_project_preparations
-        TO hive_app;
+        FOR tbl IN
+            SELECT tablename FROM pg_tables
+            WHERE schemaname = 'public' AND tablename <> 'seaql_migrations'
+        LOOP
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO hive_app', tbl.tablename);
+        END LOOP;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO hive_app;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO hive_app;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO hive_app;
     END IF;
 END
 $$;

@@ -24,6 +24,28 @@ pub fn is_hardened_process_env() -> bool {
     is_hardened_runtime(std::env::var("RUN_ENV").ok().as_deref())
 }
 
+/// Require an explicit non-empty `RUN_ENV` value before starting a service binary.
+///
+/// # Errors
+///
+/// Returns an error when `run_env` is `None`, empty, or whitespace-only so no
+/// service can silently start under an implicit development profile.
+pub fn require_run_env_value(run_env: Option<&str>) -> anyhow::Result<String> {
+    let Some(env) = run_env.map(str::trim).filter(|env| !env.is_empty()) else {
+        bail!("RUN_ENV must be explicitly set before starting oodhive services (refusing implicit startup)");
+    };
+    Ok(env.to_owned())
+}
+
+/// Require `RUN_ENV` to be explicitly set in the current process environment.
+///
+/// # Errors
+///
+/// Returns an error when `RUN_ENV` is absent or whitespace-only.
+pub fn require_run_env() -> anyhow::Result<String> {
+    require_run_env_value(std::env::var("RUN_ENV").ok().as_deref())
+}
+
 /// Reject empty or placeholder secret values in hardened runtimes.
 ///
 /// # Errors
@@ -121,7 +143,25 @@ pub async fn start_hardened_router_owned(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_hardened_runtime, reject_placeholder_secret};
+    use super::{is_hardened_runtime, reject_placeholder_secret, require_run_env_value};
+
+    #[test]
+    fn require_run_env_refuses_missing_or_blank_and_accepts_explicit_values() {
+        for missing in [None, Some(""), Some("   ")] {
+            assert!(
+                require_run_env_value(missing).is_err(),
+                "expected refusal for {missing:?}"
+            );
+        }
+        assert_eq!(
+            require_run_env_value(Some(" production ")).ok().as_deref(),
+            Some("production")
+        );
+        assert_eq!(
+            require_run_env_value(Some("test")).ok().as_deref(),
+            Some("test")
+        );
+    }
 
     #[test]
     fn hardened_runtime_fails_closed_for_none_empty_and_unknown_values() {

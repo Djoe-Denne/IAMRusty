@@ -392,9 +392,8 @@ fn build_platform_kv(
     config: &AppConfig,
     kv_conn: &Arc<DatabaseConnection>,
 ) -> Result<Arc<dyn AsyncKvStore>, Error> {
-    let explicit_hardened = std::env::var("RUN_ENV")
-        .is_ok_and(|env| security_invariants::is_hardened_runtime(Some(&env)));
-    build_platform_kv_for_env(config, kv_conn, explicit_hardened)
+    let hardened = security_invariants::is_hardened_process_env();
+    build_platform_kv_for_env(config, kv_conn, hardened)
 }
 
 fn build_platform_kv_for_env(
@@ -437,9 +436,8 @@ fn build_platform_kv_for_env(
 }
 
 fn build_secret_resolver(config: &AppConfig) -> Result<Arc<dyn SecretResolver>, Error> {
-    let explicit_hardened = std::env::var("RUN_ENV")
-        .is_ok_and(|env| security_invariants::is_hardened_runtime(Some(&env)));
-    build_secret_resolver_for_env(config, explicit_hardened)
+    let hardened = security_invariants::is_hardened_process_env();
+    build_secret_resolver_for_env(config, hardened)
 }
 
 fn build_secret_resolver_for_env(

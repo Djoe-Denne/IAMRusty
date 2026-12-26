@@ -402,3 +402,165 @@ async fn hive_create_organization_records_domain_and_outbox_together() {
     assert_eq!(outbox_row.aggregate_id, organization_id);
     assert_eq!(outbox_row.event_type, "organization_created");
 }
+
+async fn connect_hive_nobypassrls_pool(
+    admin_db: &sea_orm::DatabaseConnection,
+    base_url: &str,
+) -> (
+    rustycog::db::DbConnectionPool,
+    Arc<sea_orm::DatabaseConnection>,
+) {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    use sea_orm_migration::{MigratorTrait, SchemaManager};
+
+    let cred = format!("rls_{}", Uuid::new_v4().simple());
+    admin_db
+        .execute_unprepared(&format!(
+            "DO $$ BEGIN \
+             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'hive_app') THEN \
+               CREATE ROLE hive_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; \
+             END IF; \
+             ALTER ROLE hive_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '{cred}'; \
+             END $$;"
+        ))
+        .await
+        .expect("provision hive_app NOBYPASSRLS role");
+    let rls = hive_migration::Migrator::migrations()
+        .into_iter()
+        .find(|m| m.name() == "m20261226_000001_tenant_rls_policies")
+        .expect("hive RLS migration");
+    rls.up(&SchemaManager::new(admin_db))
+        .await
+        .expect("apply hive_app RLS grants");
+    let mut parsed = reqwest::Url::parse(base_url).expect("parse db url");
+    parsed.set_username("hive_app").expect("set user");
+    parsed.set_password(Some(&cred)).expect("set cred");
+    let pool = rustycog::db::DbConnectionPool::new_from_url(parsed.as_str(), vec![])
+        .await
+        .expect("connect as hive_app");
+    let conn = pool.get_write_connection();
+    let role_check = conn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT current_user = 'hive_app' AND NOT rolsuper AND NOT rolbypassrls AS ok \
+             FROM pg_roles WHERE rolname = current_user",
+        ))
+        .await
+        .expect("role check")
+        .expect("role row");
+    assert!(role_check.try_get::<bool>("", "ok").expect("bool"));
+    (pool, conn)
+}
+
+async fn assert_hive_rls_isolation(app_db: &sea_orm::DatabaseConnection, org_a: Uuid, org_b: Uuid) {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+
+    let unscoped = app_db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS cnt FROM organizations",
+        ))
+        .await
+        .expect("unscoped query")
+        .expect("count row");
+    assert_eq!(unscoped.try_get::<i64>("", "cnt").expect("cnt"), 0);
+
+    let txn = app_db.begin().await.expect("begin");
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT set_config('app.current_org_id', $1, true)",
+        [org_a.to_string().into()],
+    ))
+    .await
+    .expect("scope to org_a");
+    let visible = txn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS cnt FROM organizations",
+        ))
+        .await
+        .expect("scoped count")
+        .expect("row");
+    assert_eq!(visible.try_get::<i64>("", "cnt").expect("cnt"), 1);
+    let cross_update = txn
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE organizations SET name = 'hijacked' WHERE id = $1",
+            [org_b.into()],
+        ))
+        .await
+        .expect("cross update");
+    assert_eq!(cross_update.rows_affected(), 0);
+    txn.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+#[serial]
+async fn hive_app_nobypassrls_enforces_rls_and_supports_full_org_lifecycle() {
+    use hive_domain::port::repository::OrganizationReadRepository;
+    use hive_infra::repository::OrganizationReadRepositoryImpl;
+
+    let fixture = HiveTestFixture::new(Arc::new(HiveTestDescriptor))
+        .await
+        .expect("hive fixture");
+    let database = fixture.fixture.database.as_ref().expect("database");
+    let (app_pool, app_db) =
+        connect_hive_nobypassrls_pool(fixture.db().as_ref(), &database.database_url).await;
+    let uow = HiveOutboxUnitOfWorkImpl::new(app_pool, OutboxRecorder::new());
+    let read_repo = OrganizationReadRepositoryImpl::new(app_db.clone());
+
+    let org_a = Organization::new(
+        "Tenant A".into(),
+        format!("rls-a-{}", &Uuid::new_v4().to_string()[..8]),
+        None,
+        Uuid::new_v4(),
+    )
+    .expect("org a");
+    let org_b = Organization::new(
+        "Tenant B".into(),
+        format!("rls-b-{}", &Uuid::new_v4().to_string()[..8]),
+        None,
+        Uuid::new_v4(),
+    )
+    .expect("org b");
+    for org in [&org_a, &org_b] {
+        let ev = HiveDomainEvent::OrganizationCreated(OrganizationCreatedEvent::new(
+            org.id,
+            org.name.clone(),
+            org.slug.clone(),
+            org.owner_user_id,
+            org.created_at,
+        ));
+        uow.create_organization(
+            org.clone(),
+            TEST_ISSUER.into(),
+            hive_domain::port::custody::Selection {
+                mode: hive_domain::port::custody::Mode::Shared,
+                intent: Uuid::new_v4(),
+            },
+            ev.into(),
+        )
+        .await
+        .expect("create org under hive_app NOBYPASSRLS");
+    }
+
+    let mut updated_a = read_repo
+        .find_by_id(&org_a.id)
+        .await
+        .expect("scoped read org a")
+        .expect("org a visible");
+    updated_a.name = "Tenant A Updated".into();
+    let update_ev = HiveDomainEvent::OrganizationCreated(OrganizationCreatedEvent::new(
+        updated_a.id,
+        updated_a.name.clone(),
+        updated_a.slug.clone(),
+        updated_a.owner_user_id,
+        updated_a.created_at,
+    ));
+    let saved_a = uow
+        .update_organization(updated_a, update_ev.into())
+        .await
+        .expect("update org a under hive_app NOBYPASSRLS");
+    assert_eq!(saved_a.name, "Tenant A Updated");
+    assert_hive_rls_isolation(app_db.as_ref(), org_a.id, org_b.id).await;
+}

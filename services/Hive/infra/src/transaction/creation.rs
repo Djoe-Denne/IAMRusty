@@ -41,6 +41,35 @@ pub(super) async fn reserve(
     if result.rows_affected() == 1 {
         return Ok(None);
     }
+    let intent_row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT organization_id FROM hive_creation_intents
+             WHERE intent=$1 AND issuer=$2 AND principal=$3 AND label=$4 AND slug=$5 AND choice=$6",
+            values.clone(),
+        ))
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(conflict)?;
+    let existing_id: Uuid = intent_row
+        .try_get("", "organization_id")
+        .map_err(unavailable)?;
+    if existing_id != org.id {
+        let scope = existing_id.to_string();
+        let scope_row = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT set_config('app.current_org_id', $1, true) AS tenant_scope",
+                [scope.as_str().into()],
+            ))
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(conflict)?;
+        let installed: String = scope_row.try_get("", "tenant_scope").map_err(unavailable)?;
+        if installed != scope {
+            return Err(conflict());
+        }
+    }
     let row = tx.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "SELECT o.id FROM hive_creation_intents i JOIN organizations o ON o.id=i.organization_id
@@ -83,4 +112,71 @@ pub(super) async fn initialize(
     .await
     .map_err(unavailable)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reserve;
+    use hive_domain::{
+        port::custody::{Mode, Selection},
+        Organization,
+    };
+    use sea_orm::{DbBackend, MockDatabase, MockExecResult, TransactionTrait as _};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn reserve_switches_rls_org_scope_on_idempotent_retry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let retry_org = Organization::new("Acme".into(), "acme".into(), None, Uuid::new_v4())?;
+        let existing_id = Uuid::new_v4();
+        let org_row = crate::repository::entity::organizations::Model {
+            id: existing_id,
+            name: retry_org.name.clone(),
+            slug: retry_org.slug.clone(),
+            description: None,
+            avatar_url: None,
+            owner_user_id: retry_org.owner_user_id,
+            owner_issuer: Some("https://iam.test".into()),
+            settings: serde_json::json!({}),
+            signing_profile_id: None,
+            signing_status: Some("active".into()),
+            created_at: retry_org.created_at,
+            updated_at: retry_org.updated_at,
+        };
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 0,
+            }])
+            .append_query_results([vec![BTreeMap::from([(
+                "organization_id".to_owned(),
+                sea_orm::Value::from(existing_id),
+            )])]])
+            .append_query_results([vec![BTreeMap::from([(
+                "tenant_scope".to_owned(),
+                sea_orm::Value::from(existing_id.to_string()),
+            )])]])
+            .append_query_results([vec![BTreeMap::from([(
+                "id".to_owned(),
+                sea_orm::Value::from(existing_id),
+            )])]])
+            .append_query_results([vec![org_row]])
+            .into_connection();
+        let txn = db.begin().await?;
+        let recovered = reserve(
+            &txn,
+            &retry_org,
+            "https://iam.test",
+            Selection {
+                mode: Mode::Shared,
+                intent: Uuid::new_v4(),
+            },
+        )
+        .await?
+        .map(|org| org.id);
+        assert_eq!(recovered, Some(existing_id));
+        txn.rollback().await?;
+        Ok(())
+    }
 }

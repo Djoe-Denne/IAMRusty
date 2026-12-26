@@ -72,8 +72,13 @@ fn check_no_duplicate_hardened_runtime(root: &Path, findings: &mut Findings) -> 
         {
             continue;
         }
-        for (idx, line) in read(&path)?.lines().enumerate() {
+        let source = read(&path)?;
+        let mut prod_code = String::new();
+        for (idx, line) in source.lines().enumerate() {
             let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
             if trimmed.starts_with("fn is_hardened_runtime(")
                 || trimmed.starts_with("pub fn is_hardened_runtime(")
                 || trimmed.starts_with("pub(crate) fn is_hardened_runtime(")
@@ -83,6 +88,21 @@ fn check_no_duplicate_hardened_runtime(root: &Path, findings: &mut Findings) -> 
                     rel,
                     idx + 1
                 ));
+            }
+            let code = line.split("//").next().unwrap_or("");
+            prod_code.push_str(code);
+            prod_code.push(' ');
+        }
+        let compact: String = prod_code.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.contains("is_ok_and(|") && compact.contains("is_hardened_runtime(") {
+            for segment in compact.split("is_ok_and(|").skip(1) {
+                let window = segment.get(..160).unwrap_or(segment);
+                if window.contains("is_hardened_runtime(") {
+                    findings.push(format!(
+                        "{rel}: ARCH010: fail-open `.is_ok_and(...)` wrapper around `is_hardened_runtime` evaluates false when `RUN_ENV` is unset; call `security_invariants::is_hardened_process_env()` directly."
+                    ));
+                    break;
+                }
             }
         }
     }
@@ -225,7 +245,7 @@ mod tests {
         fs::create_dir_all(root.join("services/Demo/http/src")).unwrap();
         fs::write(
             root.join("services/Demo/http/src/lib.rs"),
-            "pub fn f() { let _ = rustycog::http::serve_router(a, b); }\npub fn g() { let _ = rustycog::http::start_router_owned(a, b); }\n",
+            "pub fn f() { let _ = rustycog::http::serve_router(a, b); }\npub fn g() { let _ = rustycog::http::start_router_owned(a, b); }\npub fn h() -> bool { std::env::var(\"RUN_ENV\").is_ok_and(|e| security_invariants::is_hardened_runtime(Some(&e))) }\n",
         )
         .unwrap();
         fs::create_dir_all(root.join("runtime/web/src")).unwrap();
@@ -261,6 +281,12 @@ mod tests {
             findings
                 .iter()
                 .any(|f| f.contains("ARCH010") && f.contains("runtime/web")),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("ARCH010") && f.contains("is_ok_and")),
             "{findings:?}"
         );
         assert!(

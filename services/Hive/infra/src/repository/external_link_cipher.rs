@@ -85,9 +85,8 @@ fn process_key() -> Result<&'static Zeroizing<[u8; 32]>, DomainError> {
     static KEY: OnceLock<Result<Zeroizing<[u8; 32]>, String>> = OnceLock::new();
     let result = KEY.get_or_init(|| {
         let path = std::env::var(KEY_FILE_ENV).ok();
-        let explicit_hardened = std::env::var("RUN_ENV")
-            .is_ok_and(|env| security_invariants::is_hardened_runtime(Some(&env)));
-        load_key_for_env(path.as_deref(), explicit_hardened).map_err(|e| e.to_string())
+        let hardened = security_invariants::is_hardened_process_env();
+        load_key_for_env(path.as_deref(), hardened).map_err(|e| e.to_string())
     });
     match result {
         Ok(key) => Ok(key),
@@ -191,16 +190,8 @@ pub fn open_provider_config(
     stored: Value,
 ) -> Result<Value, DomainError> {
     let key = process_key()?;
-    let explicit_hardened = std::env::var("RUN_ENV")
-        .is_ok_and(|env| security_invariants::is_hardened_runtime(Some(&env)));
-    open_with_key(
-        key,
-        organization_id,
-        link_id,
-        provider_id,
-        stored,
-        explicit_hardened,
-    )
+    let hardened = security_invariants::is_hardened_process_env();
+    open_with_key(key, organization_id, link_id, provider_id, stored, hardened)
 }
 
 #[cfg(test)]
@@ -268,12 +259,21 @@ mod tests {
         });
         assert!(open_with_key(&key, org_a, link, provider, short_ct, true).is_err());
 
-        // Process-level helpers round-trip cleanly.
-        let sealed_proc =
-            super::seal_provider_config(org_a, link, provider, &plain).expect("process seal");
-        assert_eq!(
-            super::open_provider_config(org_a, link, provider, sealed_proc).expect("process open"),
-            plain
-        );
+        // Process-level helpers follow process RUN_ENV fail-closed semantics:
+        // when RUN_ENV is unset without HIVE_EXTERNAL_LINK_KEY_FILE they refuse,
+        // and under RUN_ENV=test/development they round-trip cleanly.
+        if security_invariants::is_hardened_process_env()
+            && std::env::var(super::KEY_FILE_ENV).is_err()
+        {
+            assert!(super::seal_provider_config(org_a, link, provider, &plain).is_err());
+        } else {
+            let sealed_proc =
+                super::seal_provider_config(org_a, link, provider, &plain).expect("process seal");
+            assert_eq!(
+                super::open_provider_config(org_a, link, provider, sealed_proc)
+                    .expect("process open"),
+                plain
+            );
+        }
     }
 }

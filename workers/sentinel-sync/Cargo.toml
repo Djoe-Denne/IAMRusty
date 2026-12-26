@@ -24,6 +24,7 @@ hive-events = { path = "../../crates/hive-events" }
 manifesto-events = { path = "../../crates/manifesto-events" }
 iam-events = { path = "../../crates/iam-events" }
 telegraph-events = { path = "../../crates/telegraph-events" }
+security-invariants = { workspace = true }
 
 async-trait.workspace = true
 futures.workspace = true

@@ -14,13 +14,23 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user_id_id
     ON notifications (user_id, id);
 
 DO $$
+DECLARE
+    tbl RECORD;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telegraph_app') THEN
+        GRANT USAGE ON SCHEMA public TO telegraph_app;
         REVOKE CREATE ON SCHEMA public FROM telegraph_app;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON
-            notifications,
-            notification_deliveries
-        TO telegraph_app;
+        FOR tbl IN
+            SELECT tablename FROM pg_tables
+            WHERE schemaname = 'public' AND tablename <> 'seaql_migrations'
+        LOOP
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO telegraph_app', tbl.tablename);
+        END LOOP;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO telegraph_app;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO telegraph_app;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO telegraph_app;
     END IF;
 END
 $$;

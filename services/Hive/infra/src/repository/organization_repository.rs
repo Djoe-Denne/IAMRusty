@@ -60,6 +60,26 @@ impl OrganizationMapper {
     }
 }
 
+pub(crate) struct OrgReadScope(Uuid);
+
+impl tenant_vault::TenantAuthority for OrgReadScope {
+    fn current_owner(&self) -> Option<Uuid> {
+        (!self.0.is_nil()).then_some(self.0)
+    }
+}
+
+pub(crate) async fn begin_org_read_txn(
+    db: &DatabaseConnection,
+    organization_id: Uuid,
+) -> Result<tenant_vault::ScopedTenantTxn<OrgReadScope>, DomainError> {
+    let cap =
+        tenant_vault::VerifiedTenantCap::verify(&OrgReadScope(organization_id), organization_id)
+            .map_err(|_| DomainError::permission_denied("Invalid organization scope"))?;
+    cap.begin(db)
+        .await
+        .map_err(|_| DomainError::internal_error("Failed to open scoped read transaction"))
+}
+
 /// Read-only repository backed by a read connection
 #[derive(Clone)]
 pub struct OrganizationReadRepositoryImpl {
@@ -112,7 +132,23 @@ fn membership(user_id: Uuid, issuer: &str) -> Condition {
 impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<Organization>, DomainError> {
         debug!("Finding organization by ID: {}", id);
-        Self::find_by_id_with_connection(self.db.as_ref(), id).await
+        if id.is_nil() {
+            return Ok(None);
+        }
+        let scoped = begin_org_read_txn(self.db.as_ref(), *id).await?;
+        let found = Self::find_by_id_with_connection(scoped.transaction(), id).await;
+        match found {
+            Ok(org) => {
+                scoped.commit().await.map_err(|_| {
+                    DomainError::internal_error("Failed to finish scoped organization read")
+                })?;
+                Ok(org)
+            }
+            Err(err) => {
+                let _ = scoped.rollback().await;
+                Err(err)
+            }
+        }
     }
 
     async fn find_by_slug(&self, slug: &str) -> Result<Option<Organization>, DomainError> {
@@ -421,3 +457,48 @@ impl OrganizationWriteRepository for OrganizationRepositoryImpl {
 }
 
 impl OrganizationRepository for OrganizationRepositoryImpl {}
+
+#[cfg(test)]
+mod scoped_read_tests {
+    use super::OrganizationReadRepositoryImpl;
+    use crate::repository::entity::organizations;
+    use chrono::Utc;
+    use hive_domain::port::repository::OrganizationReadRepository;
+    use sea_orm::{DbBackend, MockDatabase};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn find_by_id_scopes_read_transaction_and_short_circuits_nil(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let org_id = Uuid::new_v4();
+        let now = Utc::now();
+        let row = organizations::Model {
+            id: org_id,
+            name: "Acme".into(),
+            slug: "acme".into(),
+            description: None,
+            avatar_url: None,
+            owner_user_id: Uuid::new_v4(),
+            owner_issuer: Some("https://iam.test".into()),
+            settings: serde_json::json!({}),
+            signing_profile_id: None,
+            signing_status: Some("active".into()),
+            created_at: now,
+            updated_at: now,
+        };
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![BTreeMap::from([(
+                "tenant_scope".to_owned(),
+                sea_orm::Value::from(org_id.to_string()),
+            )])]])
+            .append_query_results([vec![row]])
+            .into_connection();
+        let repo = OrganizationReadRepositoryImpl::new(Arc::new(db));
+        assert!(repo.find_by_id(&Uuid::nil()).await?.is_none());
+        let found = repo.find_by_id(&org_id).await?.map(|org| org.id);
+        assert_eq!(found, Some(org_id));
+        Ok(())
+    }
+}

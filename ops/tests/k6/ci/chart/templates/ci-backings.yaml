@@ -54,6 +54,7 @@ spec:
           image: {{ required "CI ext-authz image required" (index $v.images "ext-authz") | quote }}
           imagePullPolicy: Never
           env:
+            - {name: RUN_ENV, value: k6}
             - {name: PORT, value: "8090"}
             - {name: EXT_AUTHZ_AUDIENCE, value: aiforall}
             - {name: EXT_AUTHZ_PLATFORM_ISSUER, value: "https://127.0.0.1:18443/iam"}

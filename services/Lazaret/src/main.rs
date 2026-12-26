@@ -9,6 +9,7 @@ use tracing::info;
 /// Returns an error if configuration cannot be loaded or the application fails to build or run.
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
+    security_invariants::require_run_env()?;
     let config = load_config()?;
 
     config::setup_logging(&config);

@@ -33,6 +33,14 @@ const WEB_CSP: &str = concat!(
 struct WebTlsPolicy;
 
 impl WebTlsPolicy {
+    /// Require an explicit non-empty `RUN_ENV` before binding the Web listener.
+    fn require_run_env(run_env: Option<&str>) -> Result<&str, &'static str> {
+        run_env
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or("RUN_ENV must be explicitly set before starting aiforall-web (refusing implicit startup)")
+    }
+
     /// Fail-closed runtime environment classification matching
     /// `crates/security-invariants::is_hardened_runtime`.
     fn requires_mtls(run_env: Option<&str>) -> bool {
@@ -182,6 +190,8 @@ fn routes(dist: &Path) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let run_env_raw = env::var("RUN_ENV").ok();
+    let run_env = WebTlsPolicy::require_run_env(run_env_raw.as_deref())?;
     let dist = env::var("AIFORALL_WEB_DIST").unwrap_or_else(|_| "web/dist".into());
     let dist = Path::new(&dist);
     tokio::fs::File::open(dist.join("index.html")).await?;
@@ -204,7 +214,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .serve(app.into_make_service())
                 .await?;
         }
-        (None, None, None) if !WebTlsPolicy::requires_mtls(env::var("RUN_ENV").ok().as_deref()) => {
+        (None, None, None) if !WebTlsPolicy::requires_mtls(Some(run_env)) => {
             let listener = tokio::net::TcpListener::bind(address).await?;
             axum::serve(listener, app).await?;
         }
@@ -350,6 +360,13 @@ mod tests {
 
     #[test]
     fn hardened_runtime_fails_closed_and_mtls_rejects_missing_files() {
+        assert!(WebTlsPolicy::require_run_env(None).is_err());
+        assert!(WebTlsPolicy::require_run_env(Some("")).is_err());
+        assert!(WebTlsPolicy::require_run_env(Some("   ")).is_err());
+        assert_eq!(
+            WebTlsPolicy::require_run_env(Some(" production ")),
+            Ok("production")
+        );
         assert!(WebTlsPolicy::requires_mtls(None));
         assert!(WebTlsPolicy::requires_mtls(Some("")));
         assert!(WebTlsPolicy::requires_mtls(Some("production")));

@@ -413,15 +413,19 @@ impl AppConfig {
             }
         }
         if !self.vault.base_url.trim().is_empty() {
+            let has_token_file = self
+                .vault
+                .token_file
+                .as_deref()
+                .is_some_and(|p| !p.as_os_str().is_empty());
             let token = self.vault.token.trim();
             let lower = token.to_ascii_lowercase();
-            if token.is_empty()
-                || ["change-me", "changeme", "placeholder"]
-                    .iter()
-                    .any(|m| lower.contains(m))
-            {
+            let is_placeholder = ["change-me", "changeme", "placeholder"]
+                .iter()
+                .any(|m| lower.contains(m));
+            if is_placeholder || (token.is_empty() && !has_token_file) {
                 return Err(
-                    "Lazaret Vault resolver requires a non-placeholder token in hardened runtimes",
+                    "Lazaret Vault resolver requires vault.token_file or a non-placeholder token in hardened runtimes",
                 );
             }
         }
@@ -465,6 +469,11 @@ mod plugin_namespace_tests {
 
         cfg.vault.base_url = "https://openbao.internal:8200".into();
         cfg.vault.token = "change-me-token".into();
+        assert!(cfg.validate_for_env(Some("production")).is_err());
+        cfg.vault.token.clear();
+        cfg.vault.token_file = Some(std::path::PathBuf::from("/run/openbao/token"));
+        assert!(cfg.validate_for_env(Some("production")).is_ok());
+        cfg.vault.token_file = None;
         assert!(cfg.validate_for_env(Some("production")).is_err());
         cfg.vault.token = "s.realprovisionedtokenvalue".into();
         assert!(cfg.validate_for_env(Some("production")).is_ok());

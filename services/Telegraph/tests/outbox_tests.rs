@@ -717,3 +717,127 @@ async fn exhausted_publish_budget_remains_visible_without_unlimited_retry() {
     assert_eq!(publisher.events.lock().expect("attempt count").len(), 2);
     assert_eq!(counts(&db, id).await, (1, 0, 1));
 }
+
+async fn connect_telegraph_nobypassrls_db(
+    admin_db: &sea_orm::DatabaseConnection,
+    base_url: &str,
+) -> Arc<sea_orm::DatabaseConnection> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    use sea_orm_migration::{MigratorTrait, SchemaManager};
+
+    let cred = format!("rls_{}", Uuid::new_v4().simple());
+    admin_db
+        .execute_unprepared(&format!(
+            "DO $$ BEGIN \
+             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telegraph_app') THEN \
+               CREATE ROLE telegraph_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; \
+             END IF; \
+             ALTER ROLE telegraph_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '{cred}'; \
+             END $$;"
+        ))
+        .await
+        .expect("provision telegraph_app NOBYPASSRLS role");
+    let rls = telegraphmigration::Migrator::migrations()
+        .into_iter()
+        .find(|m| m.name() == "m20261226_000001_tenant_rls_policies")
+        .expect("telegraph RLS migration");
+    rls.up(&SchemaManager::new(admin_db))
+        .await
+        .expect("apply telegraph_app RLS grants");
+    let mut parsed = url::Url::parse(base_url).expect("parse db url");
+    parsed.set_username("telegraph_app").expect("set user");
+    parsed.set_password(Some(&cred)).expect("set cred");
+    let conn = sea_orm::Database::connect(parsed.as_str())
+        .await
+        .expect("connect as telegraph_app");
+    let role_check = conn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT current_user = 'telegraph_app' AND NOT rolsuper AND NOT rolbypassrls AS ok \
+             FROM pg_roles WHERE rolname = current_user",
+        ))
+        .await
+        .expect("role check")
+        .expect("role row");
+    assert!(role_check.try_get::<bool>("", "ok").expect("bool"));
+    Arc::new(conn)
+}
+
+#[tokio::test]
+#[serial]
+async fn telegraph_app_nobypassrls_enforces_rls_for_user_notifications() {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    use telegraph_domain::port::repository::{
+        NotificationReadRepository, NotificationWriteRepository,
+    };
+    use telegraph_infra::repository::{
+        NotificationReadRepositoryImpl, NotificationWriteRepositoryImpl,
+    };
+
+    let fixture = fixture(false).await;
+    let database = fixture.database.as_ref().expect("database");
+    let app_db =
+        connect_telegraph_nobypassrls_db(fixture.db().as_ref(), &database.database_url).await;
+    let write_repo = NotificationWriteRepositoryImpl::new(app_db.clone(), OutboxRecorder::new());
+    let read_repo = NotificationReadRepositoryImpl::new(app_db.clone());
+
+    let mut notif_a = notification();
+    let user_a = Uuid::new_v4();
+    notif_a.recipient.user_id = Some(user_a);
+    let mut notif_b = notification();
+    let user_b = Uuid::new_v4();
+    notif_b.recipient.user_id = Some(user_b);
+
+    let created_a = write_repo
+        .create_notification(notif_a)
+        .await
+        .expect("create notif A under telegraph_app NOBYPASSRLS");
+    let created_b = write_repo
+        .create_notification(notif_b)
+        .await
+        .expect("create notif B under telegraph_app NOBYPASSRLS");
+    let id_a = created_a.id.expect("id a");
+    let id_b = created_b.id.expect("id b");
+
+    let (items_a, total_a) = read_repo
+        .get_user_notifications(user_a, 0, 10, true)
+        .await
+        .expect("scoped list user A");
+    assert_eq!(total_a, 1);
+    assert_eq!(items_a[0].id, Some(id_a));
+    assert_eq!(
+        read_repo
+            .count_unread_notifications(user_a)
+            .await
+            .expect("scoped count"),
+        1
+    );
+    assert!(read_repo
+        .user_has_notification(user_a, id_a)
+        .await
+        .expect("own check"));
+    assert!(!read_repo
+        .user_has_notification(user_a, id_b)
+        .await
+        .expect("cross-user check"));
+
+    let read_a = write_repo
+        .mark_as_read_for_user(user_a, id_a)
+        .await
+        .expect("scoped mark read own");
+    assert_eq!(read_a.is_read, Some(true));
+    assert!(write_repo
+        .mark_as_read_for_user(user_a, id_b)
+        .await
+        .is_err());
+
+    let unscoped = app_db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS cnt FROM notifications",
+        ))
+        .await
+        .expect("unscoped count")
+        .expect("row");
+    assert_eq!(unscoped.try_get::<i64>("", "cnt").expect("cnt"), 0);
+}

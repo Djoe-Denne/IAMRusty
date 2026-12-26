@@ -16,9 +16,9 @@ def _read_only_inputs(name, job):
     env = {"SSL_CERT_FILE": "/app/trust/ca-bundle.crt", "SSL_CERT_DIR": "/etc/ssl/certs"}
     if not job:
         paths.update({"certs": "/app/certs", "openbao-ca": "/run/openbao-ca"})
+        env["RUN_ENV"] = "production"
         if name != "ext-authz":
             paths["config"] = "/app/config"
-            env["RUN_ENV"] = "production"
         if name in {"iam", "hive", "telegraph", "manifesto"}:
             prefix = name.upper()
             env.update({
@@ -34,6 +34,9 @@ def _read_only_inputs(name, job):
         if name in {"iam", "monolith"}:
             paths.update({"iam-totp": "/run/iam-totp", "iam-verifier": "/run/iam-verifier"})
             env["IAM_TOTP_KEY_FILE"] = "/run/iam-totp/key"
+        if name in {"hive", "monolith"}:
+            paths["hive-external-link"] = "/run/hive-external-link"
+            env["HIVE_EXTERNAL_LINK_KEY_FILE"] = "/run/hive-external-link/key"
         if name == "lazaret":
             paths["identity-ca"] = "/app/identity-ca"
             env.update(LAZARET_SERVER__TLS_ENABLED="true", LAZARET_SERVER__TLS_PORT="8080",

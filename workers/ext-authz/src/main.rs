@@ -8,6 +8,10 @@ use std::time::Duration;
 
 #[tokio::main]
 async fn main() {
+    if let Err(err) = security_invariants::require_run_env() {
+        eprintln!("ext-authz: {err}");
+        std::process::exit(1);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

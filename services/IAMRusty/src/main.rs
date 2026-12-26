@@ -4,6 +4,7 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    security_invariants::require_run_env()?;
     // Load configuration first
     let config = load_config()?;
 

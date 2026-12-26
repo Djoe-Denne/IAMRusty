@@ -64,6 +64,8 @@ spec:
             - name: http
               containerPort: 8090
           env:
+            - name: RUN_ENV
+              value: development
             - name: PORT
               value: "8090"
             - name: EXT_AUTHZ_AUDIENCE

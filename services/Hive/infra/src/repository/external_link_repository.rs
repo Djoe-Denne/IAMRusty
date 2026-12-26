@@ -110,6 +110,24 @@ impl ExternalLinkReadRepositoryImpl {
     }
 }
 
+async fn finish_org_read<T, A: tenant_vault::TenantAuthority>(
+    scoped: tenant_vault::ScopedTenantTxn<A>,
+    outcome: Result<T, DomainError>,
+) -> Result<T, DomainError> {
+    match outcome {
+        Ok(value) => {
+            scoped.commit().await.map_err(|_| {
+                DomainError::internal_error("Failed to finish scoped external-link read")
+            })?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = scoped.rollback().await;
+            Err(err)
+        }
+    }
+}
+
 #[async_trait]
 impl ExternalLinkReadRepository for ExternalLinkReadRepositoryImpl {
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<ExternalLink>, DomainError> {
@@ -139,17 +157,22 @@ impl ExternalLinkReadRepository for ExternalLinkReadRepositoryImpl {
             "Finding external links by organization: {}",
             organization_id
         );
-
+        if organization_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
         let links = ExternalLinks::find()
             .filter(external_links::Column::OrganizationId.eq(*organization_id))
             .find_also_related(ExternalProviders)
-            .all(self.db.as_ref())
+            .all(scoped.transaction())
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let rows = finish_org_read(scoped, links).await?;
 
         let mut result = Vec::new();
-        for model in links {
-            let (link, provider) = model;
+        for (link, provider) in rows {
             result.push(ExternalLinkMapper::to_domain(
                 link,
                 provider.map(|p| p.provider_type),
@@ -167,16 +190,22 @@ impl ExternalLinkReadRepository for ExternalLinkReadRepositoryImpl {
             "Finding external link by org {} and provider {}",
             organization_id, provider_id
         );
-
+        if organization_id.is_nil() {
+            return Ok(None);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
         let link = ExternalLinks::find()
             .filter(external_links::Column::OrganizationId.eq(*organization_id))
             .filter(external_links::Column::ProviderId.eq(*provider_id))
             .find_also_related(ExternalProviders)
-            .one(self.db.as_ref())
+            .one(scoped.transaction())
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let found = finish_org_read(scoped, link).await?;
 
-        match link {
+        match found {
             Some((model, provider)) => Ok(Some(ExternalLinkMapper::to_domain(
                 model,
                 provider.map(|p| p.provider_type),
@@ -448,5 +477,81 @@ mod mapper_tests {
         };
         let restored = ExternalLinkMapper::to_domain(model, Some("github".into())).expect("open");
         assert_eq!(restored.provider_config, link.provider_config);
+    }
+
+    #[tokio::test]
+    async fn scoped_org_link_reads_short_circuit_nil_and_scope_queries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::ExternalLinkReadRepositoryImpl;
+        use hive_domain::port::repository::ExternalLinkReadRepository;
+        use sea_orm::{DbBackend, DbErr, MockDatabase};
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        let org_id = Uuid::new_v4();
+        let provider_id = Uuid::new_v4();
+        let link_id = Uuid::new_v4();
+        let now = Utc::now();
+        let sealed = super::super::external_link_cipher::seal_provider_config(
+            org_id,
+            link_id,
+            provider_id,
+            &json!({"org": "acme"}),
+        )?;
+        let row = super::external_links::Model {
+            id: link_id,
+            organization_id: org_id,
+            provider_id,
+            provider_config: sealed,
+            sync_enabled: true,
+            sync_settings: json!({}),
+            last_sync_at: None,
+            last_sync_status: None,
+            sync_error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let scope = vec![BTreeMap::from([(
+            "tenant_scope".to_owned(),
+            sea_orm::Value::from(org_id.to_string()),
+        )])];
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([scope.clone()])
+            .append_query_results([vec![(
+                row.clone(),
+                Option::<super::external_providers::Model>::None,
+            )]])
+            .append_query_results([scope.clone()])
+            .append_query_results([vec![(
+                row,
+                Option::<super::external_providers::Model>::None,
+            )]])
+            .append_query_results([scope.clone()])
+            .append_query_errors([DbErr::Custom("org list fail".into())])
+            .append_query_results([scope])
+            .append_query_errors([DbErr::Custom("org provider fail".into())])
+            .into_connection();
+        let repo = ExternalLinkReadRepositoryImpl::new(Arc::new(db));
+        assert!(matches!(
+            repo.find_by_organization(&Uuid::nil()).await?.as_slice(),
+            []
+        ));
+        assert_eq!(repo.find_by_organization(&org_id).await?.len(), 1);
+        assert!(repo
+            .find_by_organization_and_provider(&Uuid::nil(), &provider_id)
+            .await?
+            .is_none());
+        assert_eq!(
+            repo.find_by_organization_and_provider(&org_id, &provider_id)
+                .await?
+                .map(|l| l.id),
+            Some(link_id)
+        );
+        assert!(repo.find_by_organization(&org_id).await.is_err());
+        assert!(repo
+            .find_by_organization_and_provider(&org_id, &provider_id)
+            .await
+            .is_err());
+        Ok(())
     }
 }

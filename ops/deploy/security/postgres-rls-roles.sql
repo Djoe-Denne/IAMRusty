@@ -122,6 +122,7 @@ DROP POLICY IF EXISTS projects_tenant_isolation ON projects;
 CREATE POLICY projects_tenant_isolation ON projects
     USING (
         visibility = 'public'
+        OR id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
         OR (owner_type = 'organization' AND owner_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
         OR (owner_type = 'personal' AND owner_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid)
     )
