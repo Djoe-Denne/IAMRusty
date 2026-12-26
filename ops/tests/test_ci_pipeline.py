@@ -854,10 +854,22 @@ class ReportTests(unittest.TestCase):
             env_file = Path(temporary) / "github-env"
             env_file.write_text("", encoding="utf-8")
             captured = Path(temporary) / "daemon-env.json"
+            helper = Path(temporary) / "capture.js"
+            helper.write_text(
+                "const fs = require('node:fs');\n"
+                "fs.writeFileSync(process.env.CAPTURE_FILE, JSON.stringify({"
+                "args: process.argv.slice(2), "
+                "v2: process.env.ACTIONS_CACHE_SERVICE_V2, "
+                "url: process.env.ACTIONS_RESULTS_URL, "
+                "tok: process.env.ACTIONS_RUNTIME_TOKEN, "
+                "idle: process.env.SCCACHE_IDLE_TIMEOUT"
+                "}));\n",
+                encoding="utf-8",
+            )
             stub = Path(temporary) / "fake-sccache.sh"
             node = shutil.which("node")
             stub.write_text(
-                f'#!/bin/sh\nexec "{node}" -e "const fs=require(\'node:fs\');fs.writeFileSync(process.env.CAPTURE_FILE, JSON.stringify({{args:process.argv.slice(1),v2:process.env.ACTIONS_CACHE_SERVICE_V2,url:process.env.ACTIONS_RESULTS_URL,tok:process.env.ACTIONS_RUNTIME_TOKEN,idle:process.env.SCCACHE_IDLE_TIMEOUT}}))" "$@"\n',
+                f'#!/bin/sh\nexec "{node}" "{helper}" "$@"\n',
                 encoding="utf-8",
             )
             stub.chmod(0o755)
