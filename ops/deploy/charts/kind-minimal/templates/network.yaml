@@ -63,6 +63,11 @@ spec:
               - key: app.kubernetes.io/name
                 operator: In
                 values: [iam, hive, manifesto, telegraph, sentinel-sync, openfga-inspect, openfga-initialize]
+        - podSelector:
+            matchExpressions:
+              - key: aiforall.dev/k6-role
+                operator: In
+                values: [iam, mesh-hive, mesh-manifesto, mesh-telegraph, projection]
       ports:
         - {protocol: TCP, port: 8080}
 ---
@@ -82,6 +87,11 @@ spec:
               - key: app.kubernetes.io/name
                 operator: In
                 values: [iam, hive, manifesto, telegraph, lazaret, openfga, sentinel-sync, ext-authz, postgres-initialize]
+        - podSelector:
+            matchExpressions:
+              - key: aiforall.dev/k6-role
+                operator: In
+                values: [iam, browser-check, mesh-hive, mesh-manifesto, mesh-telegraph, projection, work-connect, work-orion, directory, scim]
       ports:
         - {protocol: TCP, port: 5432}
 ---
@@ -101,6 +111,11 @@ spec:
               - key: app.kubernetes.io/name
                 operator: In
                 values: [iam, hive, manifesto, lazaret, sentinel-sync, ext-authz]
+        - podSelector:
+            matchExpressions:
+              - key: aiforall.dev/k6-role
+                operator: In
+                values: [iam, ext-authz, browser-check, mesh-hive, mesh-manifesto]
       ports:
         - {protocol: TCP, port: 6379}
 ---
