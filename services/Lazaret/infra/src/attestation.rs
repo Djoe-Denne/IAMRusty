@@ -2,6 +2,7 @@
 //! (STORY-040.05 E1 / ADR 0010 closure).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,55 @@ use lazaret_domain::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use zeroize::Zeroizing;
+
+/// Maximum reviewer bearer token file size read per `TokenReview` request (16 KiB).
+const MAX_REVIEWER_TOKEN_BYTES: u64 = 16 * 1024;
+
+/// Source for the `TokenReview` reviewer bearer token.
+enum ReviewerTokenSource {
+    Inline(Zeroizing<String>),
+    File(PathBuf),
+}
+
+impl ReviewerTokenSource {
+    fn read(&self) -> Result<Zeroizing<String>, IdentityError> {
+        match self {
+            Self::Inline(token) => {
+                if token.trim().is_empty() {
+                    return Err(IdentityError::AttestationRejected(
+                        "TokenReview reviewer bearer token is empty".into(),
+                    ));
+                }
+                Ok(token.clone())
+            }
+            Self::File(path) => {
+                let meta = std::fs::metadata(path).map_err(|_| {
+                    IdentityError::AttestationRejected(
+                        "TokenReview reviewer bearer token file unavailable".into(),
+                    )
+                })?;
+                if meta.len() > MAX_REVIEWER_TOKEN_BYTES {
+                    return Err(IdentityError::AttestationRejected(
+                        "TokenReview reviewer bearer token file exceeds size limit".into(),
+                    ));
+                }
+                let raw = std::fs::read_to_string(path).map_err(|_| {
+                    IdentityError::AttestationRejected(
+                        "TokenReview reviewer bearer token file read failed".into(),
+                    )
+                })?;
+                let trimmed = raw.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Err(IdentityError::AttestationRejected(
+                        "TokenReview reviewer bearer token file is empty".into(),
+                    ));
+                }
+                Ok(Zeroizing::new(trimmed))
+            }
+        }
+    }
+}
 
 /// Projected `ServiceAccount` token audience required by `POST /lazaret/enroll`.
 pub const LAZARET_ENROLL_AUDIENCE: &str = "lazaret-enroll";
@@ -48,7 +98,7 @@ pub struct HttpTokenReviewClient {
     endpoint: String,
     api_version: String,
     pod_uid_extra_key: String,
-    reviewer_bearer: String,
+    reviewer_bearer: ReviewerTokenSource,
     client: reqwest::Client,
 }
 
@@ -89,7 +139,8 @@ struct TokenReviewUser {
 }
 
 impl HttpTokenReviewClient {
-    /// Construct a `TokenReview` client pinned to an explicit HTTPS review endpoint.
+    /// Construct a `TokenReview` client pinned to an explicit HTTPS review endpoint
+    /// with an inline reviewer bearer token.
     ///
     /// # Errors
     /// Returns [`IdentityError::AttestationRejected`] if the endpoint is not HTTPS or fields are empty.
@@ -100,9 +151,49 @@ impl HttpTokenReviewClient {
         reviewer_bearer: impl Into<String>,
         client: reqwest::Client,
     ) -> Result<Self, IdentityError> {
-        let endpoint = token_review_endpoint.as_ref().trim();
-        let api_version = api_version.into();
-        let pod_uid_extra_key = pod_uid_extra_key.into();
+        Self::build(
+            token_review_endpoint.as_ref(),
+            api_version.into(),
+            pod_uid_extra_key.into(),
+            ReviewerTokenSource::Inline(Zeroizing::new(reviewer_bearer.into())),
+            client,
+        )
+    }
+
+    /// Construct a `TokenReview` client that reloads its projected `ServiceAccount`
+    /// bearer token from `token_file` on every request so 1-hour projected token
+    /// rotations never cause enrollment outages.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if the endpoint is not HTTPS, fields are empty,
+    /// or `token_file` cannot be read at startup.
+    pub fn new_with_token_file(
+        token_review_endpoint: impl AsRef<str>,
+        api_version: impl Into<String>,
+        pod_uid_extra_key: impl Into<String>,
+        token_file: PathBuf,
+        client: reqwest::Client,
+    ) -> Result<Self, IdentityError> {
+        let source = ReviewerTokenSource::File(token_file);
+        // Validate readability upfront so misconfigured paths fail closed at boot.
+        let _ = source.read()?;
+        Self::build(
+            token_review_endpoint.as_ref(),
+            api_version.into(),
+            pod_uid_extra_key.into(),
+            source,
+            client,
+        )
+    }
+
+    fn build(
+        token_review_endpoint: &str,
+        api_version: String,
+        pod_uid_extra_key: String,
+        reviewer_bearer: ReviewerTokenSource,
+        client: reqwest::Client,
+    ) -> Result<Self, IdentityError> {
+        let endpoint = token_review_endpoint.trim();
         if !endpoint.starts_with("https://")
             || api_version.trim().is_empty()
             || pod_uid_extra_key.trim().is_empty()
@@ -116,7 +207,7 @@ impl HttpTokenReviewClient {
             endpoint: endpoint.to_owned(),
             api_version,
             pod_uid_extra_key,
-            reviewer_bearer: reviewer_bearer.into(),
+            reviewer_bearer,
             client,
         })
     }
@@ -129,6 +220,7 @@ impl TokenReviewClient for HttpTokenReviewClient {
         token: &str,
         audience: &str,
     ) -> Result<TokenReviewOutcome, IdentityError> {
+        let bearer = self.reviewer_bearer.read()?;
         let payload = TokenReviewRequest {
             api_version: &self.api_version,
             kind: "TokenReview",
@@ -140,7 +232,7 @@ impl TokenReviewClient for HttpTokenReviewClient {
         let mut resp = self
             .client
             .post(&self.endpoint)
-            .bearer_auth(&self.reviewer_bearer)
+            .bearer_auth(bearer.as_str())
             .json(&payload)
             .send()
             .await
@@ -517,12 +609,9 @@ impl ClusterWorkloadAttestor {
     }
 }
 
-#[async_trait]
-impl WorkloadAttestor for ClusterWorkloadAttestor {
-    async fn verify_and_consume(
+impl ClusterWorkloadAttestor {
+    async fn verify_token_review(
         &self,
-        binding: Uuid,
-        generation: i64,
         attestation: &EnrollmentAttestation,
     ) -> Result<AttestedWorkload, IdentityError> {
         if attestation.sa_token.trim().is_empty()
@@ -552,6 +641,29 @@ impl WorkloadAttestor for ClusterWorkloadAttestor {
                 "TokenReview identity mismatch or unauthenticated token".into(),
             ));
         }
+        Ok(AttestedWorkload {
+            namespace: review.namespace,
+            service_account: review.service_account,
+            pod_uid: attestation.pod_uid,
+        })
+    }
+}
+
+#[async_trait]
+impl WorkloadAttestor for ClusterWorkloadAttestor {
+    async fn verify_token_only(
+        &self,
+        attestation: &EnrollmentAttestation,
+    ) -> Result<Option<AttestedWorkload>, IdentityError> {
+        self.verify_token_review(attestation).await.map(Some)
+    }
+
+    async fn consume_nonce_only(
+        &self,
+        binding: Uuid,
+        generation: i64,
+        attestation: &EnrollmentAttestation,
+    ) -> Result<AttestedWorkload, IdentityError> {
         self.nonces
             .consume_nonce(
                 &attestation.operator_nonce,
@@ -561,10 +673,28 @@ impl WorkloadAttestor for ClusterWorkloadAttestor {
             )
             .await?;
         Ok(AttestedWorkload {
-            namespace: review.namespace,
-            service_account: review.service_account,
+            namespace: self.expected_namespace.clone(),
+            service_account: self.expected_service_account.clone().unwrap_or_default(),
             pod_uid: attestation.pod_uid,
         })
+    }
+
+    async fn verify_and_consume(
+        &self,
+        binding: Uuid,
+        generation: i64,
+        attestation: &EnrollmentAttestation,
+    ) -> Result<AttestedWorkload, IdentityError> {
+        let verified = self.verify_token_review(attestation).await?;
+        self.nonces
+            .consume_nonce(
+                &attestation.operator_nonce,
+                binding,
+                generation,
+                attestation.pod_uid,
+            )
+            .await?;
+        Ok(verified)
     }
 }
 
@@ -774,5 +904,68 @@ mod tests {
             pod_uid,
         };
         assert!(attestor.verify_and_consume(binding, 1, &req).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn token_file_source_reloads_rotated_tokens_and_split_attestor_works(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::{HttpTokenReviewClient, ReviewerTokenSource};
+
+        let dir = tempfile::tempdir()?;
+        let token_path = dir.path().join("sa.token");
+        std::fs::write(&token_path, "first-projected-token\n")?;
+        let source = ReviewerTokenSource::File(token_path.clone());
+        assert_eq!(source.read()?.as_str(), "first-projected-token");
+        std::fs::write(&token_path, "rotated-second-token\n")?;
+        assert_eq!(source.read()?.as_str(), "rotated-second-token");
+
+        assert!(HttpTokenReviewClient::new_with_token_file(
+            "https://apiserver.local:6443/tokenreviews",
+            "authentication.cluster.local/v1",
+            "pod-uid",
+            token_path.clone(),
+            reqwest::Client::new(),
+        )
+        .is_ok());
+
+        std::fs::write(&token_path, "   \n")?;
+        assert!(source.read().is_err());
+        std::fs::write(&token_path, vec![b'x'; 20_000])?;
+        assert!(source.read().is_err());
+        assert!(ReviewerTokenSource::File(dir.path().join("missing"))
+            .read()
+            .is_err());
+        assert!(
+            ReviewerTokenSource::Inline(zeroize::Zeroizing::new("  ".into()))
+                .read()
+                .is_err()
+        );
+
+        let pod_uid = Uuid::new_v4();
+        let binding = Uuid::new_v4();
+        let nonces = Arc::new(OperatorNonceStore::new());
+        let nonce_val = "split-flow-nonce-0123456789abcdef";
+        nonces.issue(nonce_val, binding, 4, pod_uid, Duration::from_secs(60))?;
+        let reviewer = Arc::new(StubReviewer(TokenReviewOutcome {
+            authenticated: true,
+            namespace: "apparatus-plugins".into(),
+            service_account: "plugin-runner".into(),
+            pod_uid: Some(pod_uid),
+            audiences: vec![LAZARET_ENROLL_AUDIENCE.into()],
+        }));
+        let attestor = ClusterWorkloadAttestor::new("apparatus-plugins", reviewer, nonces)
+            .with_expected_service_account("plugin-runner");
+        let req = EnrollmentAttestation {
+            sa_token: "projected.jwt.fixture".into(),
+            operator_nonce: nonce_val.into(),
+            pod_uid,
+        };
+        assert!(attestor.verify_token_only(&req).await?.is_some());
+        assert_eq!(
+            attestor.consume_nonce_only(binding, 4, &req).await?.pod_uid,
+            pod_uid
+        );
+        assert!(attestor.consume_nonce_only(binding, 4, &req).await.is_err());
+        Ok(())
     }
 }

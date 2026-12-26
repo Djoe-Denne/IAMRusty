@@ -321,9 +321,13 @@ impl Application {
             router = router.merge(directory::router(self.control.clone(), peer.clone()));
         }
         let router = create_prefixed_router(router, self.readiness());
-        security_invariants::start_hardened_router_owned(router, self.server.clone())
-            .await
-            .map_err(|_| failed())
+        security_invariants::start_hardened_router_owned_with_profile(
+            router,
+            self.server.clone(),
+            security_invariants::TlsPolicyProfile::TlsServerOnly,
+        )
+        .await
+        .map_err(|_| failed())
     }
 
     /// The serving root polls this future alongside the listener. An idle

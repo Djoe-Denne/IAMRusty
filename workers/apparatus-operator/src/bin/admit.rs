@@ -5,6 +5,10 @@ fn main() {
         println!("{}", apparatus_operator::PKG_VERSION);
         return;
     }
+    if let Err(err) = security_invariants::require_run_env() {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
 
     #[cfg(all(feature = "admit", feature = "controller"))]
     {

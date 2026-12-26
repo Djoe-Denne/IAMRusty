@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -865,12 +865,12 @@ fn docker_host_path(path: &Path) -> Result<String, AdmitError> {
 }
 
 fn make_workdir() -> Result<PathBuf, AdmitError> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("apparatus-admit-{nanos}"));
-    fs::create_dir_all(&dir).map_err(|err| AdmitError::new(format!("create workdir: {err}")))?;
-    Ok(dir)
+    let dir = tempfile::Builder::new()
+        .prefix("apparatus-admit-")
+        .rand_bytes(12)
+        .tempdir()
+        .map_err(|err| AdmitError::new(format!("create workdir: {err}")))?;
+    Ok(dir.keep())
 }
 
 fn parse_oci_digest(text: &str) -> Result<String, AdmitError> {

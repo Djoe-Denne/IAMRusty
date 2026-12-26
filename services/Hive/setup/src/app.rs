@@ -2,7 +2,9 @@ use hive_application::command::custody::CustodyHandler;
 pub use hive_application::command::custody::{
     ProjectCommand, ProjectOperation, ProjectRequest, ProjectResult,
 };
-pub use hive_application::command::directory::{ProjectAccess, ProjectDecision, ProjectReadQuery};
+pub use hive_application::command::directory::{
+    ProjectAccess, ProjectDecision, ProjectReadBatchQuery, ProjectReadQuery,
+};
 use hive_application::command::work_connection::WorkAdministrationHandler;
 use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
 use hive_application::usecase::directory_policy::{DirectoryChecker, DirectoryPolicy, Peers};

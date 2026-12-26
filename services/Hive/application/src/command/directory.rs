@@ -157,10 +157,20 @@ pub struct ProjectDecision {
     pub action: rustycog::permission::Permission,
 }
 
+/// Maximum number of distinct organizations accepted in one batch read query.
+pub const MAX_PROJECT_READ_BATCH: usize = 64;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectReadQuery {
     pub organization: Uuid,
+    pub actor: PrincipalRef,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectReadBatchQuery {
+    pub organizations: Vec<Uuid>,
     pub actor: PrincipalRef,
 }
 
@@ -197,6 +207,71 @@ impl ProjectAccess {
                 CommandContext::new(),
             )
             .await
+    }
+
+    /// # Errors
+    /// The caller must supply a complete principal and a bounded batch of owners.
+    pub async fn reads_batch(
+        &self,
+        input: ProjectReadBatchQuery,
+    ) -> Result<std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>, CommandError>
+    {
+        self.0
+            .execute_once(
+                ResolveProjectReadsBatch(Uuid::new_v4(), input),
+                CommandContext::new(),
+            )
+            .await
+    }
+}
+
+pub struct ResolveProjectReadsBatch(Uuid, ProjectReadBatchQuery);
+
+impl ResolveProjectReadsBatch {
+    pub(super) const KEY: &str = "resolve_directory_project_reads_batch";
+}
+
+impl fmt::Debug for ResolveProjectReadsBatch {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ResolveProjectReadsBatch([redacted])")
+    }
+}
+
+impl Command for ResolveProjectReadsBatch {
+    type Result = std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>;
+    fn command_id(&self) -> Uuid {
+        self.0
+    }
+    fn command_type(&self) -> &'static str {
+        Self::KEY
+    }
+    fn validate(&self) -> Result<(), CommandError> {
+        if self.1.organizations.is_empty()
+            || self.1.organizations.len() > MAX_PROJECT_READ_BATCH
+            || self.1.organizations.iter().any(Uuid::is_nil)
+            || self.1.actor.subject.is_nil()
+            || self.1.actor.validate().is_err()
+        {
+            return Err(CommandError::validation(
+                "directory_invalid",
+                "Invalid batch scope",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl CommandHandler<ResolveProjectReadsBatch> for DirectoryHandler {
+    async fn handle(
+        &self,
+        command: ResolveProjectReadsBatch,
+    ) -> Result<std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>, CommandError>
+    {
+        self.0
+            .project_reads_batch(&command.1.organizations, &command.1.actor)
+            .await
+            .map_err(|_| unavailable())
     }
 }
 
@@ -431,5 +506,108 @@ pub(super) struct DirectoryMapper;
 impl CommandErrorMapper for DirectoryMapper {
     fn map_error(&self, _: Box<dyn std::error::Error + Send + Sync>) -> CommandError {
         unavailable()
+    }
+}
+
+#[cfg(test)]
+mod batch_command_tests {
+    use super::{
+        DirectoryMapper, ProjectAccess, ProjectReadBatchQuery, ResolveProjectReadsBatch,
+        MAX_PROJECT_READ_BATCH,
+    };
+    use async_trait::async_trait;
+    use rustycog::command::{
+        Command, CommandError, CommandHandler, CommandRegistryBuilder, GenericCommandService,
+    };
+    use rustycog::permission::PrincipalRef;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    struct StubBatchHandler(Uuid);
+    #[async_trait]
+    impl CommandHandler<ResolveProjectReadsBatch> for StubBatchHandler {
+        async fn handle(
+            &self,
+            command: ResolveProjectReadsBatch,
+        ) -> Result<BTreeMap<Uuid, BTreeSet<Uuid>>, CommandError> {
+            Ok(command
+                .1
+                .organizations
+                .into_iter()
+                .filter(|org| *org == self.0)
+                .map(|org| (org, BTreeSet::new()))
+                .collect())
+        }
+    }
+
+    #[test]
+    fn batch_query_validates_bounds_and_redacts_debug() {
+        let actor = PrincipalRef::new("https://iam.test", Uuid::new_v4()).expect("actor");
+        let empty = ResolveProjectReadsBatch(
+            Uuid::new_v4(),
+            ProjectReadBatchQuery {
+                organizations: Vec::new(),
+                actor: actor.clone(),
+            },
+        );
+        assert!(empty.validate().is_err());
+
+        let too_many = ResolveProjectReadsBatch(
+            Uuid::new_v4(),
+            ProjectReadBatchQuery {
+                organizations: (0..=MAX_PROJECT_READ_BATCH)
+                    .map(|_| Uuid::new_v4())
+                    .collect(),
+                actor: actor.clone(),
+            },
+        );
+        assert!(too_many.validate().is_err());
+
+        let nil_org = ResolveProjectReadsBatch(
+            Uuid::new_v4(),
+            ProjectReadBatchQuery {
+                organizations: vec![Uuid::nil()],
+                actor: actor.clone(),
+            },
+        );
+        assert!(nil_org.validate().is_err());
+
+        let id = Uuid::new_v4();
+        let valid = ResolveProjectReadsBatch(
+            id,
+            ProjectReadBatchQuery {
+                organizations: vec![Uuid::new_v4(), Uuid::new_v4()],
+                actor,
+            },
+        );
+        assert_eq!(valid.command_id(), id);
+        assert_eq!(valid.command_type(), ResolveProjectReadsBatch::KEY);
+        assert!(valid.validate().is_ok());
+        assert_eq!(format!("{valid:?}"), "ResolveProjectReadsBatch([redacted])");
+    }
+
+    #[tokio::test]
+    async fn project_access_reads_batch_executes_registered_command() {
+        let local_org = Uuid::new_v4();
+        let skipped_org = Uuid::new_v4();
+        let registry = CommandRegistryBuilder::new()
+            .register::<ResolveProjectReadsBatch, _>(
+                ResolveProjectReadsBatch::KEY.to_owned(),
+                Arc::new(StubBatchHandler(local_org)),
+                Arc::new(DirectoryMapper),
+            )
+            .build();
+        let access = ProjectAccess::new(Arc::new(GenericCommandService::new(Arc::new(registry))));
+        let actor = PrincipalRef::new("https://iam.test", Uuid::new_v4()).expect("actor");
+        let scope = access
+            .reads_batch(ProjectReadBatchQuery {
+                organizations: vec![local_org, skipped_org],
+                actor,
+            })
+            .await
+            .expect("batch");
+        assert!(scope.contains_key(&local_org));
+        assert!(!scope.contains_key(&skipped_org));
     }
 }

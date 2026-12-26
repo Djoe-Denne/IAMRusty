@@ -1,13 +1,12 @@
 //! GCP STS token-exchange WIF adapter (ADR-0307).
 
-use super::read_subject_token;
+use super::{build_wif_http_client, read_bounded_wif_body, read_subject_token};
 use async_trait::async_trait;
 use hive_configuration::GcpWorkloadConfig;
 use hive_domain::port::service::{WorkloadCredential, WorkloadIdentity};
 use reqwest::Client;
 use rustycog::core::error::DomainError;
 use serde::Deserialize;
-use std::time::Duration;
 use tracing::debug;
 
 /// Exchanges a file-backed OIDC JWT for a GCP `access_token`.
@@ -30,12 +29,7 @@ impl GcpWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &GcpWorkloadConfig) -> Result<Self, DomainError> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| {
-                DomainError::external_service_error("workload_identity", &e.to_string())
-            })?;
+        let client = build_wif_http_client(&config.token_url)?;
         Ok(Self {
             client,
             token_url: config.token_url.clone(),
@@ -66,7 +60,7 @@ impl WorkloadIdentity for GcpWif {
             ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
             ("scope", "https://www.googleapis.com/auth/cloud-platform"),
         ];
-        debug!(url = %self.token_url, "GCP WIF token exchange");
+        debug!("GCP WIF token exchange");
         let response = self
             .client
             .post(&self.token_url)
@@ -77,8 +71,8 @@ impl WorkloadIdentity for GcpWif {
             .form(&form)
             .send()
             .await
-            .map_err(|e| {
-                DomainError::external_service_error("workload_identity", &e.to_string())
+            .map_err(|_| {
+                DomainError::external_service_error("workload_identity", "GCP token request failed")
             })?;
         let status = response.status();
         if !status.is_success() {
@@ -87,11 +81,9 @@ impl WorkloadIdentity for GcpWif {
                 &format!("GCP STS HTTP {status}"),
             ));
         }
-        let parsed: GcpTokenResponse = response.json().await.map_err(|e| {
-            DomainError::external_service_error(
-                "workload_identity",
-                &format!("GCP STS invalid JSON: {e}"),
-            )
+        let body = read_bounded_wif_body(response, "GCP").await?;
+        let parsed: GcpTokenResponse = serde_json::from_str(&body).map_err(|_| {
+            DomainError::external_service_error("workload_identity", "GCP STS invalid JSON")
         })?;
         if parsed.access_token.trim().is_empty() {
             return Err(DomainError::external_service_error(

@@ -5292,6 +5292,7 @@ dependencies = [
  "rustls",
  "rustycog-framework",
  "sea-orm",
+ "security-invariants",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5302,6 +5303,7 @@ dependencies = [
  "tracing",
  "urlencoding",
  "uuid",
+ "wiremock",
  "x509-parser 0.16.0",
  "zeroize",
 ]

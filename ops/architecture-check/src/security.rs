@@ -188,10 +188,11 @@ fn check_kyverno_workflow_subjects(
 ) -> CheckResult<()> {
     let text = read(kyverno)?;
     for (idx, line) in text.lines().enumerate() {
-        let Some(rest) = line.split(".github/workflows/").nth(1) else {
+        let normalized = line.replace("\\\\.", ".").replace("\\.", ".");
+        let Some(rest) = normalized.split(".github/workflows/").nth(1) else {
             continue;
         };
-        let wf = rest.split(['@', '"', '\'', ' ']).next().unwrap_or("");
+        let wf = rest.split(['@', '"', '\'', ' ', '$']).next().unwrap_or("");
         if wf.is_empty() {
             continue;
         }
@@ -218,10 +219,39 @@ fn check_kyverno_workflow_subjects(
     Ok(())
 }
 
+/// ARCH012: Every production service, runtime, or worker binary entrypoint must
+/// explicitly enforce `RUN_ENV` at startup (`require_run_env`).
+fn check_binaries_require_run_env(root: &Path, findings: &mut Findings) -> CheckResult<()> {
+    let mut files = Vec::new();
+    for dir in ["services", "runtime", "workers"] {
+        walk_files(&root.join(dir), &mut files)?;
+    }
+    for path in files {
+        let rel = relative(root, &path).to_string_lossy().replace('\\', "/");
+        if rel.contains("/tests/") || rel.contains("/migration/") || rel.contains("/examples/") {
+            continue;
+        }
+        let is_binary_entry =
+            rel.ends_with("/src/main.rs") || (rel.contains("/src/bin/") && rel.ends_with(".rs"));
+        if !is_binary_entry {
+            continue;
+        }
+        let source = read(&path)?;
+        let prod = source.split("#[cfg(test)]").next().unwrap_or(&source);
+        if !prod.contains("require_run_env") {
+            findings.push(format!(
+                "{rel}: ARCH012: binary entrypoint must enforce explicit RUN_ENV via `require_run_env`."
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn check(root: &Path, findings: &mut Findings) -> CheckResult<()> {
     check_no_raw_serve_router(root, findings)?;
     check_no_duplicate_hardened_runtime(root, findings)?;
     check_no_orphan_security_artifacts(root, findings)?;
+    check_binaries_require_run_env(root, findings)?;
     Ok(())
 }
 
@@ -305,6 +335,12 @@ mod tests {
             findings
                 .iter()
                 .any(|f| f.contains("ARCH011") && f.contains("cosign sign")),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("ARCH012") && f.contains("runtime/web/src/main.rs")),
             "{findings:?}"
         );
         let _ = fs::remove_dir_all(&root);

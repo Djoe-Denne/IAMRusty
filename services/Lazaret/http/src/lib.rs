@@ -60,6 +60,16 @@ async fn map_peer_client_certificate(mut req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+/// Maximum JSON body size accepted by unauthenticated `POST /enroll` (24 KiB).
+const MAX_ENROLL_BODY_BYTES: usize = 24 * 1024;
+
+fn enroll_route() -> Router {
+    Router::new().route(
+        "/enroll",
+        post(handlers::enroll).layer(DefaultBodyLimit::max(MAX_ENROLL_BODY_BYTES)),
+    )
+}
+
 /// Unprefixed router (`/health`, `/enroll`, `/session`). Nested under [`SERVICE_PREFIX`] by the monolith.
 pub fn create_router(
     state: AppState,
@@ -68,10 +78,10 @@ pub fn create_router(
 ) -> Router {
     RouteBuilder::new(state)
         .health_check()
-        .post("/enroll", handlers::enroll)
         .post("/session", handlers::session)
         .post("/invoke", invoke::invoke)
         .into_router()
+        .merge(enroll_route())
         .layer(Extension(identity))
         .layer(Extension(invoke))
         .layer(axum::middleware::from_fn(map_peer_client_certificate))
@@ -140,9 +150,10 @@ pub async fn create_app_routes(
     identity: Arc<IdentityService>,
     invoke: Arc<InvokeService>,
 ) -> anyhow::Result<()> {
-    security_invariants::serve_hardened_router(
+    security_invariants::serve_hardened_router_with_profile(
         create_prefixed_router(state, probe, identity, invoke),
         config,
+        security_invariants::TlsPolicyProfile::TlsOptionalClientCert,
     )
     .await
 }
@@ -248,5 +259,158 @@ mod tests {
             let resp = router.oneshot(req).await.expect("oneshot");
             assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         }
+    }
+
+    struct EnrollTestCa;
+    impl lazaret_domain::CertificateAuthority for EnrollTestCa {
+        fn sign_csr(
+            &self,
+            _: &str,
+            _: u64,
+            _: uuid::Uuid,
+        ) -> Result<lazaret_domain::IssuedCertificate, lazaret_domain::IdentityError> {
+            Ok(lazaret_domain::IssuedCertificate {
+                pem: "PEM".to_owned(),
+                der: vec![1, 2, 3],
+            })
+        }
+    }
+
+    struct EnrollTestSigner;
+    impl lazaret_domain::SessionTokenSigner for EnrollTestSigner {
+        fn sign(
+            &self,
+            _: &lazaret_domain::SessionClaims,
+        ) -> Result<String, lazaret_domain::IdentityError> {
+            Ok("tok".to_owned())
+        }
+        fn verify(
+            &self,
+            _: &str,
+        ) -> Result<lazaret_domain::SessionClaims, lazaret_domain::IdentityError> {
+            Err(lazaret_domain::IdentityError::InvalidSession)
+        }
+    }
+
+    struct EnrollTestStore;
+    #[async_trait::async_trait]
+    impl lazaret_domain::EnrollmentStore for EnrollTestStore {
+        async fn put(
+            &self,
+            _: String,
+            _: lazaret_domain::WorkloadIdentity,
+        ) -> Result<(), lazaret_domain::IdentityError> {
+            Ok(())
+        }
+        async fn get(&self, _: &str) -> Option<lazaret_domain::WorkloadIdentity> {
+            None
+        }
+        async fn binding_enrolled(
+            &self,
+            _: uuid::Uuid,
+        ) -> Result<bool, lazaret_domain::IdentityError> {
+            Ok(false)
+        }
+        async fn revoke_binding(&self, _: uuid::Uuid) -> Result<(), lazaret_domain::IdentityError> {
+            Ok(())
+        }
+    }
+
+    struct EnrollTestSnapshots(uuid::Uuid);
+    #[async_trait::async_trait]
+    impl lazaret_domain::BindingGrantSnapshotPort for EnrollTestSnapshots {
+        async fn fetch(
+            &self,
+            project_id: uuid::Uuid,
+            _: uuid::Uuid,
+            _: Option<uuid::Uuid>,
+        ) -> Result<lazaret_domain::BindingGrantSnapshot, lazaret_domain::GrantFetchError> {
+            Ok(lazaret_domain::BindingGrantSnapshot {
+                project_id,
+                component_id: self.0,
+                project_status: "active".to_owned(),
+                component_status: "active".to_owned(),
+                source: "managed".to_owned(),
+                digest: Some("sha256:0123456789abcdef".to_owned()),
+                desired_generation: 1,
+                observed_generation: 1,
+                grant_revision: 1,
+                declared: Vec::new(),
+                consents: Vec::new(),
+                principal: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn enroll_route_rejects_bodies_above_24kib_limit() {
+        use axum::extract::Extension;
+        use lazaret_application::IdentityService;
+        use std::sync::Arc;
+        use uuid::Uuid;
+
+        let binding = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let identity = Arc::new(IdentityService::new(
+            Arc::new(EnrollTestCa),
+            Arc::new(EnrollTestSigner),
+            Arc::new(EnrollTestStore),
+            Arc::new(EnrollTestSnapshots(binding)),
+            5,
+            1,
+        ));
+        let router = super::enroll_route().layer(Extension(identity.clone()));
+
+        let oversized = vec![b'a'; super::MAX_ENROLL_BODY_BYTES + 1024];
+        let req = Request::builder()
+            .method("POST")
+            .uri("/enroll")
+            .header("content-type", "application/json")
+            .body(Body::from(oversized))
+            .expect("request");
+        let resp = router.clone().oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let valid_enroll = serde_json::json!({
+            "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----",
+            "instance": Uuid::new_v4(),
+            "binding": binding,
+            "release": "sha256:0123456789abcdef",
+            "generation": 1,
+            "grant_revision": 1,
+            "project_id": project,
+        })
+        .to_string();
+        let ok_req = Request::builder()
+            .method("POST")
+            .uri("/enroll")
+            .header("content-type", "application/json")
+            .body(Body::from(valid_enroll))
+            .expect("valid request");
+        let ok_resp = router.clone().oneshot(ok_req).await.expect("oneshot");
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let cert = lazaret_domain::VerifiedClientCertificate::from_der(vec![1, 2, 3]);
+        assert!(identity.issue_session(&cert).await.is_err());
+        assert!(identity.verify_session("tok").is_err());
+        assert!(identity.revoke_binding(binding).await.is_ok());
+
+        let large_csr = serde_json::json!({
+            "csr_pem": "X".repeat(17 * 1024),
+            "instance": Uuid::new_v4(),
+            "binding": binding,
+            "release": "sha256:0123456789abcdef",
+            "generation": 1,
+            "grant_revision": 1,
+            "project_id": project,
+        })
+        .to_string();
+        let csr_req = Request::builder()
+            .method("POST")
+            .uri("/enroll")
+            .header("content-type", "application/json")
+            .body(Body::from(large_csr))
+            .expect("csr request");
+        let csr_resp = router.oneshot(csr_req).await.expect("oneshot");
+        assert_eq!(csr_resp.status(), StatusCode::BAD_REQUEST);
     }
 }

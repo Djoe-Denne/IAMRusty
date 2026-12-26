@@ -1,12 +1,11 @@
 //! AWS STS `AssumeRoleWithWebIdentity` WIF adapter (ADR-0307).
 
-use super::{extract_xml_tag, read_subject_token};
+use super::{build_wif_http_client, extract_xml_tag, read_bounded_wif_body, read_subject_token};
 use async_trait::async_trait;
 use hive_configuration::AwsWorkloadConfig;
 use hive_domain::port::service::{WorkloadCredential, WorkloadIdentity};
 use reqwest::Client;
 use rustycog::core::error::DomainError;
-use std::time::Duration;
 use tracing::debug;
 
 /// Exchanges a file-backed OIDC JWT for an AWS STS `SessionToken`.
@@ -28,12 +27,7 @@ impl AwsWif {
     ///
     /// Returns [`DomainError`] if the HTTP client cannot be built.
     pub fn new(config: &AwsWorkloadConfig) -> Result<Self, DomainError> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| {
-                DomainError::external_service_error("workload_identity", &e.to_string())
-            })?;
+        let client = build_wif_http_client(&config.token_url)?;
         Ok(Self {
             client,
             token_url: config.token_url.clone(),
@@ -59,7 +53,7 @@ impl WorkloadIdentity for AwsWif {
             ("RoleSessionName", self.role_session_name.as_str()),
             ("WebIdentityToken", subject_token.as_str()),
         ];
-        debug!(url = %self.token_url, "AWS WIF AssumeRoleWithWebIdentity");
+        debug!("AWS WIF AssumeRoleWithWebIdentity");
         let response = self
             .client
             .post(&self.token_url)
@@ -70,13 +64,11 @@ impl WorkloadIdentity for AwsWif {
             .form(&form)
             .send()
             .await
-            .map_err(|e| {
-                DomainError::external_service_error("workload_identity", &e.to_string())
+            .map_err(|_| {
+                DomainError::external_service_error("workload_identity", "AWS token request failed")
             })?;
         let status = response.status();
-        let body = response.text().await.map_err(|e| {
-            DomainError::external_service_error("workload_identity", &e.to_string())
-        })?;
+        let body = read_bounded_wif_body(response, "AWS").await?;
         if !status.is_success() {
             return Err(DomainError::external_service_error(
                 "workload_identity",

@@ -34,49 +34,21 @@ pub fn load_monolith_config() -> anyhow::Result<MonolithConfig> {
         ],
     )?;
 
-    let server = match overlay_tls_from_env() {
-        None => ServerConfig {
-            host: "0.0.0.0".to_string(),
-            port: 8080,
-            tls_enabled: false,
-            tls_cert_path: String::new(),
-            tls_key_path: String::new(),
-            tls_client_ca_path: String::new(),
-            tls_require_client_cert: false,
-            tls_port: 0,
-        },
-        Some(tls) => {
-            // Nest Lazaret: generate-if-absent leaf + write trust anchor (T13).
-            lazaret.server.tls_enabled = true;
-            lazaret.server.tls_cert_path.clone_from(&tls.cert_path);
-            lazaret.server.tls_key_path.clone_from(&tls.key_path);
-            lazaret
-                .server
-                .tls_client_ca_path
-                .clone_from(&tls.client_ca_path);
-            lazaret.server.tls_port = tls.port;
-            // Same CA instance for enroll signing and rustycog client CA.
-            lazaret
-                .identity
-                .ca_cert_pem_path
-                .clone_from(&tls.client_ca_path);
-            lazaret
-                .identity
-                .ca_key_pem_path
-                .clone_from(&tls.ca_key_path);
-
-            ServerConfig {
-                host: "0.0.0.0".to_string(),
-                port: 8080,
-                tls_enabled: true,
-                tls_cert_path: tls.cert_path,
-                tls_key_path: tls.key_path,
-                tls_client_ca_path: tls.client_ca_path,
-                tls_require_client_cert: false,
-                tls_port: tls.port,
-            }
-        }
-    };
+    let run_env = std::env::var("RUN_ENV").ok();
+    let port_override = std::env::var("OODHIVE_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok());
+    let require_client_cert = env_truthy("OODHIVE_TLS_REQUIRE_CLIENT_CERT");
+    let overlay = overlay_tls_from_env();
+    if let Some(tls) = &overlay {
+        apply_lazaret_tls_overlay(&mut lazaret, tls);
+    }
+    let server = build_monolith_server_config(
+        run_env.as_deref(),
+        overlay,
+        port_override,
+        require_client_cert,
+    )?;
 
     Ok(MonolithConfig {
         server,
@@ -112,6 +84,50 @@ fn validate_principal_policies(
     Ok(())
 }
 
+fn build_monolith_server_config(
+    run_env: Option<&str>,
+    overlay: Option<OverlayTls>,
+    port_override: Option<u16>,
+    require_client_cert: bool,
+) -> anyhow::Result<ServerConfig> {
+    let hardened = security_invariants::is_hardened_runtime(run_env);
+    let tls_enabled = overlay.is_some();
+    let default_port = if tls_enabled || hardened { 0 } else { 8080 };
+    let port = port_override.unwrap_or(default_port);
+    let server = match overlay {
+        None => ServerConfig {
+            host: "0.0.0.0".to_string(),
+            port,
+            tls_enabled: false,
+            tls_cert_path: String::new(),
+            tls_key_path: String::new(),
+            tls_client_ca_path: String::new(),
+            tls_require_client_cert: require_client_cert,
+            tls_port: 0,
+        },
+        Some(tls) => ServerConfig {
+            host: "0.0.0.0".to_string(),
+            port,
+            tls_enabled: true,
+            tls_cert_path: tls.cert_path,
+            tls_key_path: tls.key_path,
+            tls_client_ca_path: tls.client_ca_path,
+            tls_require_client_cert: require_client_cert,
+            tls_port: tls.port,
+        },
+    };
+    let tls_profile = if server.tls_require_client_cert {
+        security_invariants::TlsPolicyProfile::MutualTls
+    } else {
+        security_invariants::TlsPolicyProfile::TlsOptionalClientCert
+    };
+    security_invariants::StartupChecklist::new("oodhive-monolith", run_env)
+        .rule_run_env_explicit()
+        .rule_server_tls(&server, tls_profile)
+        .enforce()?;
+    Ok(server)
+}
+
 struct OverlayTls {
     port: u16,
     cert_path: String,
@@ -120,18 +136,39 @@ struct OverlayTls {
     ca_key_path: String,
 }
 
-fn overlay_tls_from_env() -> Option<OverlayTls> {
-    if !env_truthy("OODHIVE_TLS_ENABLED") {
+fn apply_lazaret_tls_overlay(lazaret: &mut lazaret_configuration::AppConfig, tls: &OverlayTls) {
+    // Nest Lazaret: generate-if-absent leaf + write trust anchor (T13).
+    lazaret.server.tls_enabled = true;
+    lazaret.server.tls_cert_path.clone_from(&tls.cert_path);
+    lazaret.server.tls_key_path.clone_from(&tls.key_path);
+    lazaret
+        .server
+        .tls_client_ca_path
+        .clone_from(&tls.client_ca_path);
+    lazaret.server.tls_port = tls.port;
+    // Same CA instance for enroll signing and rustycog client CA.
+    lazaret
+        .identity
+        .ca_cert_pem_path
+        .clone_from(&tls.client_ca_path);
+    lazaret
+        .identity
+        .ca_key_pem_path
+        .clone_from(&tls.ca_key_path);
+}
+
+fn overlay_tls_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<OverlayTls> {
+    if !is_truthy(get("OODHIVE_TLS_ENABLED").as_deref()) {
         return None;
     }
-    let port = std::env::var("OODHIVE_TLS_PORT")
-        .ok()
+    let port = get("OODHIVE_TLS_PORT")
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(8443);
-    let cert_path = env_or("OODHIVE_TLS_CERT_PATH", "/app/certs/server.crt");
-    let key_path = env_or("OODHIVE_TLS_KEY_PATH", "/app/certs/server.key");
-    let client_ca_path = env_or("OODHIVE_TLS_CLIENT_CA_PATH", "/app/certs/ca.crt");
-    let ca_key_path = env_or("OODHIVE_TLS_CA_KEY_PATH", "/app/certs/ca.key");
+    let cert_path = get("OODHIVE_TLS_CERT_PATH").unwrap_or_else(|| "/app/certs/server.crt".into());
+    let key_path = get("OODHIVE_TLS_KEY_PATH").unwrap_or_else(|| "/app/certs/server.key".into());
+    let client_ca_path =
+        get("OODHIVE_TLS_CLIENT_CA_PATH").unwrap_or_else(|| "/app/certs/ca.crt".into());
+    let ca_key_path = get("OODHIVE_TLS_CA_KEY_PATH").unwrap_or_else(|| "/app/certs/ca.key".into());
     Some(OverlayTls {
         port,
         cert_path,
@@ -141,15 +178,19 @@ fn overlay_tls_from_env() -> Option<OverlayTls> {
     })
 }
 
-fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key).unwrap_or_else(|_| default.to_string())
+fn overlay_tls_from_env() -> Option<OverlayTls> {
+    overlay_tls_from_lookup(|key| std::env::var(key).ok())
+}
+
+fn is_truthy(value: Option<&str>) -> bool {
+    matches!(
+        value,
+        Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON")
+    )
 }
 
 fn env_truthy(key: &str) -> bool {
-    matches!(
-        std::env::var(key).ok().as_deref(),
-        Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON")
-    )
+    is_truthy(std::env::var(key).ok().as_deref())
 }
 
 #[cfg(test)]
@@ -187,5 +228,48 @@ mod principal_policy_tests {
             &[&rustycog::config::JwtAuthConfig::default()]
         )
         .is_err());
+    }
+
+    #[test]
+    fn monolith_server_config_enforces_hardened_startup_checklist() {
+        let tls = || OverlayTls {
+            port: 8443,
+            cert_path: "/app/certs/server.crt".into(),
+            key_path: "/app/certs/server.key".into(),
+            client_ca_path: "/app/certs/ca.crt".into(),
+            ca_key_path: "/app/certs/ca.key".into(),
+        };
+        assert!(
+            build_monolith_server_config(Some("development"), None, None, false)
+                .is_ok_and(|cfg| cfg.port == 8080 && !cfg.tls_enabled)
+        );
+        assert!(build_monolith_server_config(Some("production"), None, None, false).is_err());
+        assert!(
+            build_monolith_server_config(Some("production"), Some(tls()), Some(8080), false)
+                .is_err()
+        );
+        assert!(
+            build_monolith_server_config(Some("production"), Some(tls()), None, false)
+                .is_ok_and(|cfg| cfg.port == 0 && cfg.tls_enabled && cfg.tls_port == 8443)
+        );
+        assert!(
+            build_monolith_server_config(Some("production"), Some(tls()), None, true)
+                .is_ok_and(|cfg| cfg.port == 0 && cfg.tls_require_client_cert)
+        );
+        assert!(build_monolith_server_config(None, Some(tls()), None, false).is_err());
+        assert!(!env_truthy("OODHIVE_TEST_UNSET_ENV_KEY_XYZ"));
+        assert!(overlay_tls_from_env().is_none());
+        let resolved = overlay_tls_from_lookup(|k| match k {
+            "OODHIVE_TLS_ENABLED" => Some("true".into()),
+            "OODHIVE_TLS_PORT" => Some("9443".into()),
+            _ => None,
+        })
+        .expect("overlay");
+        assert_eq!(resolved.port, 9443);
+        let mut lazaret = lazaret_configuration::AppConfig::default();
+        apply_lazaret_tls_overlay(&mut lazaret, &resolved);
+        assert!(lazaret.server.tls_enabled);
+        assert_eq!(lazaret.server.tls_port, 9443);
+        assert_eq!(lazaret.identity.ca_cert_pem_path, "/app/certs/ca.crt");
     }
 }

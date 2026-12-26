@@ -1,0 +1,45 @@
+# Lazaret Service Production Configuration (TOML)
+
+[server]
+host = "0.0.0.0"
+port = 0
+tls_enabled = true
+tls_require_client_cert = false
+tls_cert_path = "/etc/ssl/certs/lazaret.crt"
+tls_key_path = "/etc/ssl/private/lazaret.key"
+tls_client_ca_path = "/etc/ssl/certs/identity-ca.crt"
+tls_port = 8443
+
+[auth.jwt]
+platform_issuer = "https://your-domain.com/iam"
+allow_historical_platform_issuer = false
+audience = "aiforall"
+jwks_url = "https://your-domain.com/iam/.well-known/jwks.json"
+allowed_algorithms = ["RS256"]
+
+[identity]
+session_ttl_minutes = 15
+cert_ttl_hours = 24
+ca_cert_pem_path = "/app/identity-ca/ca.crt"
+ca_key_pem_path = "/app/identity-ca/ca.key"
+
+[database]
+host = "db"
+port = 5432
+db = "lazaret_prod"
+[database.creds]
+# Supply LAZARET_DATABASE__CREDS__USERNAME / LAZARET_DATABASE__CREDS__PASSWORD via env
+username = ""
+password = ""
+read_replicas = []
+
+[manifesto_service]
+base_url = "https://manifesto-service:8443/manifesto"
+timeout_seconds = 10
+bearer_token = ""
+hs256_secret = ""
+issuer = "aiforall-platform"
+audience = "manifesto-bindings"
+
+[logging]
+level = "info"

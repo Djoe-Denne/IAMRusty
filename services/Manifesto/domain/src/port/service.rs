@@ -88,6 +88,25 @@ pub trait OrganizationDirectory: Send + Sync {
         actor: &rustycog::permission::PrincipalRef,
     ) -> Result<Option<std::collections::BTreeSet<uuid::Uuid>>, DomainError>;
 
+    /// Batched variant of [`Self::project_reads`] resolving up to one owner batch
+    /// in a single round trip. Omitted organizations are withdrawn or unavailable.
+    async fn project_reads_batch(
+        &self,
+        organizations: &[uuid::Uuid],
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<
+        std::collections::BTreeMap<uuid::Uuid, std::collections::BTreeSet<uuid::Uuid>>,
+        DomainError,
+    > {
+        let mut scope = std::collections::BTreeMap::new();
+        for &organization in organizations {
+            if let Ok(Some(projects)) = self.project_reads(organization, actor).await {
+                scope.insert(organization, projects);
+            }
+        }
+        Ok(scope)
+    }
+
     async fn decision(
         &self,
         organization: uuid::Uuid,

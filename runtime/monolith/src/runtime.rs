@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use telegraph_setup::runtime::{
-    combine_results, shutdown_owned_runtime, shutdown_owned_tasks, start_owned_http,
+    combine_results, shutdown_owned_runtime, shutdown_owned_tasks, start_owned_http_with_profile,
     wait_for_background_failure, OwnedTaskAbortGuard,
 };
 #[cfg(test)]
@@ -70,12 +70,13 @@ pub async fn run() -> anyhow::Result<()> {
     }
     let readiness = std::sync::Arc::new(readiness::ReadinessProbe::aggregate("monolith", children));
 
+    let manifesto_router = manifesto_app.router_for_server(&server)?;
     let router = compose_routes(
         MonolithRouters {
             iam: iam_app.router(),
             telegraph: telegraph_app.router(),
             hive: hive_app.router(),
-            manifesto: manifesto_app.router(),
+            manifesto: manifesto_router,
             lazaret: lazaret_app.router(),
             work_connect: work_connect
                 .as_ref()
@@ -86,20 +87,14 @@ pub async fn run() -> anyhow::Result<()> {
 
     let _abort_iam = OwnedTaskAbortGuard::new(&iam_tasks);
     let _abort_background = OwnedTaskAbortGuard::new(&background_tasks);
-    let server = start_owned_http(router, server).await;
-    let (result, mut http) = match server {
-        Ok(mut http) => {
-            let result = tokio::select! {
-                signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
-                result = http.wait_for_server_exit() => result.and_then(|()| Err(anyhow::anyhow!("Monolith HTTP exited unexpectedly"))),
-                result = iam_setup::app::wait_for_background_failure(&mut iam_tasks) => result,
-                result = wait_for_background_failure(&mut background_tasks) => result,
-                result = maintain_work_proofs(work_connect.as_ref()) => result,
-            };
-            (result, Some(http))
-        }
-        Err(error) => (Err(error), None),
-    };
+    let (result, mut http) = serve_monolith_http(
+        router,
+        server,
+        &mut iam_tasks,
+        &mut background_tasks,
+        work_connect.as_ref(),
+    )
+    .await;
     background_tasks.append(&mut iam_tasks);
     // The shared absolute deadline begins BEFORE any stop is polled. Stops run
     // concurrently, so another nested service cannot postpone Telegraph's stop.
@@ -121,6 +116,33 @@ pub async fn run() -> anyhow::Result<()> {
         shutdown_owned_tasks(&mut background_tasks, stop).await
     };
     combine_results(result, cleanup)
+}
+
+async fn serve_monolith_http(
+    router: axum::Router,
+    server: rustycog::config::ServerConfig,
+    iam_tasks: &mut Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    background_tasks: &mut Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    work_connect: Option<&work_connect_setup::Application>,
+) -> (anyhow::Result<()>, Option<rustycog::http::OwnedHttpServer>) {
+    let tls_profile = if server.tls_require_client_cert {
+        security_invariants::TlsPolicyProfile::MutualTls
+    } else {
+        security_invariants::TlsPolicyProfile::TlsOptionalClientCert
+    };
+    match start_owned_http_with_profile(router, server, tls_profile).await {
+        Ok(mut http) => {
+            let result = tokio::select! {
+                signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
+                result = http.wait_for_server_exit() => result.and_then(|()| Err(anyhow::anyhow!("Monolith HTTP exited unexpectedly"))),
+                result = iam_setup::app::wait_for_background_failure(iam_tasks) => result,
+                result = wait_for_background_failure(background_tasks) => result,
+                result = maintain_work_proofs(work_connect) => result,
+            };
+            (result, Some(http))
+        }
+        Err(error) => (Err(error), None),
+    }
 }
 
 async fn setup_manifesto(
@@ -418,5 +440,44 @@ mod tests {
             "nested admitted handler cannot outlive host cleanup"
         );
         assert!(elapsed < Duration::from_secs(6));
+    }
+
+    #[tokio::test]
+    async fn serve_monolith_http_rejects_dual_bind_and_propagates_background_failure() {
+        let mut iam = Vec::new();
+        let mut bg = Vec::new();
+        let bad_tls = rustycog::config::ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 8080,
+            tls_enabled: true,
+            tls_port: 8443,
+            tls_require_client_cert: true,
+            tls_client_ca_path: "/certs/ca.crt".into(),
+            ..Default::default()
+        };
+        let (err, server) =
+            super::serve_monolith_http(axum::Router::new(), bad_tls, &mut iam, &mut bg, None).await;
+        assert!(err.is_err());
+        assert!(server.is_none());
+
+        let mut failing_bg = vec![tokio::spawn(async { Err(anyhow::anyhow!("boom")) })];
+        let local_cfg = rustycog::config::ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            tls_enabled: false,
+            ..Default::default()
+        };
+        let (res, http) = super::serve_monolith_http(
+            axum::Router::new(),
+            local_cfg,
+            &mut iam,
+            &mut failing_bg,
+            None,
+        )
+        .await;
+        assert!(res.is_err());
+        if let Some(mut running) = http {
+            let _ = shutdown_owned_runtime(&mut bg, &mut running, async { Ok(()) }).await;
+        }
     }
 }

@@ -113,6 +113,25 @@ pub struct OrganizationUseCaseImpl {
     outbox_unit_of_work: Option<Arc<dyn HiveOutboxUnitOfWork>>,
 }
 
+const MAX_ORGANIZATION_PAGE: u32 = 100;
+const ORGANIZATION_PAGE_BATCH: u32 = 100;
+
+fn validate_organization_page(page: u32, size: u32) -> Result<(), ApplicationError> {
+    if !(1..=ORGANIZATION_PAGE_BATCH).contains(&size) {
+        return Err(ApplicationError::single_validation_error(
+            "page_size",
+            "Page size must be between 1 and 100",
+        ));
+    }
+    if page > MAX_ORGANIZATION_PAGE {
+        return Err(ApplicationError::single_validation_error(
+            "page",
+            "Page must be at most 100",
+        ));
+    }
+    Ok(())
+}
+
 impl OrganizationUseCaseImpl {
     /// Create a new organization use case instance
     pub fn new(
@@ -163,13 +182,8 @@ impl OrganizationUseCaseImpl {
         page: u32,
         size: u32,
     ) -> Result<OrganizationListResponse, ApplicationError> {
-        const BATCH: u32 = 100;
-        if !(1..=BATCH).contains(&size) {
-            return Err(ApplicationError::single_validation_error(
-                "page_size",
-                "Page size must be between 1 and 100",
-            ));
-        }
+        const BATCH: u32 = ORGANIZATION_PAGE_BATCH;
+        validate_organization_page(page, size)?;
         let offset = u64::from(page) * u64::from(size);
         let mut seen = 0_u64;
         let mut organizations = Vec::new();
@@ -217,7 +231,7 @@ impl OrganizationUseCaseImpl {
         };
         let total = (!more).then(|| i64::try_from(seen).unwrap_or(i64::MAX));
         let mut pagination = PaginationResponse::new(page, size, total);
-        pagination.has_next = more && page < u32::MAX;
+        pagination.has_next = more && page < MAX_ORGANIZATION_PAGE;
         pagination.has_previous = page > 0 && seen > 0;
         pagination.next_cursor = pagination.has_next.then(|| (page + 1).to_string());
         pagination.previous_cursor = pagination.has_previous.then(|| (page - 1).to_string());
@@ -508,5 +522,19 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
             request.page_size.unwrap_or(10),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod pagination_guard_tests {
+    use super::validate_organization_page;
+
+    #[test]
+    fn visible_page_bounds_accept_valid_pages_and_reject_deep_or_invalid_sizes() {
+        assert!(validate_organization_page(0, 1).is_ok());
+        assert!(validate_organization_page(100, 100).is_ok());
+        assert!(validate_organization_page(101, 20).is_err());
+        assert!(validate_organization_page(0, 0).is_err());
+        assert!(validate_organization_page(0, 101).is_err());
     }
 }

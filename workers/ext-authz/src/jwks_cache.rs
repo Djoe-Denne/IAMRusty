@@ -296,8 +296,17 @@ fn build_http_client() -> Result<reqwest::Client, String> {
     let ca = non_empty_env("EXT_AUTHZ_TLS_CA");
     let cert = non_empty_env("EXT_AUTHZ_TLS_CERT");
     let key = non_empty_env("EXT_AUTHZ_TLS_KEY");
+    build_http_client_from_paths(ca.as_deref(), cert.as_deref(), key.as_deref())
+}
+
+fn build_http_client_from_paths(
+    ca: Option<&str>,
+    cert: Option<&str>,
+    key: Option<&str>,
+) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(FETCH_TIMEOUT)
         .timeout(FETCH_TIMEOUT);
@@ -317,7 +326,11 @@ fn build_http_client() -> Result<reqwest::Client, String> {
                 .map_err(|err| format!("parse CA: {err}"))?;
             let id = reqwest::Identity::from_pem(&identity)
                 .map_err(|err| format!("parse client identity: {err}"))?;
-            builder = builder.add_root_certificate(root).identity(id);
+            builder = builder
+                .https_only(true)
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(root)
+                .identity(id);
         }
         _ => {
             return Err(
@@ -544,5 +557,26 @@ mod freshness_tests {
         }
         assert!(cache.still_authorizes("kid", "new"));
         assert!(!cache.still_authorizes("kid", "old"));
+    }
+
+    #[test]
+    fn build_http_client_loads_custom_ca_and_rejects_partial_tls_paths() {
+        let dir = std::env::temp_dir().join(format!("ext-authz-tls-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let issued =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("self-signed");
+        let ca = dir.join("ca.pem");
+        let cert = dir.join("client.crt");
+        let key = dir.join("client.key");
+        std::fs::write(&ca, issued.cert.pem()).expect("write ca");
+        std::fs::write(&cert, issued.cert.pem()).expect("write cert");
+        std::fs::write(&key, issued.key_pair.serialize_pem()).expect("write key");
+
+        assert!(super::build_http_client_from_paths(None, None, None).is_ok());
+        assert!(
+            super::build_http_client_from_paths(ca.to_str(), cert.to_str(), key.to_str()).is_ok()
+        );
+        assert!(super::build_http_client_from_paths(ca.to_str(), None, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

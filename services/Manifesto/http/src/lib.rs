@@ -66,7 +66,12 @@ pub fn create_router_with_snapshot_peers(
         .merge(readiness::honey::router())
 }
 
-fn grant_snapshot_peer_sans(config: &ServerConfig) -> anyhow::Result<Option<Vec<String>>> {
+/// Resolve the mTLS peer DNS SAN allowlist for the internal grant-snapshot route.
+///
+/// # Errors
+///
+/// Returns an error if `MANIFESTO_GRANT_SNAPSHOT_PEER_SAN` explicitly allows `envoy-mesh`.
+pub fn grant_snapshot_peer_sans(config: &ServerConfig) -> anyhow::Result<Option<Vec<String>>> {
     let raw = std::env::var("MANIFESTO_GRANT_SNAPSHOT_PEER_SAN").ok();
     grant_snapshot_peer_sans_with_override(config, raw.as_deref())
 }

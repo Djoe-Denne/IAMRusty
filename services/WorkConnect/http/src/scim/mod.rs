@@ -113,18 +113,15 @@ impl RateLimiter {
 
     fn record_auth_failure(&mut self, source_key: &str) -> bool {
         let now = Instant::now();
-        if self.auth_failures_by_source.len() >= 256 {
+        if !self.auth_failures_by_source.contains_key(source_key)
+            && self.auth_failures_by_source.len() >= 256
+        {
             self.auth_failures_by_source
                 .retain(|_, c| now.duration_since(c.window_start) < SCIM_RATE_WINDOW);
+            // Fail closed when all 256 active failure buckets are occupied so an
+            // attacker cannot evict legitimately throttled sources by rotating keys.
             if self.auth_failures_by_source.len() >= 256 {
-                if let Some(oldest_key) = self
-                    .auth_failures_by_source
-                    .iter()
-                    .min_by_key(|(_, c)| c.window_start)
-                    .map(|(k, _)| k.clone())
-                {
-                    self.auth_failures_by_source.remove(&oldest_key);
-                }
+                return false;
             }
         }
         self.auth_failures_by_source
@@ -152,22 +149,26 @@ impl RateLimiter {
     }
 }
 
-fn failure_source_key(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|v| !v.is_empty() && v.len() <= 64)
-    {
-        return format!("xff:{}", digest(xff));
+fn normalize_peer_ip(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => format!("ip:{v4}"),
+        std::net::IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            format!("ip6:{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
     }
-    if let Some(auth) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
+}
+
+/// Attribute auth failures strictly to the verified transport socket peer IP
+/// (never spoofable `X-Forwarded-For` or caller-controlled `Authorization`
+/// prefixes). Requests without socket metadata share one single `"unattributed"`
+/// bucket so rotating headers cannot bypass the failure budget.
+fn failure_source_key(request: &Request) -> String {
+    if let Some(peer) = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
     {
-        let prefix: String = auth.chars().take(24).collect();
-        return format!("auth:{}", digest(&prefix));
+        return normalize_peer_ip(peer.0.ip());
     }
     "unattributed".to_owned()
 }
@@ -246,28 +247,29 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 impl Service {
-    fn authorize(&self, headers: &HeaderMap) -> Result<Binding, ScimRejection> {
+    fn authorize(&self, request: &Request) -> Result<Binding, ScimRejection> {
+        let headers = request.headers();
         if headers.contains_key(header::COOKIE) || headers.contains_key(header::ORIGIN) {
-            return Err(self.reject_auth_failure(headers));
+            return Err(self.reject_auth_failure(request));
         }
         let Some(token) = single(headers, "authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
             .filter(|v| is_digest(v))
         else {
-            return Err(self.reject_auth_failure(headers));
+            return Err(self.reject_auth_failure(request));
         };
         let verifier = digest(token);
         let mut selected = None;
         for registration in &self.registrations {
             if registration.matches(&verifier) {
                 if selected.is_some() {
-                    return Err(self.reject_auth_failure(headers));
+                    return Err(self.reject_auth_failure(request));
                 }
                 selected = Some(registration.binding);
             }
         }
         let Some(binding) = selected else {
-            return Err(self.reject_auth_failure(headers));
+            return Err(self.reject_auth_failure(request));
         };
         let allowed = self
             .limiter
@@ -280,8 +282,8 @@ impl Service {
         Ok(binding)
     }
 
-    fn reject_auth_failure(&self, headers: &HeaderMap) -> ScimRejection {
-        let source_key = failure_source_key(headers);
+    fn reject_auth_failure(&self, request: &Request) -> ScimRejection {
+        let source_key = failure_source_key(request);
         let within_budget = self
             .limiter
             .lock()
@@ -300,7 +302,7 @@ impl Service {
         id: Option<&str>,
         request: Request,
     ) -> Result<Response, ScimRejection> {
-        let binding = self.authorize(request.headers())?;
+        let binding = self.authorize(&request)?;
         if request.uri().query().is_some() {
             return Err(ScimRejection::Problem(Problem::Invalid));
         }
@@ -579,11 +581,14 @@ mod rotation_and_rate_limit_tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
 
+        // Two prior auth rejections (with_cookie, with_origin) already charged the
+        // same unattributed source bucket; rotating bearer prefixes cannot bypass it.
         let unknown = digest("router-unknown-scim-secret");
-        for _ in 0..SCIM_MAX_AUTH_FAILURES_PER_WINDOW {
+        for i in 0..(SCIM_MAX_AUTH_FAILURES_PER_WINDOW - 2) {
+            let rotated = digest(&format!("router-unknown-scim-secret-{i}"));
             let denied = server
                 .get("/scim/v2/Users/11111111-1111-4111-8111-111111111111")
-                .add_header(AUTHORIZATION, format!("Bearer {unknown}"))
+                .add_header(AUTHORIZATION, format!("Bearer {rotated}"))
                 .await;
             assert_eq!(denied.status_code(), StatusCode::UNAUTHORIZED);
         }
@@ -650,5 +655,50 @@ mod rotation_and_rate_limit_tests {
             .add_header(AUTHORIZATION, format!("Bearer {shared}"))
             .await;
         assert_eq!(limited.status_code(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[test]
+    fn scim_rate_limiter_ignores_spoofed_xff_and_refuses_bucket_eviction() {
+        use axum::http::Request;
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+        let mut req_a = Request::builder()
+            .uri("/scim/v2/Users")
+            .header("x-forwarded-for", "1.1.1.1")
+            .body(axum::body::Body::empty())
+            .ok();
+        let mut req_b = Request::builder()
+            .uri("/scim/v2/Users")
+            .header("x-forwarded-for", "2.2.2.2")
+            .body(axum::body::Body::empty())
+            .ok();
+        if let (Some(a), Some(b)) = (req_a.as_mut(), req_b.as_mut()) {
+            assert_eq!(super::failure_source_key(a), "unattributed");
+            assert_eq!(super::failure_source_key(b), "unattributed");
+            a.extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+                    443,
+                )));
+            assert_eq!(super::failure_source_key(a), "ip:10.0.0.5");
+            b.extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::new(
+                    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 3, 4, 5, 6)),
+                    443,
+                )));
+            assert_eq!(super::failure_source_key(b), "ip6:2001:db8:1:2::/64");
+        }
+
+        let mut limiter = super::RateLimiter::new();
+        for _ in 0..SCIM_MAX_AUTH_FAILURES_PER_WINDOW {
+            assert!(limiter.record_auth_failure("ip:10.0.0.9"));
+        }
+        assert!(!limiter.record_auth_failure("ip:10.0.0.9"));
+        for i in 0..260 {
+            let _ = limiter.record_auth_failure(&format!("ip:10.1.0.{i}"));
+        }
+        // Existing throttled source must NOT be evicted by 260 distinct overflow keys.
+        assert!(!limiter.record_auth_failure("ip:10.0.0.9"));
+        assert!(!limiter.record_auth_failure("ip:10.2.0.1"));
     }
 }

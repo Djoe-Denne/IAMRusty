@@ -1,0 +1,48 @@
+# Hive Service Production Configuration (TOML)
+
+[server]
+host = "0.0.0.0"
+port = 0
+tls_enabled = true
+tls_require_client_cert = true
+tls_cert_path = "/etc/ssl/certs/hive.crt"
+tls_key_path = "/etc/ssl/private/hive.key"
+tls_client_ca_path = "/etc/ssl/certs/mesh-ca.crt"
+tls_port = 8443
+
+[auth.jwt]
+platform_issuer = "https://your-domain.com/iam"
+allow_historical_platform_issuer = false
+audience = "aiforall"
+jwks_url = "https://your-domain.com/iam/.well-known/jwks.json"
+allowed_algorithms = ["RS256"]
+
+[database]
+host = "db"
+port = 5432
+db = "hive_prod"
+[database.creds]
+# Supply HIVE_DATABASE__CREDS__USERNAME / HIVE_DATABASE__CREDS__PASSWORD via env
+username = ""
+password = ""
+read_replicas = []
+
+[iam_service]
+base_url = "https://iam-service:8443"
+api_key = ""
+timeout_seconds = 10
+
+[external_provider_service]
+base_url = "https://iam-service:8443"
+api_key = ""
+timeout_seconds = 10
+max_retries = 3
+
+[logging]
+level = "info"
+
+[openfga]
+scheme = "https"
+host = "openfga"
+port = 8080
+store_id = ""

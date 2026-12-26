@@ -5,7 +5,6 @@ import { AccountEntry } from "../features/sign-in/AccountEntry";
 import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
 import { WorkLinkSettings } from "../features/sign-in/WorkLinkSettings";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
-import { ClientIntegrityBadge, detectClientAttestation } from "../features/account-settings/ClientIntegrityPanel";
 import { PasswordChangeSettings } from "../features/account-settings/PasswordChangeSettings";
 import { TotpSettings } from "../features/sign-in/TotpSettings";
 import { AddressConfirmation, ProfileAddresses, useAddressLink } from "../features/sign-in/ProfileAddresses";
@@ -115,7 +114,6 @@ function AccountSettingsRoute() {
               browserChangePassword(state.account.bindingKeyId, current, next, signal)}
           />
           <TotpSettings bindingKeyId={state.account.bindingKeyId} username={state.account.username} owner={state.account.id} />
-          <ClientIntegrityBadge attestation={detectClientAttestation()} />
         </> : null}
       />
     </UiAppearanceSurface>
