@@ -88,6 +88,19 @@ fn list_query_decodes_numeric_limits_alongside_owner_and_cursor() {
     assert!(Query::<ProjectQueryParams>::try_from_uri(&bad).is_err());
 }
 
+fn require_public_visibility_step_up(
+    headers: &axum::http::HeaderMap,
+    visibility: Option<&str>,
+) -> Result<(), HttpError> {
+    if visibility.is_some_and(|v| v.trim().eq_ignore_ascii_case("public")) {
+        crate::error::require_step_up(
+            headers,
+            browser_session_proof::step_up::HighBlastRadiusAction::MakeProjectPublic,
+        )?;
+    }
+    Ok(())
+}
+
 /// Create a new project
 /// POST /api/projects
 ///
@@ -101,16 +114,7 @@ pub async fn create_project(
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<ProjectResponse>), HttpError> {
-    if request
-        .visibility
-        .as_deref()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("public"))
-    {
-        crate::error::require_step_up(
-            &headers,
-            browser_session_proof::step_up::HighBlastRadiusAction::MakeProjectPublic,
-        )?;
-    }
+    require_public_visibility_step_up(&headers, request.visibility.as_deref())?;
     tracing::info!("Creating project");
 
     let command = CreateProjectCommand::new(request, actor.principal);
@@ -195,16 +199,7 @@ pub async fn update_project(
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<UpdateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, HttpError> {
-    if request
-        .visibility
-        .as_deref()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("public"))
-    {
-        crate::error::require_step_up(
-            &headers,
-            browser_session_proof::step_up::HighBlastRadiusAction::MakeProjectPublic,
-        )?;
-    }
+    require_public_visibility_step_up(&headers, request.visibility.as_deref())?;
     tracing::info!("Updating project: {}", project_id);
 
     let command = UpdateProjectCommand::new(project_id.id(), request, actor.principal);

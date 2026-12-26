@@ -87,7 +87,10 @@ fn check_no_orphan_security_artifacts(root: &Path, findings: &mut Findings) -> C
     walk_files(&root.join("ops/deploy"), &mut wiring_files)?;
     walk_files(&root.join(".github/workflows"), &mut wiring_files)?;
     for path in &wiring_files {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("");
         let is_wiring = name == "kustomization.yaml"
             || name.ends_with(".yml")
             || path
@@ -114,7 +117,7 @@ fn check_no_orphan_security_artifacts(root: &Path, findings: &mut Findings) -> C
     }
 
     for artifact in security_artifacts {
-        let Some(file_name) = artifact.file_name().and_then(|n| n.to_str()) else {
+        let Some(file_name) = artifact.file_name().and_then(std::ffi::OsStr::to_str) else {
             continue;
         };
         if file_name == "kustomization.yaml" {

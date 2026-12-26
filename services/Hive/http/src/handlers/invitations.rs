@@ -342,33 +342,13 @@ mod tests {
 
     #[tokio::test]
     async fn create_invitation_requires_step_up_when_granting_admin() {
-        use axum::extract::FromRequestParts;
-        use axum::http::{HeaderMap, Request};
+        use axum::http::HeaderMap;
         use hive_application::dto::{MemberRole, MemberRolePermission};
-        use rustycog::command::{CommandRegistry, GenericCommandService};
-        use rustycog::http::{JwtPrincipal, UserIdExtractor};
-        use rustycog::permission::{InMemoryPermissionChecker, PrincipalPolicy};
-        use std::sync::Arc;
         use uuid::Uuid;
 
         let org_id = Uuid::new_v4();
-        let state = State(AppState::new(
-            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
-            UserIdExtractor::from_resolved_secret("hive-invite-step-up").unwrap(),
-            Arc::new(InMemoryPermissionChecker::new()),
-        ));
-        let (mut parts, ()) = Request::new(()).into_parts();
-        parts.extensions.insert(JwtPrincipal {
-            iss: "https://iam.example".into(),
-            sub: Uuid::new_v4(),
-            org: None,
-        });
-        parts.extensions.insert(Arc::new(
-            PrincipalPolicy::new("https://iam.example", false).unwrap(),
-        ));
-        let actor = AuthPrincipal::from_request_parts(&mut parts, &())
-            .await
-            .unwrap();
+        let state = crate::error::test_state("hive-invite-step-up");
+        let actor = crate::error::test_actor().await;
         let mut headers = HeaderMap::new();
         headers.insert("x-principal-iss", "https://iam.example".parse().unwrap());
         let admin_req = CreateInvitationRequest {

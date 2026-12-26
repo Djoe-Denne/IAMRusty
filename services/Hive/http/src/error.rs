@@ -226,6 +226,43 @@ impl IntoResponse for HttpError {
 }
 
 #[cfg(test)]
+pub(crate) fn test_state(secret: &str) -> axum::extract::State<rustycog::http::AppState> {
+    use rustycog::command::{CommandRegistry, GenericCommandService};
+    use rustycog::http::{AppState, UserIdExtractor};
+    use rustycog::permission::InMemoryPermissionChecker;
+    use std::sync::Arc;
+
+    axum::extract::State(AppState::new(
+        Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+        UserIdExtractor::from_resolved_secret(secret).unwrap(),
+        Arc::new(InMemoryPermissionChecker::new()),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) async fn test_actor() -> rustycog::http::AuthPrincipal {
+    use axum::extract::FromRequestParts;
+    use axum::http::Request;
+    use rustycog::http::{AuthPrincipal, JwtPrincipal};
+    use rustycog::permission::PrincipalPolicy;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    let (mut parts, ()) = Request::new(()).into_parts();
+    parts.extensions.insert(JwtPrincipal {
+        iss: "https://iam.example".into(),
+        sub: Uuid::new_v4(),
+        org: None,
+    });
+    parts.extensions.insert(Arc::new(
+        PrincipalPolicy::new("https://iam.example", false).unwrap(),
+    ));
+    AuthPrincipal::from_request_parts(&mut parts, &())
+        .await
+        .unwrap()
+}
+
+#[cfg(test)]
 mod internal_redaction_tests {
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
     use hive_application::ApplicationError;

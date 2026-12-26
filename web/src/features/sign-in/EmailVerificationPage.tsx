@@ -14,12 +14,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function extractVerificationParams(rawUrl: string): { email: string; token: string } | null {
   const parsed = new URL(rawUrl);
-  const hashRaw =
-    parsed.hash.startsWith("#") && parsed.hash.length > 1
-      ? parsed.hash.slice(1)
-      : typeof window !== "undefined" && window.location.hash.length > 1
-        ? window.location.hash.slice(1)
-        : "";
+  let hashRaw = "";
+  if (parsed.hash.startsWith("#") && parsed.hash.length > 1) {
+    hashRaw = parsed.hash.slice(1);
+  } else if (typeof window !== "undefined" && window.location.hash.length > 1) {
+    hashRaw = window.location.hash.slice(1);
+  }
   const source = hashRaw ? new URLSearchParams(hashRaw) : parsed.searchParams;
   const [email, ...otherEmails] = source.getAll("email");
   const [token, ...otherTokens] = source.getAll("token");

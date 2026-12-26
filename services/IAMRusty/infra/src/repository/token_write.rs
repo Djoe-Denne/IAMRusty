@@ -1,17 +1,13 @@
 use async_trait::async_trait;
-use chrono::Utc;
 use iam_domain::entity::provider::{Provider, ProviderTokens};
 use iam_domain::port::repository::TokenWriteRepository;
-use sea_orm::{
-    ActiveModelTrait, ActiveValue, ColumnTrait, DatabaseConnection, DbErr, EntityTrait,
-    QueryFilter, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter};
 use std::sync::Arc;
 use tracing::debug;
 use uuid::Uuid;
 
 use super::entity::{prelude::ProviderTokens as ProviderTokensEntity, provider_tokens};
-use super::token_cipher::seal_token_pair;
+use super::token_cipher::{apply_sealed_tokens, build_active_model};
 
 /// `SeaORM` implementation of `TokenWriteRepository`
 #[derive(Clone)]
@@ -33,26 +29,10 @@ impl TokenWriteRepositoryImpl {
         provider_user_id: String,
         tokens: &ProviderTokens,
     ) -> Result<provider_tokens::ActiveModel, DbErr> {
-        let (sealed_access, sealed_refresh) = seal_token_pair(
-            user_id,
-            provider.as_str(),
-            &tokens.access_token,
-            tokens.refresh_token.as_deref(),
-        )?;
-        Ok(provider_tokens::ActiveModel {
-            id: ActiveValue::default(), // Auto-generated
-            user_id: Set(user_id),
-            provider: Set(provider.as_str().to_string()),
-            provider_user_id: Set(provider_user_id),
-            access_token: Set(Some(sealed_access)),
-            work_connection_id: Set(None),
-            refresh_token: Set(sealed_refresh),
-            expires_in: Set(tokens
-                .expires_in
-                .map(|e| i32::try_from(e).unwrap_or(i32::MAX))),
-            created_at: Set(Utc::now().naive_utc()),
-            updated_at: Set(Utc::now().naive_utc()),
-        })
+        let expires_in = tokens
+            .expires_in
+            .map(|e| i32::try_from(e).unwrap_or(i32::MAX));
+        build_active_model(user_id, provider, provider_user_id, tokens, expires_in)
     }
 }
 
@@ -80,22 +60,10 @@ impl TokenWriteRepository for TokenWriteRepositoryImpl {
             if existing.work_connection_id.is_some() {
                 return Err(DbErr::Custom("Cannot replace a work sign-in link".into()));
             }
-            // Update existing tokens (encrypted at rest)
-            let (sealed_access, sealed_refresh) = seal_token_pair(
-                user_id,
-                provider.as_str(),
-                &tokens.access_token,
-                tokens.refresh_token.as_deref(),
-            )?;
-            let mut model = provider_tokens::ActiveModel::from(existing);
-            model.provider_user_id = Set(provider_user_id);
-            model.access_token = Set(Some(sealed_access));
-            model.refresh_token = Set(sealed_refresh);
-            model.expires_in = Set(tokens
+            let expires_in = tokens
                 .expires_in
-                .map(|e| i32::try_from(e).unwrap_or(i32::MAX)));
-            model.updated_at = Set(Utc::now().naive_utc());
-
+                .map(|e| i32::try_from(e).unwrap_or(i32::MAX));
+            let model = apply_sealed_tokens(existing, provider_user_id, &tokens, expires_in)?;
             model.update(self.db.as_ref()).await?;
 
             debug!(user_id = %user_id, provider = %provider.as_str(), "Updated provider tokens");
@@ -140,30 +108,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn to_model_seals_access_and_refresh_tokens() {
+    fn to_model_seals_and_clamps_expiry() {
         let user_id = Uuid::new_v4();
         let provider = Provider::parse_slug("github").expect("github");
-        let acc_val = format!("fixture-a-{}", Uuid::new_v4());
-        let ref_val = format!("fixture-r-{}", Uuid::new_v4());
+        let acc_val = format!("fixture-w-{}", Uuid::new_v4());
         let tokens = ProviderTokens {
-            access_token: acc_val.clone(),
-            refresh_token: Some(ref_val.clone()),
-            expires_in: Some(900),
+            access_token: acc_val,
+            refresh_token: None,
+            expires_in: Some(u64::MAX),
         };
         let model = TokenWriteRepositoryImpl::to_model(user_id, &provider, "ext-9".into(), &tokens)
             .expect("model");
-        let acc = model.access_token.unwrap().expect("access");
-        let refresh = model.refresh_token.unwrap().expect("refresh");
-        assert!(acc.starts_with("enc:v1:"));
-        assert!(refresh.starts_with("enc:v1:"));
-        let opened = crate::repository::token_cipher::open_token_pair(
-            user_id,
-            "github",
-            Some(&acc),
-            Some(&refresh),
-        )
-        .expect("open")
-        .expect("some");
-        assert_eq!(opened, (acc_val, Some(ref_val)));
+        assert_eq!(model.expires_in.unwrap(), Some(i32::MAX));
+        assert!(model
+            .access_token
+            .unwrap()
+            .as_deref()
+            .is_some_and(|s| s.starts_with("enc:v1:")));
     }
 }

@@ -227,44 +227,15 @@ mod principal_error_tests {
         );
     }
 
-    async fn test_actor() -> AuthPrincipal {
-        use axum::extract::FromRequestParts;
-        use axum::http::Request;
-        use rustycog::http::JwtPrincipal;
-        use rustycog::permission::PrincipalPolicy;
-        use std::sync::Arc;
-
-        let (mut parts, ()) = Request::new(()).into_parts();
-        parts.extensions.insert(JwtPrincipal {
-            iss: "https://iam.example".into(),
-            sub: Uuid::new_v4(),
-            org: None,
-        });
-        parts.extensions.insert(Arc::new(
-            PrincipalPolicy::new("https://iam.example", false).unwrap(),
-        ));
-        AuthPrincipal::from_request_parts(&mut parts, &())
-            .await
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn add_and_update_member_require_step_up_for_admin_role_elevation() {
         use axum::http::HeaderMap;
         use hive_application::dto::{MemberRole, MemberRolePermission};
-        use rustycog::command::{CommandRegistry, GenericCommandService};
-        use rustycog::http::UserIdExtractor;
-        use rustycog::permission::InMemoryPermissionChecker;
-        use std::sync::Arc;
 
         let org_id = Uuid::new_v4();
         let target_id = Uuid::new_v4();
-        let state = State(AppState::new(
-            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
-            UserIdExtractor::from_resolved_secret("hive-step-up-test").unwrap(),
-            Arc::new(InMemoryPermissionChecker::new()),
-        ));
-        let actor = test_actor().await;
+        let state = crate::error::test_state("hive-step-up-test");
+        let actor = crate::error::test_actor().await;
         let mut principal_headers = HeaderMap::new();
         principal_headers.insert("x-principal-iss", "https://iam.example".parse().unwrap());
         let admin_roles = vec![MemberRole {

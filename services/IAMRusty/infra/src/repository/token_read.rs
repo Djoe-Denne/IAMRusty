@@ -8,7 +8,7 @@ use tracing::debug;
 use uuid::Uuid;
 
 use super::entity::{prelude::ProviderTokens as ProviderTokensEntity, provider_tokens};
-use super::token_cipher::open_token_pair;
+use super::token_cipher::model_to_domain;
 
 /// `SeaORM` implementation of `TokenReadRepository`
 #[derive(Clone)]
@@ -25,20 +25,7 @@ impl TokenReadRepositoryImpl {
 
     /// Convert a database model to domain `ProviderTokens`, decrypting sealed tokens.
     fn to_domain(model: &provider_tokens::Model) -> Result<Option<ProviderTokens>, DbErr> {
-        let Some((access_token, refresh_token)) = open_token_pair(
-            model.user_id,
-            &model.provider,
-            model.access_token.as_deref(),
-            model.refresh_token.as_deref(),
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(ProviderTokens {
-            access_token,
-            refresh_token,
-            expires_in: model.expires_in.and_then(|e| u64::try_from(e).ok()),
-        }))
+        model_to_domain(model)
     }
 }
 
@@ -145,28 +132,16 @@ mod provider_link_mapping_tests {
     }
 
     #[test]
-    fn to_domain_decrypts_sealed_tokens_and_handles_missing_access() {
+    fn to_domain_delegates_decryption() {
         let mut row = model("github");
         row.user_id = Uuid::new_v4();
-        let (acc, ref_tok) = crate::repository::token_cipher::seal_token_pair(
-            row.user_id,
-            "github",
-            "read-acc",
-            Some("read-ref"),
-        )
-        .expect("seal");
-        row.access_token = Some(acc);
-        row.refresh_token = ref_tok;
-        row.expires_in = Some(120);
+        row.access_token = Some(
+            crate::repository::token_cipher::seal_token(row.user_id, "github", "read-only-acc")
+                .expect("seal"),
+        );
         let decoded = TokenReadRepositoryImpl::to_domain(&row)
             .expect("open")
             .expect("some");
-        assert_eq!(decoded.access_token, "read-acc");
-        assert_eq!(decoded.refresh_token.as_deref(), Some("read-ref"));
-        assert_eq!(decoded.expires_in, Some(120));
-        row.access_token = None;
-        assert!(TokenReadRepositoryImpl::to_domain(&row)
-            .expect("none")
-            .is_none());
+        assert_eq!(decoded.access_token, "read-only-acc");
     }
 }

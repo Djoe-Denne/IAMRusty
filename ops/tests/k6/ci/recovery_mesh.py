@@ -112,6 +112,7 @@ def attach_web(edge, image):
     spec = edge["spec"]["template"]["spec"]
     require([item["name"] for item in spec["containers"]] == ["envoy"], "E2E_WEB_TARGET")
     web = container("web", image, ["/app/bin/aiforall-web"], [
+        {"name": "RUN_ENV", "value": "local"},
         {"name": "AIFORALL_WEB_DIST", "value": "/app/bin/dist"},
         {"name": "AIFORALL_WEB_BIND", "value": "127.0.0.1:8085"},
     ], [])
@@ -182,6 +183,7 @@ identity_file = "/app/config/sentinel-projection.pem"
     for field, key in (("STORE_ID", "store-id"), ("AUTHORIZATION_MODEL_ID", "model-id")):
         env.append({"name": f"SENTINEL_SYNC_OPENFGA__{field}", "valueFrom": {
             "configMapKeyRef": {"name": "local-full-fga", "key": key}}})
+    env.append(secret_env("openfga-authn", "SENTINEL_SYNC_OPENFGA__API_TOKEN", "token"))
     image = state["images"]["roles"][RECOVERY_ROLE]["tag"]
     worker = container("sentinel-sync", image, ["/app/bin/sentinel-sync"], env, [TLS_MOUNT, CONFIG_MOUNT])
     worker["securityContext"]["readOnlyRootFilesystem"] = True
@@ -296,7 +298,7 @@ password_file = "{admission_redis.AUTHZ_MOUNT_PATH}/password"
 ca_file = "{admission_redis.CA_PATH}"
 channel = "authz:v1:wake:hive"
 """
-    manifesto_config = listener.format(port=8080) + config + sqs_config(values)
+    manifesto_config = listener.format(port=0) + config + sqs_config(values)
     manifesto_config += '[queue.queues]\n' + ''.join(
         f'{kind} = ["sentinel-sync-events"]\n' for kind in (
             "project_created", "project_published", "project_visibility_changed",
@@ -373,7 +375,7 @@ max_retries = 0
             "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
     campaign.secret(name, data)
     application_files = {} if mail_only else mesh_files(campaign, listener, config)
-    application_files["telegraph"] = telegraph_files(campaign, listener.format(port=8080) + config, iam)
+    application_files["telegraph"] = telegraph_files(campaign, listener.format(port=0) + config, iam)
     for service, config_files in application_files.items():
         campaign.secret(name + "-" + service, config_files)
     root = campaign.root / "private/pki"
@@ -389,6 +391,7 @@ max_retries = 0
         for field, key in (("STORE_ID", "store-id"), ("AUTHORIZATION_MODEL_ID", "model-id")):
             env.append({"name": f"{prefix}_OPENFGA__{field}", "valueFrom": {
                 "configMapKeyRef": {"name": "local-full-fga", "key": key}}})
+        env.append(secret_env("openfga-authn", f"{prefix}_OPENFGA__API_TOKEN", "token"))
         for option, value in (
             ("TLS_ENABLED", "true"), ("TLS_PORT", "8443"), ("TLS_REQUIRE_CLIENT_CERT", "true"),
             ("TLS_CERT_PATH", f"/app/certs/{role}.crt"), ("TLS_KEY_PATH", f"/app/certs/{role}.key"),
@@ -421,11 +424,9 @@ max_retries = 0
             mounts.append(admission_redis.volume_mount())
             mounts.append(admission_redis.authz_volume_mount())
         main = container(service, image, [f"/app/bin/{service}-service"], env, mounts)
-        # Hive's private project decision route requires a TLS-only listener.
+        # Mandatory mTLS forbids plaintext dual-bind on port 8080.
         # Kubelet has no workload identity; actual access is exercised through Envoy.
-        probe = ({"tcpSocket": {"port": "https"}} if service == "hive" else
-                 {"httpGet": {"path": f"/{service}/health", "port": 8080}})
-        main["readinessProbe"] = {**probe, "periodSeconds": 2, "timeoutSeconds": 2}
+        main["readinessProbe"] = {"tcpSocket": {"port": "https"}, "periodSeconds": 2, "timeoutSeconds": 2}
         main["ports"] = [{"name": "https", "containerPort": 8443}]
         migration = container(service + "-migration", image, ["/app/bin/" + service + "migration", "up"],
                               [*POSTGRES_ENV, secret_env(name, "DATABASE_URL", service + "-database-url")],

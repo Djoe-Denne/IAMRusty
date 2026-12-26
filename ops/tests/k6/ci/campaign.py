@@ -1143,6 +1143,8 @@ class Campaign:
         admission.provision(self)
         uri = "postgres://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/openfga_dev?sslmode=verify-full&sslrootcert=/tls/ca.crt"
         self.secret("openfga-datastore", {"uri": uri})
+        fga_token = secrets.token_hex(32)
+        self.secret("openfga-authn", {"keys": fga_token, "token": fga_token})
         self.backings(session_replica=replica, postgres_create=True, openfga_create=False, localstack_create=False, redis_create=False)
         self.rollout("postgres")
         self.sql("CREATE DATABASE " + values["database"] + ";")
@@ -1181,6 +1183,7 @@ class Campaign:
             mailbox = smtp_mailbox.provision(self)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
                       "totp.key": secrets.token_bytes(32),
+                      "provider-token.key": secrets.token_bytes(32),
                       "platform-signing.pem": (root / "platform-signing.pem").read_bytes(),
                       "platform-signing.pub": (root / "platform-signing.pub").read_bytes()}
         if companion_mesh:

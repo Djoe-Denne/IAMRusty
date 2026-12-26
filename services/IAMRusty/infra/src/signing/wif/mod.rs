@@ -36,6 +36,23 @@ fn incomplete(provider: &str) -> DomainError {
     )
 }
 
+/// Build the hardened HTTP client shared by AWS, Azure, and GCP WIF token exchangers:
+/// no ambient proxy, no HTTP redirects, TLS 1.2+ minimum, bounded timeout.
+pub(super) fn build_wif_http_client() -> Result<reqwest::Client, DomainError> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| {
+            DomainError::external_service_error(
+                "workload_identity",
+                "HTTP client initialization failed",
+            )
+        })
+}
+
 /// Validate AWS WIF required fields (fail-closed at composition).
 ///
 /// # Errors

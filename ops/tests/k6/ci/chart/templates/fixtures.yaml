@@ -99,10 +99,13 @@ spec:
             {{- end }}
             - {name: PGSSLMODE, value: verify-full}
             - {name: PGSSLROOTCERT, value: /app/certs/ca.crt}
+            - {name: IAM_PROVIDER_TOKEN_KEY_FILE, value: /app/config/provider-token.key}
             - name: IAM_OPENFGA__STORE_ID
               valueFrom: {configMapKeyRef: {name: local-full-fga, key: store-id}}
             - name: IAM_OPENFGA__AUTHORIZATION_MODEL_ID
               valueFrom: {configMapKeyRef: {name: local-full-fga, key: model-id}}
+            - name: IAM_OPENFGA__API_TOKEN
+              valueFrom: {secretKeyRef: {name: openfga-authn, key: token}}
             - {name: IAM_OPENFGA__SCHEME, value: https}
             - {name: IAM_OPENFGA__HOST, value: openfga.aiforall-local-full.svc.cluster.local}
             - {name: IAM_OPENFGA__PORT, value: "8080"}

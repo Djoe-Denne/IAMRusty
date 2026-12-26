@@ -118,6 +118,7 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(web["image"], "verified-recovery")
             self.assertEqual(web["command"], ["/app/bin/aiforall-web"])
             self.assertEqual(web["volumeMounts"], [])
+            self.assertIn({"name": "RUN_ENV", "value": "local"}, web["env"])
             self.assertIn({"name": "AIFORALL_WEB_BIND", "value": "127.0.0.1:8085"}, web["env"])
             deployments = [call.args[0] for call in campaign.create.call_args_list
                            if call.args[0]["kind"] == "Deployment"]
@@ -187,6 +188,8 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(config["reset_delivery"]["ca_file"], "/app/certs/ca.crt")
             self.assertEqual(config["reset_delivery"]["client_identity_file"], "/app/config/reset.pem")
             self.assertEqual(telegraph["reset.pem"], campaign.directory_material.identity("mesh-telegraph"))
+            self.assertEqual(manifesto_config["server"]["port"], 0, "mandatory mTLS forbids plaintext dual-bind")
+            self.assertEqual(config["server"]["port"], 0, "mandatory mTLS forbids plaintext dual-bind")
             for deployment in deployments:
                 spec = deployment["spec"]["template"]["spec"]
                 main, *auxiliary = spec["containers"]
@@ -200,13 +203,15 @@ class CompanionTests(unittest.TestCase):
                 self.assertFalse(spec["automountServiceAccountToken"])
                 if service == "hive":
                     self.assertEqual(deployment["spec"]["strategy"], {"type": "Recreate"})
-                    self.assertEqual(main["readinessProbe"]["tcpSocket"], {"port": "https"})
-                    self.assertNotIn("httpGet", main["readinessProbe"])
-                else:
-                    self.assertEqual(main["readinessProbe"]["httpGet"]["port"], 8080)
+                self.assertEqual(main["readinessProbe"]["tcpSocket"], {"port": "https"})
+                self.assertNotIn("httpGet", main["readinessProbe"])
                 self.assertEqual(main["ports"], [{"name": "https", "containerPort": 8443}])
                 env = {item["name"]: item for item in main["env"]}
                 prefix = service.upper()
+                self.assertEqual(
+                    env[prefix + "_OPENFGA__API_TOKEN"]["valueFrom"]["secretKeyRef"],
+                    {"name": "openfga-authn", "key": "token"},
+                )
                 volumes = {item["name"]: item for item in spec["volumes"]}
                 if service == "telegraph":
                     self.assertEqual(env["TELEGRAPH_DELIVERY_PRIVATE_KEY_FILE"]["value"], "/app/delivery/key")
@@ -255,6 +260,12 @@ class CompanionTests(unittest.TestCase):
                 self.assertFalse(any("signing" in str(volume) for volume in spec["volumes"]))
 
             recovery_mesh.create_projection(campaign)
+            projection_dep = campaign.create.call_args.args[0]
+            projection_env = {item["name"]: item for item in projection_dep["spec"]["template"]["spec"]["containers"][0]["env"]}
+            self.assertEqual(
+                projection_env["SENTINEL_SYNC_OPENFGA__API_TOKEN"]["valueFrom"]["secretKeyRef"],
+                {"name": "openfga-authn", "key": "token"},
+            )
             projection_secret = campaign.secret.call_args.args[1]
             worker = tomllib.loads(projection_secret["sentinel-sync.toml"])
             self.assertEqual(

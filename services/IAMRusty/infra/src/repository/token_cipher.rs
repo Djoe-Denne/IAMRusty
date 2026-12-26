@@ -2,12 +2,16 @@
 
 use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use sea_orm::DbErr;
+use chrono::Utc;
+use iam_domain::entity::provider::{Provider, ProviderTokens};
+use sea_orm::{ActiveValue, DbErr, Set};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+use super::entity::provider_tokens;
 
 const PREFIX: &str = "enc:v1:";
 const KEY_LEN: usize = 32;
@@ -211,15 +215,140 @@ fn open_token_with_key(
         .map_err(|_| DbErr::Custom("decrypted provider token is not UTF-8".into()))
 }
 
+/// Build a new encrypted `provider_tokens::ActiveModel` ready for insert.
+pub(super) fn build_active_model(
+    user_id: Uuid,
+    provider: &Provider,
+    provider_user_id: String,
+    tokens: &ProviderTokens,
+    expires_in: Option<i32>,
+) -> Result<provider_tokens::ActiveModel, DbErr> {
+    let (sealed_access, sealed_refresh) = seal_token_pair(
+        user_id,
+        provider.as_str(),
+        &tokens.access_token,
+        tokens.refresh_token.as_deref(),
+    )?;
+    let now = Utc::now().naive_utc();
+    Ok(provider_tokens::ActiveModel {
+        id: ActiveValue::default(),
+        user_id: Set(user_id),
+        provider: Set(provider.as_str().to_string()),
+        provider_user_id: Set(provider_user_id),
+        access_token: Set(Some(sealed_access)),
+        work_connection_id: Set(None),
+        refresh_token: Set(sealed_refresh),
+        expires_in: Set(expires_in),
+        created_at: Set(now),
+        updated_at: Set(now),
+    })
+}
+
+/// Update an existing `provider_tokens::Model` with newly sealed tokens.
+pub(super) fn apply_sealed_tokens(
+    existing: provider_tokens::Model,
+    provider_user_id: String,
+    tokens: &ProviderTokens,
+    expires_in: Option<i32>,
+) -> Result<provider_tokens::ActiveModel, DbErr> {
+    let (sealed_access, sealed_refresh) = seal_token_pair(
+        existing.user_id,
+        &existing.provider,
+        &tokens.access_token,
+        tokens.refresh_token.as_deref(),
+    )?;
+    let mut model = provider_tokens::ActiveModel::from(existing);
+    model.provider_user_id = Set(provider_user_id);
+    model.access_token = Set(Some(sealed_access));
+    model.refresh_token = Set(sealed_refresh);
+    model.expires_in = Set(expires_in);
+    model.updated_at = Set(Utc::now().naive_utc());
+    Ok(model)
+}
+
+/// Convert a persisted `provider_tokens::Model` into decrypted domain `ProviderTokens`.
+pub(super) fn model_to_domain(
+    model: &provider_tokens::Model,
+) -> Result<Option<ProviderTokens>, DbErr> {
+    let Some((access_token, refresh_token)) = open_token_pair(
+        model.user_id,
+        &model.provider,
+        model.access_token.as_deref(),
+        model.refresh_token.as_deref(),
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ProviderTokens {
+        access_token,
+        refresh_token,
+        expires_in: model.expires_in.and_then(|e| u64::try_from(e).ok()),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_key_material, open_token, open_token_pair, open_token_with_key,
-        open_token_with_policy, read_key_file, resolve_key_from, seal_token, seal_token_pair,
-        seal_token_with_key, PREFIX,
+        apply_sealed_tokens, build_active_model, decode_key_material, model_to_domain, open_token,
+        open_token_pair, open_token_with_key, open_token_with_policy, read_key_file,
+        resolve_key_from, seal_token, seal_token_pair, seal_token_with_key, PREFIX,
     };
+    use crate::repository::entity::provider_tokens;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use chrono::NaiveDateTime;
+    use iam_domain::entity::provider::{Provider, ProviderTokens};
     use uuid::Uuid;
+
+    #[test]
+    fn active_model_helpers_seal_update_and_open_domain_tokens() {
+        let user_id = Uuid::new_v4();
+        let provider = Provider::parse_slug("github").expect("github");
+        let acc_init = format!("fixture-a-{}", Uuid::new_v4());
+        let ref_init = format!("fixture-r-{}", Uuid::new_v4());
+        let acc_next = format!("fixture-n-{}", Uuid::new_v4());
+        let tokens = ProviderTokens {
+            access_token: acc_init.clone(),
+            refresh_token: Some(ref_init.clone()),
+            expires_in: Some(3600),
+        };
+        let active = build_active_model(user_id, &provider, "ext-1".into(), &tokens, Some(3600))
+            .expect("build");
+        let row = provider_tokens::Model {
+            id: 1,
+            user_id,
+            provider: "github".into(),
+            provider_user_id: "ext-1".into(),
+            access_token: active.access_token.unwrap(),
+            work_connection_id: None,
+            refresh_token: active.refresh_token.unwrap(),
+            expires_in: Some(3600),
+            created_at: NaiveDateTime::default(),
+            updated_at: NaiveDateTime::default(),
+        };
+        let opened = model_to_domain(&row).expect("open").expect("some");
+        assert_eq!(opened.access_token, acc_init);
+        assert_eq!(opened.refresh_token.as_deref(), Some(ref_init.as_str()));
+
+        let updated_tokens = ProviderTokens {
+            access_token: acc_next.clone(),
+            refresh_token: None,
+            expires_in: Some(900),
+        };
+        let updated = apply_sealed_tokens(row.clone(), "ext-2".into(), &updated_tokens, Some(900))
+            .expect("apply");
+        let mut next_row = row;
+        next_row.access_token = updated.access_token.unwrap();
+        next_row.refresh_token = updated.refresh_token.unwrap();
+        next_row.expires_in = Some(900);
+        let opened_next = model_to_domain(&next_row)
+            .expect("open next")
+            .expect("some");
+        assert_eq!(opened_next.access_token, acc_next);
+        assert!(opened_next.refresh_token.is_none());
+
+        next_row.access_token = None;
+        assert!(model_to_domain(&next_row).expect("none").is_none());
+    }
 
     #[test]
     fn sealed_token_roundtrips_and_rejects_tampering_or_malformed_ciphertext() {
