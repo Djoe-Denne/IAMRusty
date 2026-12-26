@@ -262,6 +262,39 @@ pub struct AttestedWorkload {
 /// Port verifying cluster `TokenReview` identity + single-use operator enrollment nonces.
 #[async_trait]
 pub trait WorkloadAttestor: Send + Sync {
+    /// Verify the projected SA token **before** querying downstream grant snapshots,
+    /// without consuming the operator nonce yet.
+    ///
+    /// Returns `Ok(Some(attested))` when token verification succeeded and the caller
+    /// should complete enrollment with [`Self::consume_nonce_only`]; returns `Ok(None)`
+    /// for legacy doubles that perform both checks in [`Self::verify_and_consume`].
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if the token is missing, malformed,
+    /// or fails cluster `TokenReview`.
+    async fn verify_token_only(
+        &self,
+        _attestation: &EnrollmentAttestation,
+    ) -> Result<Option<AttestedWorkload>, IdentityError> {
+        Ok(None)
+    }
+
+    /// Consume the single-use operator nonce after downstream snapshot generation is
+    /// known, reusing the already-verified `TokenReview` identity when supported.
+    ///
+    /// # Errors
+    /// Returns [`IdentityError::AttestationRejected`] if the nonce is unknown, expired,
+    /// mismatched, or replayed.
+    async fn consume_nonce_only(
+        &self,
+        binding: Uuid,
+        generation: i64,
+        attestation: &EnrollmentAttestation,
+    ) -> Result<AttestedWorkload, IdentityError> {
+        self.verify_and_consume(binding, generation, attestation)
+            .await
+    }
+
     /// Verify the projected SA token and atomically consume the operator nonce for `(binding, generation, pod_uid)`.
     ///
     /// # Errors

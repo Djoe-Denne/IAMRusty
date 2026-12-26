@@ -41,6 +41,7 @@ pub struct PaginationResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, validator::Validate)]
 #[serde(deny_unknown_fields)]
 pub struct PaginationRequest {
+    #[validate(range(max = 100, message = "Page must be at most 100"))]
     pub page: Option<u32>,
     pub page_size: Option<u32>,
     #[validate(length(max = 1024))]

@@ -1,6 +1,17 @@
 //! Compiled fail-closed security invariants shared across oodhive services.
 
+pub mod startup_policy;
+#[cfg(feature = "wif")]
+pub mod wif;
+
 use anyhow::{bail, ensure};
+
+#[cfg(feature = "http")]
+pub use startup_policy::TlsPolicyProfile;
+pub use startup_policy::{
+    classify_runtime, is_strict_production_runtime, RuleOutcome, RuntimeProfile, StartupChecklist,
+    StartupReport,
+};
 
 /// Return `true` when `RUN_ENV` is unset, empty, or anything outside explicit
 /// local development/test profiles (`development`, `dev`, `test`, `local`).
@@ -74,14 +85,29 @@ pub fn reject_placeholder_secret(
     Ok(())
 }
 
-/// Verify server TLS invariants before binding any listening socket.
+/// Verify server TLS invariants for a specific `RUN_ENV` and [`TlsPolicyProfile`].
 ///
-/// Forbids:
-/// - `tls_require_client_cert = true` when TLS is disabled.
-/// - `tls_require_client_cert = true` without a client CA bundle.
-/// - Plaintext dual-bind (`port != 0 && port != tls_port`) when
-///   `tls_require_client_cert = true`, preventing unauthenticated cleartext
-///   bypass alongside an mTLS listener.
+/// Evaluates `HARDENED-002` (TLS enabled + cert/key), `HARDENED-003` (mTLS
+/// client certificate & CA policy), and `HARDENED-004` (no plaintext dual-bind)
+/// via [`StartupChecklist`].
+///
+/// # Errors
+///
+/// Returns an error enumerating every failing TLS or anti-dual-bind invariant.
+#[cfg(feature = "http")]
+pub fn validate_server_tls_invariants_for_env(
+    config: &rustycog::config::ServerConfig,
+    run_env: Option<&str>,
+    profile: TlsPolicyProfile,
+) -> anyhow::Result<()> {
+    StartupChecklist::new("server", run_env)
+        .rule_server_tls(config, profile)
+        .enforce()?;
+    Ok(())
+}
+
+/// Verify server TLS invariants against the current process `RUN_ENV` using
+/// [`TlsPolicyProfile::MutualTls`] (fail-closed default for internal services).
 ///
 /// # Errors
 ///
@@ -90,22 +116,25 @@ pub fn reject_placeholder_secret(
 pub fn validate_server_tls_invariants(
     config: &rustycog::config::ServerConfig,
 ) -> anyhow::Result<()> {
-    if config.tls_require_client_cert {
-        ensure!(
-            config.tls_enabled,
-            "tls_require_client_cert requires tls_enabled = true (fail-closed)"
-        );
-        ensure!(
-            !config.tls_client_ca_path.trim().is_empty(),
-            "tls_require_client_cert requires tls_client_ca_path (fail-closed)"
-        );
-        let dual_bind = config.port != 0 && config.port != config.tls_port;
-        ensure!(
-            !dual_bind,
-            "tls_require_client_cert forbids plaintext dual-bind (set port = 0 or port == tls_port)"
-        );
-    }
-    Ok(())
+    let run_env = std::env::var("RUN_ENV").ok();
+    validate_server_tls_invariants_for_env(config, run_env.as_deref(), TlsPolicyProfile::MutualTls)
+}
+
+/// Serve a router only after enforcing [`StartupChecklist::rule_server_tls`]
+/// for an explicit [`TlsPolicyProfile`].
+///
+/// # Errors
+///
+/// Returns an error when TLS invariants fail or the underlying server fails to bind/serve.
+#[cfg(feature = "http")]
+pub async fn serve_hardened_router_with_profile(
+    app: axum::Router,
+    config: rustycog::config::ServerConfig,
+    profile: TlsPolicyProfile,
+) -> anyhow::Result<()> {
+    let run_env = std::env::var("RUN_ENV").ok();
+    validate_server_tls_invariants_for_env(&config, run_env.as_deref(), profile)?;
+    rustycog::http::serve_router(app, config).await
 }
 
 /// Serve a router only after enforcing [`validate_server_tls_invariants`].
@@ -122,8 +151,24 @@ pub async fn serve_hardened_router(
     app: axum::Router,
     config: rustycog::config::ServerConfig,
 ) -> anyhow::Result<()> {
-    validate_server_tls_invariants(&config)?;
-    rustycog::http::serve_router(app, config).await
+    serve_hardened_router_with_profile(app, config, TlsPolicyProfile::MutualTls).await
+}
+
+/// Start an SDK-owned HTTP/TLS server only after enforcing
+/// [`StartupChecklist::rule_server_tls`] for an explicit [`TlsPolicyProfile`].
+///
+/// # Errors
+///
+/// Returns an error when TLS invariants fail or listener startup fails.
+#[cfg(feature = "http")]
+pub async fn start_hardened_router_owned_with_profile(
+    app: axum::Router,
+    config: rustycog::config::ServerConfig,
+    profile: TlsPolicyProfile,
+) -> anyhow::Result<rustycog::http::OwnedHttpServer> {
+    let run_env = std::env::var("RUN_ENV").ok();
+    validate_server_tls_invariants_for_env(&config, run_env.as_deref(), profile)?;
+    rustycog::http::start_router_owned(app, config).await
 }
 
 /// Start an SDK-owned HTTP/TLS server only after enforcing
@@ -137,8 +182,7 @@ pub async fn start_hardened_router_owned(
     app: axum::Router,
     config: rustycog::config::ServerConfig,
 ) -> anyhow::Result<rustycog::http::OwnedHttpServer> {
-    validate_server_tls_invariants(&config)?;
-    rustycog::http::start_router_owned(app, config).await
+    start_hardened_router_owned_with_profile(app, config, TlsPolicyProfile::MutualTls).await
 }
 
 #[cfg(test)]
@@ -204,31 +248,65 @@ mod tests {
     #[cfg(feature = "http")]
     #[test]
     fn tls_invariants_forbid_plaintext_dual_bind_with_mandatory_mtls() {
-        use super::validate_server_tls_invariants;
+        use super::{validate_server_tls_invariants_for_env, TlsPolicyProfile};
         use rustycog::config::ServerConfig;
 
         let mut cfg = ServerConfig::default();
-        assert!(validate_server_tls_invariants(&cfg).is_ok());
+        assert!(validate_server_tls_invariants_for_env(
+            &cfg,
+            Some("test"),
+            TlsPolicyProfile::MutualTls
+        )
+        .is_ok());
+        assert!(validate_server_tls_invariants_for_env(
+            &cfg,
+            Some("production"),
+            TlsPolicyProfile::MutualTls
+        )
+        .is_err());
 
         cfg.tls_require_client_cert = true;
-        assert!(validate_server_tls_invariants(&cfg).is_err());
+        assert!(validate_server_tls_invariants_for_env(
+            &cfg,
+            Some("test"),
+            TlsPolicyProfile::MutualTls
+        )
+        .is_err());
 
         cfg.tls_enabled = true;
-        assert!(validate_server_tls_invariants(&cfg).is_err());
+        assert!(validate_server_tls_invariants_for_env(
+            &cfg,
+            Some("test"),
+            TlsPolicyProfile::MutualTls
+        )
+        .is_err());
 
         cfg.tls_client_ca_path = "/etc/certs/ca.crt".into();
+        cfg.tls_cert_path = "/etc/certs/srv.crt".into();
+        cfg.tls_key_path = "/etc/certs/srv.key".into();
         cfg.port = 8080;
         cfg.tls_port = 8443;
         assert!(
-            validate_server_tls_invariants(&cfg).is_err(),
+            validate_server_tls_invariants_for_env(&cfg, Some("test"), TlsPolicyProfile::MutualTls)
+                .is_err(),
             "dual-bind HTTP:8080 + mTLS:8443 must fail closed"
         );
 
         cfg.port = 0;
-        assert!(validate_server_tls_invariants(&cfg).is_ok());
+        assert!(validate_server_tls_invariants_for_env(
+            &cfg,
+            Some("production"),
+            TlsPolicyProfile::MutualTls
+        )
+        .is_ok());
 
         cfg.port = 8443;
-        assert!(validate_server_tls_invariants(&cfg).is_ok());
+        assert!(validate_server_tls_invariants_for_env(
+            &cfg,
+            Some("production"),
+            TlsPolicyProfile::MutualTls
+        )
+        .is_ok());
     }
 
     #[cfg(feature = "http")]

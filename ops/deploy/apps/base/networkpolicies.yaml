@@ -1,4 +1,4 @@
-# Default-deny + allow plugins → lazaret:8080 + DNS kube-system.
+# Default-deny + allow plugins → lazaret:8443 (TLS only; no plugin DNS egress).
 # aiforall-local : Calico v3.29.7 enforce ces NP (plus kindnet). Objets NP inchangés.
 # Fixture IT apparatus-p4-it reste séparée (tests/fixtures/kind intouchable).
 apiVersion: networking.k8s.io/v1
@@ -17,25 +17,13 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    - to:
-        - namespaceSelector:
-            matchLabels:
               kubernetes.io/metadata.name: aiforall-gateway
           podSelector:
             matchLabels:
               app.kubernetes.io/name: lazaret
       ports:
         - protocol: TCP
-          port: 8080
+          port: 8443
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -85,8 +73,6 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: apparatus-plugins
       ports:
-        - protocol: TCP
-          port: 8080
         - protocol: TCP
           port: 8443
 ---

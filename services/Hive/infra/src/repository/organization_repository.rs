@@ -7,9 +7,9 @@ use hive_domain::port::repository::{
 };
 use rustycog::core::error::DomainError;
 use sea_orm::{
-    prelude::Expr, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseConnection, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
-    QueryTrait,
+    prelude::Expr, sea_query::LikeExpr, ActiveModelTrait, ActiveValue, ColumnTrait, Condition,
+    ConnectionTrait, DatabaseConnection, EntityTrait, Order, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, QueryTrait,
 };
 use std::sync::Arc;
 use tracing::debug;
@@ -111,6 +111,20 @@ impl OrganizationReadRepositoryImpl {
 
         Ok(organization.map(OrganizationMapper::to_domain))
     }
+}
+
+fn escape_like_pattern(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 // A public organization matches once, independently of its number of members.
@@ -224,7 +238,8 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
                 .unwrap_or_default()
         );
 
-        let like_pattern = format!("%{name_pattern}%");
+        let escaped_pattern = escape_like_pattern(name_pattern);
+        let like_pattern = format!("%{escaped_pattern}%");
 
         // Filter public by default using settings JSON column
         let mut access_condition: Condition =
@@ -239,7 +254,8 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
                 .add(membership(principal.subject, &principal.issuer));
         }
 
-        let name_condition = organizations::Column::Name.like(&like_pattern);
+        let name_condition =
+            organizations::Column::Name.like(LikeExpr::new(like_pattern).escape('\\'));
 
         let full_condition = Condition::all().add(access_condition).add(name_condition);
 
@@ -460,7 +476,7 @@ impl OrganizationRepository for OrganizationRepositoryImpl {}
 
 #[cfg(test)]
 mod scoped_read_tests {
-    use super::OrganizationReadRepositoryImpl;
+    use super::{escape_like_pattern, OrganizationReadRepositoryImpl};
     use crate::repository::entity::organizations;
     use chrono::Utc;
     use hive_domain::port::repository::OrganizationReadRepository;
@@ -468,6 +484,86 @@ mod scoped_read_tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use uuid::Uuid;
+
+    #[test]
+    fn escape_like_pattern_neutralizes_wildcards_and_escape_char() {
+        assert_eq!(escape_like_pattern("acme"), "acme");
+        assert_eq!(escape_like_pattern(r"100%_test\org"), r"100\%\_test\\org");
+        assert_eq!(escape_like_pattern("%%%%"), r"\%\%\%\%");
+    }
+
+    #[tokio::test]
+    async fn search_by_name_emits_escaped_like_clause() -> Result<(), Box<dyn std::error::Error>> {
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([Vec::<organizations::Model>::new()])
+            .append_query_results([Vec::<organizations::Model>::new()])
+            .into_connection();
+        let repo = OrganizationReadRepositoryImpl::new(Arc::new(db.clone()));
+        let found = repo.search_by_name(None, r"100%_a\b", 0, 10).await?;
+        assert_eq!(found.first().map(|org| org.id), None);
+        let actor = rustycog::permission::PrincipalRef::new("https://iam.test", Uuid::new_v4())?;
+        let found_actor = repo.search_by_name(Some(actor), r"100%_a\b", 0, 10).await?;
+        assert_eq!(found_actor.first().map(|org| org.id), None);
+        let log = format!("{:?}", db.into_transaction_log());
+        assert!(log.contains("ESCAPE"), "{log}");
+        assert!(log.contains(r"%100\\%\\_a\\\\b%"), "{log}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn directory_policy_project_reads_batch_admits_local_and_skips_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::repository::work_administration::WriterAdministration;
+        use async_trait::async_trait;
+        use hive_application::organization_admission::{Operation, OrganizationBudget, Refusal};
+        use hive_application::usecase::directory_policy::DirectoryPolicy;
+        use rustycog::permission::{InMemoryPermissionChecker, PrincipalPolicy, PrincipalRef};
+
+        struct NoopBudget;
+        #[async_trait]
+        impl OrganizationBudget for NoopBudget {
+            async fn charge(&self, _: Uuid, _: Operation) -> Result<(), Refusal> {
+                Ok(())
+            }
+        }
+
+        let local_org = Uuid::from_u128(1);
+        let broken_org = Uuid::from_u128(2);
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![BTreeMap::from([
+                ("directory_managed".to_owned(), sea_orm::Value::from(false)),
+                ("enrollment_id".to_owned(), sea_orm::Value::Uuid(None)),
+                ("receipt".to_owned(), sea_orm::Value::String(None)),
+            ])]])
+            .append_query_errors([sea_orm::DbErr::Custom("unavailable".to_owned())])
+            .into_connection();
+        let budget = Arc::new(NoopBudget);
+        assert!(budget.charge(local_org, Operation::Read).await.is_ok());
+        let policy = DirectoryPolicy {
+            budget,
+            writer: Arc::new(WriterAdministration(Arc::new(db))),
+            peers: None,
+            uncached: Arc::new(InMemoryPermissionChecker::new()),
+            policy: Arc::new(PrincipalPolicy::new("https://iam.test", false)?),
+        };
+        let actor = PrincipalRef::new("https://iam.test", Uuid::new_v4())?;
+        let scope = policy
+            .project_reads_batch(&[local_org, broken_org, Uuid::nil()], &actor)
+            .await?;
+        assert!(scope.contains_key(&local_org));
+        assert!(!scope.contains_key(&broken_org));
+        let empty = policy.project_reads_batch(&[], &actor).await?;
+        assert_eq!(empty.keys().next(), None);
+        let bad_actor = PrincipalRef {
+            issuer: String::new(),
+            subject: Uuid::nil(),
+        };
+        assert!(policy
+            .project_reads_batch(&[local_org], &bad_actor)
+            .await
+            .is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn find_by_id_scopes_read_transaction_and_short_circuits_nil(

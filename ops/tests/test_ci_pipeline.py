@@ -828,24 +828,73 @@ class WorkflowTests(unittest.TestCase):
 
 class ReportTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for the credential bridge boundary")
-    def test_runtime_bridge_selects_v2_with_real_capabilities_even_without_inherited_flag(self):
+    def test_runtime_bridge_never_exports_token_when_daemon_unavailable(self):
         with tempfile.TemporaryDirectory() as temporary:
             env_file = Path(temporary) / "github-env"
+            env_file.write_text("", encoding="utf-8")
             token = "fixture-runtime-token-not-a-secret"
             environment = dict(os.environ, GITHUB_ENV=str(env_file),
+                               SCCACHE_BIN=str(Path(temporary) / "missing-sccache"),
                                ACTIONS_RESULTS_URL="https://results.example.invalid/",
                                ACTIONS_RUNTIME_TOKEN=token)
-            environment.pop("ACTIONS_CACHE_SERVICE_V2", None)
             result = subprocess.run(
                 [shutil.which("node"), str(ROOT / ".github/actions/export-cache-runtime/index.js")],
                 env=environment, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             exported = env_file.read_text()
-            self.assertRegex(exported, r"ACTIONS_CACHE_SERVICE_V2<<[^\n]+\ntrue\n")
-            self.assertIn("ACTIONS_RESULTS_URL", exported)
-            self.assertIn("ACTIONS_RUNTIME_TOKEN", exported)
+            self.assertNotIn("ACTIONS_RUNTIME_TOKEN", exported)
+            self.assertNotIn("ACTIONS_RESULTS_URL", exported)
+            self.assertIn("SCCACHE_GHA_ENABLED", exported)
+            self.assertIn("\nfalse\n", exported)
+            self.assertTrue(result.stdout.startswith(f"::add-mask::{token}\n"))
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("node"), "POSIX executable stub test")
+    def test_runtime_bridge_confines_token_to_sccache_daemon_posix(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            env_file = Path(temporary) / "github-env"
+            env_file.write_text("", encoding="utf-8")
+            captured = Path(temporary) / "daemon-env.json"
+            helper = Path(temporary) / "capture.js"
+            helper.write_text(
+                "const fs = require('node:fs');\n"
+                "fs.writeFileSync(process.env.CAPTURE_FILE, JSON.stringify({"
+                "args: process.argv.slice(2), "
+                "v2: process.env.ACTIONS_CACHE_SERVICE_V2, "
+                "url: process.env.ACTIONS_RESULTS_URL, "
+                "tok: process.env.ACTIONS_RUNTIME_TOKEN, "
+                "idle: process.env.SCCACHE_IDLE_TIMEOUT"
+                "}));\n",
+                encoding="utf-8",
+            )
+            stub = Path(temporary) / "fake-sccache.sh"
+            node = shutil.which("node")
+            stub.write_text(
+                f'#!/bin/sh\nexec "{node}" "{helper}" "$@"\n',
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            token = "fixture-runtime-token-not-a-secret"
+            environment = dict(os.environ, GITHUB_ENV=str(env_file),
+                               SCCACHE_BIN=str(stub),
+                               CAPTURE_FILE=str(captured),
+                               ACTIONS_RESULTS_URL="https://results.example.invalid/",
+                               ACTIONS_RUNTIME_TOKEN=token)
+            environment.pop("ACTIONS_CACHE_SERVICE_V2", None)
+            result = subprocess.run(
+                [node, str(ROOT / ".github/actions/export-cache-runtime/index.js")],
+                env=environment, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            exported = env_file.read_text()
+            self.assertNotIn("ACTIONS_RUNTIME_TOKEN", exported)
+            self.assertNotIn("ACTIONS_RESULTS_URL", exported)
             self.assertNotIn("SCCACHE_GHA_ENABLED", exported)
             self.assertEqual(result.stdout, f"::add-mask::{token}\n")
+            seen = json.loads(captured.read_text(encoding="utf-8"))
+            self.assertEqual(seen["args"], ["--start-server"])
+            self.assertEqual(seen["v2"], "true")
+            self.assertEqual(seen["url"], "https://results.example.invalid/")
+            self.assertEqual(seen["tok"], token)
+            self.assertEqual(seen["idle"], "0")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for the credential bridge boundary")
     def test_runtime_bridge_disables_remote_cache_without_credentials(self):

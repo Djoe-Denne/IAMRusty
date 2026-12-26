@@ -647,10 +647,13 @@ jobs:
             echo 'publish=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Download only the isolated public report from this run
-        if: ${{ steps.current.outputs.publish == 'true' }}
+        if: ${{ steps.current.outputs.publish == 'true' && needs.k6-e2e.outputs.report_artifact_id != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: k6-e2e-report-${{ github.run_id }}-${{ github.run_attempt }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.k6-e2e.outputs.report_artifact_id }}
+          digest-mismatch: error
           path: ${{ runner.temp }}/e2e-site
       - name: Check out Allure merge helper
         if: ${{ steps.current.outputs.publish == 'true' && needs.web-coverage-admission.result == 'success' }}

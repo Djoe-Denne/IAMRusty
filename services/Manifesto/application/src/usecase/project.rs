@@ -431,15 +431,12 @@ impl ProjectUseCaseImpl {
                 .organization_owners(filters, after)
                 .await?;
             let last = owners.len() < manifesto_domain::OWNER_BATCH;
-            for org in owners {
-                if after.is_some_and(|id| id >= org) {
-                    return Err(DomainError::internal_error("Invalid owner order").into());
-                }
-                after = Some(org);
-                // An unavailable or withdrawn organization contributes neither
-                // a project nor a count. Keep unrelated owners available.
-                if let Ok(Some(projects)) = directory.project_reads(org, actor).await {
-                    scope.insert(org, projects);
+            validate_owner_batch_order(&mut after, &owners)?;
+            if !owners.is_empty() {
+                // Resolve the entire owner batch in one round trip. An unavailable
+                // or withdrawn organization contributes neither a project nor a count.
+                if let Ok(batch_scope) = directory.project_reads_batch(&owners, actor).await {
+                    scope.extend(batch_scope);
                 }
             }
             if last {
@@ -1166,5 +1163,89 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             .persist_project_with_authz_events(project, vec![event.into()])
             .await?;
         Ok(Self::response(&resumed, content))
+    }
+}
+
+fn validate_owner_batch_order(
+    after: &mut Option<Uuid>,
+    owners: &[Uuid],
+) -> Result<(), ApplicationError> {
+    for &org in owners {
+        if after.is_some_and(|id| id >= org) {
+            return Err(DomainError::internal_error("Invalid owner order").into());
+        }
+        *after = Some(org);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod batch_directory_tests {
+    use super::validate_owner_batch_order;
+    use async_trait::async_trait;
+    use manifesto_domain::port::{DirectoryVerdict, OrganizationDirectory};
+    use rustycog::core::error::DomainError;
+    use rustycog::permission::{Permission, PrincipalRef};
+    use std::collections::BTreeSet;
+    use uuid::Uuid;
+
+    struct StubDirectory {
+        allowed: Uuid,
+        project: Uuid,
+        failing: Uuid,
+    }
+
+    #[async_trait]
+    impl OrganizationDirectory for StubDirectory {
+        async fn project_reads(
+            &self,
+            organization: Uuid,
+            _actor: &PrincipalRef,
+        ) -> Result<Option<BTreeSet<Uuid>>, DomainError> {
+            if organization == self.allowed {
+                Ok(Some(BTreeSet::from([self.project])))
+            } else if organization == self.failing {
+                Err(DomainError::internal_error("unavailable"))
+            } else {
+                Ok(None)
+            }
+        }
+
+        async fn decision(
+            &self,
+            _organization: Uuid,
+            _actor: &PrincipalRef,
+            _project: Option<Uuid>,
+            _action: Permission,
+        ) -> Result<DirectoryVerdict, DomainError> {
+            Ok(DirectoryVerdict::Independent)
+        }
+    }
+
+    #[tokio::test]
+    async fn default_project_reads_batch_preserves_admitted_and_skips_withdrawn_or_failing() {
+        let allowed = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let withdrawn = Uuid::new_v4();
+        let failing = Uuid::new_v4();
+        let actor = PrincipalRef::new("https://iam.test", Uuid::new_v4()).expect("actor");
+        let dir = StubDirectory {
+            allowed,
+            project,
+            failing,
+        };
+        let scope = dir
+            .project_reads_batch(&[allowed, withdrawn, failing], &actor)
+            .await
+            .expect("batch");
+        assert_eq!(scope.len(), 1);
+        assert_eq!(scope.get(&allowed), Some(&BTreeSet::from([project])));
+
+        let mut cursor = None;
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        assert!(validate_owner_batch_order(&mut cursor, &[a, b]).is_ok());
+        assert_eq!(cursor, Some(b));
+        assert!(validate_owner_batch_order(&mut cursor, &[a]).is_err());
     }
 }

@@ -812,7 +812,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(pages["needs"], ["e2e-pages-stage"])
         self.assertEqual(pages["permissions"], {"contents": "read", "actions": "read", "pages": "write", "id-token": "write"})
         self.assertEqual(pages["concurrency"], {"group": "e2e-github-pages", "cancel-in-progress": "false"})
-        self.assertEqual(stage["steps"][1]["with"]["name"], "k6-e2e-report-${{ github.run_id }}-${{ github.run_attempt }}")
+        self.assertEqual(stage["steps"][1]["with"]["artifact-ids"], "${{ needs.k6-e2e.outputs.report_artifact_id }}")
+        self.assertEqual(stage["steps"][1]["with"]["digest-mismatch"], "error")
         self.assertEqual(stage["outputs"]["artifact_id"], "${{ steps.stage.outputs.artifact_id }}")
         artifact_name = "github-pages-${{ github.run_id }}-${{ github.run_attempt }}"
         stage_upload = next(step for step in stage["steps"] if step.get("id") == "stage")

@@ -307,8 +307,21 @@ class FortressPolicyContractTests(unittest.TestCase):
         kyverno_docs = _load_yaml_docs("ops/deploy/production-images/kyverno-cosign-admission.yaml")
         pod_rule_names = {r["name"] for r in kyverno_docs[1]["spec"]["rules"]}
         self.assertIn("require-plugin-sandbox-runtimeclass", pod_rule_names)
-        subject = kyverno_docs[0]["spec"]["rules"][0]["verifyImages"][0]["attestors"][0]["entries"][0]["keyless"]["subject"]
-        workflow_name = subject.split(".github/workflows/")[1].split("@")[0]
+        keyless = kyverno_docs[0]["spec"]["rules"][0]["verifyImages"][0]["attestors"][0]["entries"][0]["keyless"]
+        subject = keyless["subjectRegExp"]
+        self.assertRegex(
+            "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/master",
+            subject,
+        )
+        self.assertRegex(
+            "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/tags/v1.2.3",
+            subject,
+        )
+        self.assertNotRegex(
+            "https://github.com/Djoe-Denne/IAMRusty/.github/workflows/release-images.yml@refs/heads/evil",
+            subject,
+        )
+        workflow_name = subject.replace("\\.", ".").split(".github/workflows/")[1].split("@")[0]
         wf_path = ROOT / ".github/workflows" / workflow_name
         self.assertTrue(wf_path.is_file())
         wf_text = wf_path.read_text(encoding="utf-8")

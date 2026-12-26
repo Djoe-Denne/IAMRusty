@@ -143,6 +143,9 @@ impl HttpRuntimeControl {
             // Identity::from_pem is rustls-specific. With reqwest's default
             // native-tls feature also enabled, backend selection is not implicit.
             .use_rustls_tls()
+            .no_proxy()
+            .https_only(true)
+            .tls_built_in_root_certs(false)
             .identity(identity)
             .add_root_certificate(server_ca)
             .redirect(reqwest::redirect::Policy::none())

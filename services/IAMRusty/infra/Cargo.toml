@@ -16,7 +16,7 @@ idp-connect-contract = { path = "../../../crates/idp-connect-contract" }
 delivery-envelope = { path = "../../../crates/delivery-envelope" }
 browser-session-proof = { path = "../../../crates/browser-session-proof", features = ["postgres-replay"] }
 readiness = { path = "../../../crates/readiness" }
-security-invariants = { workspace = true }
+security-invariants = { workspace = true, features = ["wif"] }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # ORM & PostgreSQL

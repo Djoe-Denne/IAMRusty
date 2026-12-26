@@ -110,6 +110,7 @@ pub struct OrganizationSearchRequest {
     pub page_size: Option<u32>,
 
     /// Organization listing and search use zero-based page numbers.
+    #[validate(range(max = 100, message = "Page must be at most 100"))]
     pub page: Option<u32>,
 
     #[validate(length(max = 256))]
@@ -201,5 +202,42 @@ impl Default for OrganizationSearchRequest {
             page: Some(0),
             role_filter: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod pagination_cap_tests {
+    use super::OrganizationSearchRequest;
+    use crate::dto::PaginationRequest;
+    use validator::Validate;
+
+    #[test]
+    fn search_and_list_requests_cap_page_at_100() {
+        let valid_search = OrganizationSearchRequest {
+            query: "acme".to_owned(),
+            page: Some(100),
+            page_size: Some(20),
+            role_filter: None,
+        };
+        assert!(valid_search.validate().is_ok());
+
+        let deep_search = OrganizationSearchRequest {
+            page: Some(101),
+            ..valid_search
+        };
+        assert!(deep_search.validate().is_err());
+
+        let valid_page = PaginationRequest {
+            page: Some(100),
+            page_size: Some(20),
+            cursor: None,
+        };
+        assert!(valid_page.validate().is_ok());
+
+        let deep_page = PaginationRequest {
+            page: Some(101),
+            ..valid_page
+        };
+        assert!(deep_page.validate().is_err());
     }
 }

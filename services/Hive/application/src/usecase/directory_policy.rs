@@ -490,6 +490,33 @@ impl DirectoryPolicy {
         Ok(project_reads(person.as_ref(), &rules))
     }
 
+    /// Resolve admitted project reads for a bounded batch of organizations in one call.
+    ///
+    /// Withdrawn or temporarily unavailable organizations are omitted fail-closed
+    /// while unrelated owners stay available.
+    ///
+    /// # Errors
+    /// Rejects an invalid actor principal.
+    pub async fn project_reads_batch(
+        &self,
+        organizations: &[Uuid],
+        actor: &PrincipalRef,
+    ) -> Result<std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>, Error> {
+        actor.validate().map_err(|_| Error::Denied)?;
+        let unique: std::collections::BTreeSet<Uuid> = organizations
+            .iter()
+            .copied()
+            .filter(|id| !id.is_nil())
+            .collect();
+        let mut scope = std::collections::BTreeMap::new();
+        for org in unique {
+            if let Ok(Some(projects)) = self.project_reads(org, actor).await {
+                scope.insert(org, projects);
+            }
+        }
+        Ok(scope)
+    }
+
     async fn current_access(
         &self,
         org: Uuid,

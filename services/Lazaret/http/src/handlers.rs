@@ -30,7 +30,7 @@ pub struct RegisterEnrollmentNonceRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EnrollRequest {
+pub struct EnrollRequest {
     csr_pem: String,
     instance: Uuid,
     binding: Uuid,
@@ -57,11 +57,8 @@ pub struct SessionResponse {
 /// `POST /enroll` — CSR from the workload, no IAM auth.
 pub async fn enroll(
     Extension(identity): Extension<Arc<IdentityService>>,
-    Json(raw): Json<serde_json::Value>,
+    Json(req): Json<EnrollRequest>,
 ) -> Result<Json<EnrollResponse>, IdentityHttpError> {
-    reject_private_key_fields(&raw)?;
-    let req: EnrollRequest = serde_json::from_value(raw)
-        .map_err(|_| IdentityHttpError::bad_request("invalid enroll body"))?;
     if req.csr_pem.len() > 16 * 1024 || req.release.len() > 256 {
         return Err(IdentityHttpError::bad_request("invalid enroll body"));
     }
@@ -128,20 +125,6 @@ pub async fn session(
         None => identity.issue_session(&cert).await?,
     };
     Ok(Json(SessionResponse { session_token }))
-}
-
-fn reject_private_key_fields(value: &serde_json::Value) -> Result<(), IdentityHttpError> {
-    let Some(obj) = value.as_object() else {
-        return Err(IdentityHttpError::bad_request("invalid enroll body"));
-    };
-    for key in obj.keys() {
-        if key.to_ascii_lowercase().contains("private") {
-            return Err(IdentityHttpError::from(
-                IdentityError::PrivateKeyNotAccepted,
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

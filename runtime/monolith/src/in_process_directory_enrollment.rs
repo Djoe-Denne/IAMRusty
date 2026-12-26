@@ -234,6 +234,28 @@ impl manifesto_setup::OrganizationDirectory for ProjectDirectory {
             })
     }
 
+    async fn project_reads_batch(
+        &self,
+        organizations: &[uuid::Uuid],
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<
+        std::collections::BTreeMap<uuid::Uuid, std::collections::BTreeSet<uuid::Uuid>>,
+        rustycog::core::error::DomainError,
+    > {
+        if organizations.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.0
+            .reads_batch(hive_setup::ProjectReadBatchQuery {
+                organizations: organizations.to_vec(),
+                actor: actor.clone(),
+            })
+            .await
+            .map_err(|_| {
+                rustycog::core::error::DomainError::internal_error("Directory decision unavailable")
+            })
+    }
+
     async fn decision(
         &self,
         organization: uuid::Uuid,
@@ -284,5 +306,31 @@ impl DirectoryClient for InProcessDirectory {
         serde_json::to_value(reply)
             .and_then(serde_json::from_value)
             .map_err(|_| EnrollmentError::Unavailable)
+    }
+}
+
+#[cfg(test)]
+mod project_directory_batch_tests {
+    use super::ProjectDirectory;
+    use manifesto_setup::OrganizationDirectory;
+    use rustycog::command::{CommandRegistry, GenericCommandService};
+    use rustycog::permission::PrincipalRef;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn project_directory_batch_short_circuits_empty_and_surfaces_unavailable_command() {
+        let commands = Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new())));
+        let dir = ProjectDirectory(hive_setup::ProjectAccess::new(commands));
+        let actor = PrincipalRef::new("https://iam.test", Uuid::new_v4()).expect("actor");
+        let empty = dir
+            .project_reads_batch(&[], &actor)
+            .await
+            .expect("empty batch");
+        assert_eq!(empty.keys().next(), None);
+        assert!(dir
+            .project_reads_batch(&[Uuid::new_v4()], &actor)
+            .await
+            .is_err());
     }
 }

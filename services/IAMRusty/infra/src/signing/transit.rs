@@ -22,6 +22,47 @@ pub(super) fn transport_constructions() -> usize {
     TRANSPORT_CONSTRUCTIONS.with(std::cell::Cell::get)
 }
 
+const MAX_TRANSIT_RESPONSE_BYTES: usize = 64 * 1024;
+
+fn validate_transit_base_url(base_url: &str, hardened: bool) -> Result<(), DomainError> {
+    let parsed = reqwest::Url::parse(base_url).map_err(|_| DomainError::InvalidToken)?;
+    let scheme_ok = match parsed.scheme() {
+        "https" => true,
+        "http" => !hardened,
+        _ => false,
+    };
+    if !scheme_ok
+        || !parsed.has_host()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(DomainError::InvalidToken);
+    }
+    Ok(())
+}
+
+async fn read_bounded_transit_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    label: &str,
+) -> Result<T, DomainError> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_TRANSIT_RESPONSE_BYTES as u64)
+    {
+        return Err(transit_error(label));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| transit_error(label))? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_TRANSIT_RESPONSE_BYTES {
+            return Err(transit_error(label));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| transit_error(label))
+}
+
 /// `OpenBao` / Vault Transit `POST /v1/transit/sign/{name}` adapter.
 ///
 /// Never uses Cosign/`apparatus-p4-cosign` paths. Credentials come from
@@ -71,6 +112,9 @@ impl TransitSigningProvider {
         #[cfg(test)]
         TRANSPORT_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
         Client::builder()
+            .no_proxy()
+            .min_tls_version(reqwest::tls::Version::TLS_1_2)
+            .connect_timeout(std::time::Duration::from_secs(5))
             .timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -98,15 +142,7 @@ impl TransitSigningProvider {
         iam_domain::entity::signing_key::require_transit_key_name(&key_name)?;
         iam_domain::entity::signing_key::require_transit_key_version(Some(key_version))?;
         let base_url = base_url.into();
-        let parsed = reqwest::Url::parse(&base_url).map_err(|_| DomainError::InvalidToken)?;
-        if !matches!(parsed.scheme(), "http" | "https")
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return Err(DomainError::InvalidToken);
-        }
+        validate_transit_base_url(&base_url, security_invariants::is_hardened_process_env())?;
         Ok(Self {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -296,9 +332,8 @@ impl TransitSigningProvider {
                 &format!("read key HTTP {status}"),
             ));
         }
-        let parsed: TransitReadKeyResponse = response.json().await.map_err(|_| {
-            DomainError::external_service_error("openbao_transit", "invalid key response")
-        })?;
+        let parsed: TransitReadKeyResponse =
+            read_bounded_transit_json(response, "invalid key response").await?;
         Ok(parsed.data)
     }
 
@@ -457,9 +492,8 @@ impl SigningProvider for TransitSigningProvider {
             ));
         }
 
-        let parsed: TransitSignResponse = response.json().await.map_err(|_| {
-            DomainError::external_service_error("openbao_transit", "invalid sign response")
-        })?;
+        let parsed: TransitSignResponse =
+            read_bounded_transit_json(response, "invalid sign response").await?;
 
         decode_signature(&parsed.data.signature, self.key_version)
     }
@@ -622,5 +656,42 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].url.path(), "/v1/transit/sign/org-key");
         assert!(destination.received_requests().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn transit_base_url_enforces_https_in_hardened_runtime() {
+        assert!(validate_transit_base_url("https://openbao.internal:8200", true).is_ok());
+        assert!(validate_transit_base_url("http://127.0.0.1:8200", true).is_err());
+        assert!(validate_transit_base_url("http://127.0.0.1:8200", false).is_ok());
+        assert!(
+            validate_transit_base_url("https://user:pass@openbao.internal:8200", false).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn read_key_rejects_responses_exceeding_64kib_cap() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/transit/keys/org-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b' '; 70 * 1024]))
+            .mount(&server)
+            .await;
+        let provider = TransitSigningProvider::new(
+            server.uri(),
+            "org-key",
+            1,
+            "unit-credential",
+            Arc::new(
+                crate::signing::StaticCredential::from_pair("unit-credential", "fixture-token")
+                    .unwrap(),
+            ),
+            None,
+        )
+        .unwrap();
+        assert!(provider.enrollment_public_key().await.is_err());
     }
 }

@@ -423,6 +423,22 @@ impl Application {
         )
     }
 
+    /// Build the unprefixed Manifesto router with `PeerSanGuard` wired on the
+    /// internal grant-snapshot endpoint whenever `server` enables TLS + client CA.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `MANIFESTO_GRANT_SNAPSHOT_PEER_SAN` is invalid.
+    pub fn router_for_server(&self, server: &ServerConfig) -> Result<Router, Error> {
+        build_server_router(
+            self.state.clone(),
+            self.grant_snapshot_extractor.clone(),
+            self.organization_budget.clone(),
+            self.readiness.clone(),
+            server,
+        )
+    }
+
     #[must_use]
     pub fn readiness(&self) -> Arc<ReadinessProbe> {
         self.readiness.clone()
@@ -1301,4 +1317,110 @@ fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
         role_permission_repo,
         pmrp_repo,
     )
+}
+
+fn build_server_router(
+    state: AppState,
+    grant_snapshot_extractor: Arc<UserIdExtractor>,
+    organization_budget: manifesto_application::organization_budget::SharedBudget,
+    readiness: Arc<ReadinessProbe>,
+    server: &ServerConfig,
+) -> Result<Router, Error> {
+    let peer_sans = manifesto_http_server::grant_snapshot_peer_sans(server)?;
+    Ok(attach_ready(
+        manifesto_http_server::create_router_with_snapshot_peers(
+            state,
+            grant_snapshot_extractor,
+            Arc::new(manifesto_http_server::RejectRuntimeServiceOrigin),
+            peer_sans.as_deref(),
+        )
+        .layer(axum::Extension(organization_budget)),
+        readiness,
+    ))
+}
+
+#[cfg(test)]
+mod server_router_tests {
+    use super::build_server_router;
+    use manifesto_application::organization_budget::{
+        Operation, OrganizationBudget, Refusal, Scope, SharedBudget,
+    };
+    use readiness::ReadinessProbe;
+    use rustycog::command::{CommandRegistry, GenericCommandService};
+    use rustycog::config::{AuthConfig, JwtAuthConfig, ServerConfig};
+    use rustycog::http::{AppState, UserIdExtractor};
+    use rustycog::permission::InMemoryPermissionChecker;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    struct NoopBudget;
+    impl OrganizationBudget for NoopBudget {
+        fn charge<'life0, 'async_trait>(
+            &'life0 self,
+            _scope: Scope,
+            _operation: Operation,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), Refusal>> + Send + 'async_trait>,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn build_server_router_succeeds_for_plain_and_tls_client_ca_servers() {
+        let extractor = UserIdExtractor::new(AuthConfig {
+            jwt: JwtAuthConfig {
+                hs256_secret: Some("0123456789abcdef0123456789abcdef".to_owned()),
+                platform_issuer: Some("https://iam.test".to_owned()),
+                allow_historical_platform_issuer: Some(false),
+                allowed_algorithms: vec!["HS256".to_owned()],
+                ..JwtAuthConfig::default()
+            },
+            ..AuthConfig::default()
+        })
+        .expect("extractor");
+        let snapshot_extractor = Arc::new(
+            UserIdExtractor::new(AuthConfig {
+                jwt: JwtAuthConfig {
+                    hs256_secret: Some("0123456789abcdef0123456789abcdef".to_owned()),
+                    platform_issuer: Some("https://iam.test".to_owned()),
+                    allow_historical_platform_issuer: Some(false),
+                    allowed_algorithms: vec!["HS256".to_owned()],
+                    ..JwtAuthConfig::default()
+                },
+                ..AuthConfig::default()
+            })
+            .expect("snapshot extractor"),
+        );
+        let state = AppState::new(
+            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+            extractor,
+            Arc::new(InMemoryPermissionChecker::new()),
+        );
+        let budget: SharedBudget = Arc::new(NoopBudget);
+        assert!(budget
+            .charge(Scope::Organization(Uuid::new_v4()), Operation::Read)
+            .await
+            .is_ok());
+        let probe = Arc::new(ReadinessProbe::new("manifesto-router-test"));
+
+        assert!(build_server_router(
+            state.clone(),
+            snapshot_extractor.clone(),
+            budget.clone(),
+            probe.clone(),
+            &ServerConfig::default(),
+        )
+        .is_ok());
+        let tls_server = ServerConfig {
+            tls_enabled: true,
+            tls_client_ca_path: "/certs/ca.crt".into(),
+            ..ServerConfig::default()
+        };
+        assert!(build_server_router(state, snapshot_extractor, budget, probe, &tls_server).is_ok());
+    }
 }

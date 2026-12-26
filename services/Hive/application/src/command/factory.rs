@@ -1,7 +1,7 @@
 use super::custody::{Administration, CustodyHandler, CustodyMapper, ProjectCommand};
 use super::directory::{
     DirectoryCommand, DirectoryHandler, DirectoryMapper, ResolveDirectoryAccess,
-    ResolveProjectReads,
+    ResolveProjectReads, ResolveProjectReadsBatch,
 };
 use super::work_connection::{
     AdministerWorkConnections, WorkAdministrationHandler, WorkAdministrationMapper,
@@ -116,6 +116,11 @@ impl HiveCommandRegistryFactory {
             )
             .register::<ResolveProjectReads, _>(
                 ResolveProjectReads::KEY.to_owned(),
+                Arc::new(DirectoryHandler(directory.clone())),
+                Arc::new(DirectoryMapper),
+            )
+            .register::<ResolveProjectReadsBatch, _>(
+                ResolveProjectReadsBatch::KEY.to_owned(),
                 Arc::new(DirectoryHandler(directory.clone())),
                 Arc::new(DirectoryMapper),
             )

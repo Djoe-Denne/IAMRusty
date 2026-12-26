@@ -292,6 +292,30 @@ impl OrganizationDirectory for HttpOrganizationDirectory {
         .transpose()
     }
 
+    async fn project_reads_batch(
+        &self,
+        organizations: &[Uuid],
+        actor: &PrincipalRef,
+    ) -> Result<std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>, DomainError>
+    {
+        if organizations.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        actor.validate().map_err(unavailable)?;
+        if organizations.len() > manifesto_domain::OWNER_BATCH
+            || organizations.iter().any(Uuid::is_nil)
+        {
+            return Err(unavailable(()));
+        }
+        let requested: std::collections::BTreeSet<Uuid> = organizations.iter().copied().collect();
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/hive/internal/directory/v1/project-reads-batch");
+        let input = serde_json::json!({"organizations": organizations, "actor": actor});
+        let raw: std::collections::BTreeMap<Uuid, Vec<Uuid>> =
+            self.resolve(endpoint, input, 256 * 1024).await?;
+        validate_batch_project_reads(&requested, raw)
+    }
+
     async fn decision(
         &self,
         organization: Uuid,
@@ -473,5 +497,53 @@ impl ProjectCustody for HttpProjectCustody {
             } if !record.is_nil() && id == record && kind == purpose => Ok(payload),
             _ => Err(unavailable(())),
         }
+    }
+}
+
+fn validate_batch_project_reads(
+    requested: &std::collections::BTreeSet<Uuid>,
+    raw: std::collections::BTreeMap<Uuid, Vec<Uuid>>,
+) -> Result<std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>, DomainError> {
+    let mut scope = std::collections::BTreeMap::new();
+    for (org, ids) in raw {
+        if !requested.contains(&org) || ids.len() > 1024 || ids.iter().any(Uuid::is_nil) {
+            return Err(unavailable(()));
+        }
+        scope.insert(org, ids.into_iter().collect());
+    }
+    Ok(scope)
+}
+
+#[cfg(test)]
+mod batch_validation_tests {
+    use super::validate_batch_project_reads;
+    use std::collections::{BTreeMap, BTreeSet};
+    use uuid::Uuid;
+
+    #[test]
+    fn batch_response_validation_rejects_unrequested_orgs_nil_ids_and_overflows() {
+        let org = Uuid::new_v4();
+        let proj = Uuid::new_v4();
+        let requested = BTreeSet::from([org]);
+
+        let valid = validate_batch_project_reads(&requested, BTreeMap::from([(org, vec![proj])]))
+            .expect("valid batch");
+        assert_eq!(valid.get(&org), Some(&BTreeSet::from([proj])));
+
+        assert!(validate_batch_project_reads(
+            &requested,
+            BTreeMap::from([(Uuid::new_v4(), vec![proj])])
+        )
+        .is_err());
+        assert!(validate_batch_project_reads(
+            &requested,
+            BTreeMap::from([(org, vec![Uuid::nil()])])
+        )
+        .is_err());
+        assert!(validate_batch_project_reads(
+            &requested,
+            BTreeMap::from([(org, (0..1025).map(|_| Uuid::new_v4()).collect())])
+        )
+        .is_err());
     }
 }

@@ -31,9 +31,11 @@ runs:
       shell: bash
       run: python3 -B ops/ci/compiler_cache.py install --directory "$RUNNER_TEMP/aiforall-sccache"
 
-    - name: Export scoped GitHub cache runtime credentials
-      uses: ./.github/actions/export-cache-runtime
-
-    - name: Verify the admitted compiler-cache executable before compilation
+    - name: Verify the admitted compiler-cache executable before starting daemon
       shell: bash
       run: python3 -B ops/ci/compiler_cache.py
+
+    - name: Start isolated sccache daemon with scoped GitHub cache credentials
+      uses: ./.github/actions/export-cache-runtime
+      env:
+        SCCACHE_BIN: ${{ runner.temp }}/aiforall-sccache/sccache

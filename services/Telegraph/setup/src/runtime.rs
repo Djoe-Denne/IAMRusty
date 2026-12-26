@@ -9,20 +9,37 @@ use tokio::time::{timeout_at, Instant};
 
 pub type BackgroundTask = JoinHandle<anyhow::Result<()>>;
 
-/// Start the shared standalone and monolith HTTP owner.
+/// Start the shared standalone and monolith HTTP owner with an explicit TLS policy profile.
 ///
 /// # Errors
 /// Returns listener or TLS startup failures from the SDK.
-pub async fn start_owned_http(
+pub async fn start_owned_http_with_profile(
     router: axum::Router,
     mut config: rustycog::config::ServerConfig,
+    profile: security_invariants::TlsPolicyProfile,
 ) -> anyhow::Result<rustycog::http::OwnedHttpServer> {
     // Preserve the legacy caller's cached port; SDK port 0 remains ephemeral.
     // In TLS mode port 0 still means no cleartext listener.
     if !config.tls_enabled && config.port == 0 {
         config.port = config.actual_port();
     }
-    security_invariants::start_hardened_router_owned(router, config).await
+    security_invariants::start_hardened_router_owned_with_profile(router, config, profile).await
+}
+
+/// Start the shared standalone and monolith HTTP owner.
+///
+/// # Errors
+/// Returns listener or TLS startup failures from the SDK.
+pub async fn start_owned_http(
+    router: axum::Router,
+    config: rustycog::config::ServerConfig,
+) -> anyhow::Result<rustycog::http::OwnedHttpServer> {
+    start_owned_http_with_profile(
+        router,
+        config,
+        security_invariants::TlsPolicyProfile::MutualTls,
+    )
+    .await
 }
 
 /// Abort every owned parent if the supervising future itself is cancelled.

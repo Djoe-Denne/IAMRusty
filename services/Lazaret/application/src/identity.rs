@@ -164,43 +164,67 @@ impl IdentityService {
         attestation: Option<&EnrollmentAttestation>,
     ) -> Result<IssuedCertificate, IdentityError> {
         reject_private_key_material(&command.csr_pem)?;
+        let preverified_attestation = if let Some(attestor) = &self.attestor {
+            let attestation = attestation.ok_or_else(|| {
+                IdentityError::AttestationRejected("missing workload enrollment attestation".into())
+            })?;
+            let verified = attestor.verify_token_only(attestation).await?;
+            Some((attestor, attestation, verified))
+        } else {
+            None
+        };
         if let Some(guard) = &self.legacy_admission {
             guard
                 .require_legacy_identity(&command.identity)
                 .await
                 .map_err(IdentityError::RuntimeGuard)?;
         }
+        let attested_mode = preverified_attestation.is_some();
+        let reject_identity = || {
+            if attested_mode {
+                IdentityError::AttestationRejected("workload identity rejected".into())
+            } else {
+                IdentityError::InvalidIdentity
+            }
+        };
         let snapshot = self
             .snapshots
             .fetch(command.project_id, command.identity.binding, None)
             .await
             .map_err(|error| match error {
-                GrantFetchError::NotFound => IdentityError::InvalidIdentity,
+                GrantFetchError::NotFound => reject_identity(),
                 GrantFetchError::Transport(_) => IdentityError::ConsultFailed,
             })?;
         if snapshot.component_id != command.identity.binding {
-            return Err(IdentityError::InvalidIdentity);
+            return Err(reject_identity());
         }
         match snapshot.digest.as_deref() {
             Some(expected_digest) if command.identity.release != expected_digest => {
-                return Err(IdentityError::InvalidIdentity);
+                return Err(reject_identity());
             }
             None if security_invariants::is_hardened_process_env() => {
-                return Err(IdentityError::InvalidIdentity);
+                return Err(reject_identity());
             }
             _ => {}
         }
-        if let Some(attestor) = &self.attestor {
-            let attestation = attestation.ok_or_else(|| {
-                IdentityError::AttestationRejected("missing workload enrollment attestation".into())
-            })?;
-            attestor
-                .verify_and_consume(
-                    snapshot.component_id,
-                    snapshot.desired_generation,
-                    attestation,
-                )
-                .await?;
+        if let Some((attestor, attestation, preverified)) = preverified_attestation {
+            if preverified.is_some() {
+                attestor
+                    .consume_nonce_only(
+                        snapshot.component_id,
+                        snapshot.desired_generation,
+                        attestation,
+                    )
+                    .await?;
+            } else {
+                attestor
+                    .verify_and_consume(
+                        snapshot.component_id,
+                        snapshot.desired_generation,
+                        attestation,
+                    )
+                    .await?;
+            }
         }
         let identity = WorkloadIdentity::try_new(
             command.identity.instance,
@@ -567,5 +591,148 @@ mod attestation_tests {
                 Err(IdentityError::InvalidIdentity)
             ));
         }
+    }
+
+    struct CountingSnapshots {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        binding: Uuid,
+    }
+
+    #[async_trait]
+    impl BindingGrantSnapshotPort for CountingSnapshots {
+        async fn fetch(
+            &self,
+            project_id: Uuid,
+            _component_id: Uuid,
+            _principal: Option<Uuid>,
+        ) -> Result<BindingGrantSnapshot, GrantFetchError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(BindingGrantSnapshot {
+                project_id,
+                component_id: self.binding,
+                project_status: "active".into(),
+                component_status: "active".into(),
+                source: "managed".into(),
+                digest: Some("sha256:expected".into()),
+                desired_generation: 2,
+                observed_generation: 2,
+                grant_revision: 1,
+                declared: vec![],
+                consents: vec![],
+                principal: None,
+            })
+        }
+    }
+
+    struct SplitAttestor {
+        token_ok: bool,
+    }
+
+    #[async_trait]
+    impl WorkloadAttestor for SplitAttestor {
+        async fn verify_token_only(
+            &self,
+            att: &EnrollmentAttestation,
+        ) -> Result<Option<AttestedWorkload>, IdentityError> {
+            if !self.token_ok {
+                return Err(IdentityError::AttestationRejected("bad token".into()));
+            }
+            Ok(Some(AttestedWorkload {
+                namespace: "apparatus-plugins".into(),
+                service_account: "runner".into(),
+                pod_uid: att.pod_uid,
+            }))
+        }
+        async fn consume_nonce_only(
+            &self,
+            _: Uuid,
+            _: i64,
+            att: &EnrollmentAttestation,
+        ) -> Result<AttestedWorkload, IdentityError> {
+            Ok(AttestedWorkload {
+                namespace: "apparatus-plugins".into(),
+                service_account: "runner".into(),
+                pod_uid: att.pod_uid,
+            })
+        }
+        async fn verify_and_consume(
+            &self,
+            _: Uuid,
+            _: i64,
+            _: &EnrollmentAttestation,
+        ) -> Result<AttestedWorkload, IdentityError> {
+            Err(IdentityError::AttestationRejected("unused".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn enroll_attested_verifies_token_before_fetching_snapshots_and_hides_oracle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let binding = Uuid::new_v4();
+        let svc = IdentityService::new(
+            Arc::new(StubCa),
+            Arc::new(StubSigner),
+            Arc::new(StubStore::default()),
+            Arc::new(CountingSnapshots {
+                calls: calls.clone(),
+                binding,
+            }),
+            5,
+            1,
+        )
+        .with_attestor(Arc::new(SplitAttestor { token_ok: false }));
+        let att = EnrollmentAttestation {
+            sa_token: "bad".into(),
+            operator_nonce: "nonce".into(),
+            pod_uid: Uuid::new_v4(),
+        };
+        let cmd = || {
+            Ok::<_, IdentityError>(EnrollCommand {
+                csr_pem: "CSR".into(),
+                identity: WorkloadIdentity::try_new(
+                    Uuid::new_v4(),
+                    binding,
+                    "sha256:wrong".into(),
+                    2,
+                    1,
+                )?,
+                project_id: Uuid::new_v4(),
+            })
+        };
+        assert!(matches!(
+            svc.enroll_attested(cmd()?, None).await,
+            Err(IdentityError::AttestationRejected(_))
+        ));
+        assert!(matches!(
+            svc.enroll_attested(cmd()?, Some(&att)).await,
+            Err(IdentityError::AttestationRejected(_))
+        ));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "unauthenticated/invalid attestation must never query Manifesto"
+        );
+
+        let ok_svc = IdentityService::new(
+            Arc::new(StubCa),
+            Arc::new(StubSigner),
+            Arc::new(StubStore::default()),
+            Arc::new(CountingSnapshots {
+                calls: calls.clone(),
+                binding,
+            }),
+            5,
+            1,
+        )
+        .with_attestor(Arc::new(SplitAttestor { token_ok: true }));
+        assert!(matches!(
+            ok_svc.enroll_attested(cmd()?, Some(&att)).await,
+            Err(IdentityError::AttestationRejected(_))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        Ok(())
     }
 }
