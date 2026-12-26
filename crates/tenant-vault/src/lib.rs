@@ -12,7 +12,11 @@ pub use eviction::{
     CustodyInvalidationEvent, DekEvictionBus, InvalidationReason, CUSTODY_INVALIDATION_CHANNEL,
 };
 pub use record::{BoundRecord, DataKey, RecordId, Sealed};
-pub use transaction::{set_project_scope, ScopedTenantTxn, ScopedUserTxn};
+pub use transaction::{
+    enforce_process_postgres_role, enforce_runtime_postgres_role, format_uuid_array,
+    inspect_postgres_role, set_org_scope, set_project_scope, set_rls_setting, PostgresRoleSecurity,
+    ScopedTenantTxn, ScopedUserTxn,
+};
 
 use std::marker::PhantomData;
 use uuid::Uuid;

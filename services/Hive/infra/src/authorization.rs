@@ -197,6 +197,13 @@ impl OrganizationProof for HiveAuthorizationAuthority {
         }
         let root = Root::Organization(question.organization);
         let txn = writer::snapshot(&self.db).await?;
+        if tenant_vault::set_org_scope(&txn, question.organization)
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(Error::Unavailable);
+        }
         let (stream, resource) = writer::versions(&txn, root, &Audience::All).await?;
         let (principal_head, level) = if let Some(ref who) = question.principal {
             who.checked()?;
@@ -251,6 +258,12 @@ impl PermissionAuthority for HiveAuthorizationAuthority {
         let txn = writer::snapshot(&self.db)
             .await
             .map_err(|_| DomainError::internal_error("authorization snapshot unavailable"))?;
+        if tenant_vault::set_org_scope(&txn, org).await.is_err() {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "authorization organization RLS scope unavailable",
+            ));
+        }
         let mut versions = Vec::with_capacity(required.len());
         for floor in required {
             let audience = match &floor.scope {

@@ -282,17 +282,8 @@ impl OrganizationMemberReadRepository for OrganizationMemberReadRepositoryImpl {
         organization_id: &Uuid,
         user_id: &Uuid,
     ) -> Result<Option<OrganizationMember>, DomainError> {
-        debug!(
-            "Finding organization member by org {} and user {}",
-            organization_id, user_id
-        );
-
-        Self::find_by_organization_and_user_with_connection(
-            self.db.as_ref(),
-            organization_id,
-            user_id,
-        )
-        .await
+        self.find_by_organization_and_user_scoped(organization_id, user_id)
+            .await
     }
 
     async fn find_by_organization_issuer_and_user(
@@ -301,18 +292,8 @@ impl OrganizationMemberReadRepository for OrganizationMemberReadRepositoryImpl {
         issuer: &str,
         user_id: &Uuid,
     ) -> Result<Option<OrganizationMember>, DomainError> {
-        debug!(
-            "Finding organization member by org {}, issuer {}, user {}",
-            organization_id, issuer, user_id
-        );
-
-        Self::find_by_organization_issuer_and_user_with_connection(
-            self.db.as_ref(),
-            organization_id,
-            issuer,
-            user_id,
-        )
-        .await
+        self.find_by_organization_issuer_and_user_scoped(organization_id, issuer, user_id)
+            .await
     }
 
     async fn find_by_organization(
@@ -321,25 +302,8 @@ impl OrganizationMemberReadRepository for OrganizationMemberReadRepositoryImpl {
         page: u32,
         page_size: u32,
     ) -> Result<Vec<OrganizationMember>, DomainError> {
-        debug!(
-            "Finding organization members by organization: {}",
-            organization_id
-        );
-
-        let members = OrganizationMembers::find()
-            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
-            .order_by(organization_members::Column::CreatedAt, Order::Desc)
-            .order_by(organization_members::Column::Id, Order::Asc)
-            .paginate(self.db.as_ref(), u64::from(page_size))
-            .fetch_page(u64::from(page))
+        self.find_by_organization_scoped(organization_id, page, page_size)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        let mut result = Vec::new();
-        for model in members {
-            result.push(OrganizationMemberMapper::to_domain(&model)?);
-        }
-        Ok(result)
     }
 
     async fn find_by_user(&self, user_id: &Uuid) -> Result<Vec<OrganizationMember>, DomainError> {
@@ -364,61 +328,20 @@ impl OrganizationMemberReadRepository for OrganizationMemberReadRepositoryImpl {
         organization_id: &Uuid,
         status: &MemberStatus,
     ) -> Result<Vec<OrganizationMember>, DomainError> {
-        debug!(
-            "Finding organization members by org {} and status {:?}",
-            organization_id, status
-        );
-
-        let status_str = match status {
-            MemberStatus::Pending => "pending",
-            MemberStatus::Active => "active",
-            MemberStatus::Suspended => "suspended",
-        };
-
-        let members = OrganizationMembers::find()
-            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
-            .filter(organization_members::Column::Status.eq(status_str))
-            .order_by(organization_members::Column::CreatedAt, Order::Desc)
-            .all(self.db.as_ref())
+        self.find_by_organization_and_status_scoped(organization_id, status)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        let mut result = Vec::new();
-        for model in members {
-            result.push(OrganizationMemberMapper::to_domain(&model)?);
-        }
-        Ok(result)
     }
 
     async fn count_by_organization(&self, organization_id: &Uuid) -> Result<i64, DomainError> {
-        debug!("Counting members in organization: {}", organization_id);
-
-        let count = OrganizationMembers::find()
-            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
-            .count(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        i64::try_from(count).map_err(|e| DomainError::internal_error(&e.to_string()))
+        self.count_by_organization_scoped(organization_id).await
     }
 
     async fn count_active_by_organization(
         &self,
         organization_id: &Uuid,
     ) -> Result<i64, DomainError> {
-        debug!(
-            "Counting active members in organization: {}",
-            organization_id
-        );
-
-        let count = OrganizationMembers::find()
-            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
-            .filter(organization_members::Column::Status.eq("active"))
-            .count(self.db.as_ref())
+        self.count_active_by_organization_scoped(organization_id)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        i64::try_from(count).map_err(|e| DomainError::internal_error(&e.to_string()))
     }
 
     async fn has_other_active_owner(
@@ -427,13 +350,199 @@ impl OrganizationMemberReadRepository for OrganizationMemberReadRepositoryImpl {
         excluded_user_id: &Uuid,
         excluded_issuer: &str,
     ) -> Result<bool, DomainError> {
-        Self::has_other_active_owner_with_connection(
-            self.db.as_ref(),
+        self.has_other_active_owner_scoped(organization_id, excluded_user_id, excluded_issuer)
+            .await
+    }
+}
+
+impl OrganizationMemberReadRepositoryImpl {
+    async fn find_by_organization_and_user_scoped(
+        &self,
+        organization_id: &Uuid,
+        user_id: &Uuid,
+    ) -> Result<Option<OrganizationMember>, DomainError> {
+        debug!(
+            "Finding organization member by org {} and user {}",
+            organization_id, user_id
+        );
+        if organization_id.is_nil() {
+            return Ok(None);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let found = Self::find_by_organization_and_user_with_connection(
+            scoped.transaction(),
+            organization_id,
+            user_id,
+        )
+        .await;
+        super::organization_repository::finish_org_txn(scoped, found).await
+    }
+
+    async fn find_by_organization_issuer_and_user_scoped(
+        &self,
+        organization_id: &Uuid,
+        issuer: &str,
+        user_id: &Uuid,
+    ) -> Result<Option<OrganizationMember>, DomainError> {
+        debug!(
+            "Finding organization member by org {}, issuer {}, user {}",
+            organization_id, issuer, user_id
+        );
+        if organization_id.is_nil() {
+            return Ok(None);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let found = Self::find_by_organization_issuer_and_user_with_connection(
+            scoped.transaction(),
+            organization_id,
+            issuer,
+            user_id,
+        )
+        .await;
+        super::organization_repository::finish_org_txn(scoped, found).await
+    }
+
+    async fn find_by_organization_scoped(
+        &self,
+        organization_id: &Uuid,
+        page: u32,
+        page_size: u32,
+    ) -> Result<Vec<OrganizationMember>, DomainError> {
+        debug!(
+            "Finding organization members by organization: {}",
+            organization_id
+        );
+        if organization_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let members = OrganizationMembers::find()
+            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
+            .order_by(organization_members::Column::CreatedAt, Order::Desc)
+            .order_by(organization_members::Column::Id, Order::Asc)
+            .paginate(scoped.transaction(), u64::from(page_size))
+            .fetch_page(u64::from(page))
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let members = super::organization_repository::finish_org_txn(scoped, members).await?;
+
+        let mut result = Vec::new();
+        for model in members {
+            result.push(OrganizationMemberMapper::to_domain(&model)?);
+        }
+        Ok(result)
+    }
+
+    async fn find_by_organization_and_status_scoped(
+        &self,
+        organization_id: &Uuid,
+        status: &MemberStatus,
+    ) -> Result<Vec<OrganizationMember>, DomainError> {
+        debug!(
+            "Finding organization members by org {} and status {:?}",
+            organization_id, status
+        );
+        if organization_id.is_nil() {
+            return Ok(Vec::new());
+        }
+
+        let status_str = match status {
+            MemberStatus::Pending => "pending",
+            MemberStatus::Active => "active",
+            MemberStatus::Suspended => "suspended",
+        };
+
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let members = OrganizationMembers::find()
+            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
+            .filter(organization_members::Column::Status.eq(status_str))
+            .order_by(organization_members::Column::CreatedAt, Order::Desc)
+            .all(scoped.transaction())
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let members = super::organization_repository::finish_org_txn(scoped, members).await?;
+
+        let mut result = Vec::new();
+        for model in members {
+            result.push(OrganizationMemberMapper::to_domain(&model)?);
+        }
+        Ok(result)
+    }
+
+    async fn count_by_organization_scoped(
+        &self,
+        organization_id: &Uuid,
+    ) -> Result<i64, DomainError> {
+        debug!("Counting members in organization: {}", organization_id);
+        if organization_id.is_nil() {
+            return Ok(0);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let count = OrganizationMembers::find()
+            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
+            .count(scoped.transaction())
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = super::organization_repository::finish_org_txn(scoped, count).await?;
+
+        i64::try_from(count).map_err(|e| DomainError::internal_error(&e.to_string()))
+    }
+
+    async fn count_active_by_organization_scoped(
+        &self,
+        organization_id: &Uuid,
+    ) -> Result<i64, DomainError> {
+        debug!(
+            "Counting active members in organization: {}",
+            organization_id
+        );
+        if organization_id.is_nil() {
+            return Ok(0);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let count = OrganizationMembers::find()
+            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
+            .filter(organization_members::Column::Status.eq("active"))
+            .count(scoped.transaction())
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = super::organization_repository::finish_org_txn(scoped, count).await?;
+
+        i64::try_from(count).map_err(|e| DomainError::internal_error(&e.to_string()))
+    }
+
+    async fn has_other_active_owner_scoped(
+        &self,
+        organization_id: &Uuid,
+        excluded_user_id: &Uuid,
+        excluded_issuer: &str,
+    ) -> Result<bool, DomainError> {
+        if organization_id.is_nil() {
+            return Ok(false);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let has_other = Self::has_other_active_owner_with_connection(
+            scoped.transaction(),
             *organization_id,
             *excluded_user_id,
             excluded_issuer,
         )
-        .await
+        .await;
+        super::organization_repository::finish_org_txn(scoped, has_other).await
     }
 }
 
@@ -535,32 +644,75 @@ impl OrganizationMemberWriteRepositoryImpl {
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
         Ok(())
     }
+    async fn is_member_scoped(
+        &self,
+        organization_id: &Uuid,
+        user_id: &Uuid,
+    ) -> Result<bool, DomainError> {
+        debug!(
+            "Checking if user {} is member of org {}",
+            user_id, organization_id
+        );
+        if organization_id.is_nil() {
+            return Ok(false);
+        }
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let count = OrganizationMembers::find()
+            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
+            .filter(organization_members::Column::UserId.eq(*user_id))
+            .count(scoped.transaction())
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = super::organization_repository::finish_org_txn(scoped, count).await?;
+
+        Ok(count > 0)
+    }
+
+    async fn save_scoped(
+        &self,
+        member: &OrganizationMember,
+    ) -> Result<OrganizationMember, DomainError> {
+        debug!(
+            "Saving organization member with user id: {:?} for org {}",
+            member.user_id, member.organization_id
+        );
+        let scoped = super::organization_repository::begin_org_read_txn(
+            self.db.as_ref(),
+            member.organization_id,
+        )
+        .await?;
+        let saved = Self::save_with_connection(scoped.transaction(), member).await;
+        super::organization_repository::finish_org_txn(scoped, saved).await
+    }
+
+    async fn delete_by_organization_scoped(
+        &self,
+        organization_id: &Uuid,
+    ) -> Result<(), DomainError> {
+        debug!(
+            "Deleting organization members by organization: {}",
+            organization_id
+        );
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let deleted =
+            Self::delete_by_organization_with_connection(scoped.transaction(), organization_id)
+                .await;
+        super::organization_repository::finish_org_txn(scoped, deleted).await
+    }
 }
 
 #[async_trait]
 impl OrganizationMemberWriteRepository for OrganizationMemberWriteRepositoryImpl {
     async fn is_member(&self, organization_id: &Uuid, user_id: &Uuid) -> Result<bool, DomainError> {
-        debug!(
-            "Checking if user {} is member of org {}",
-            user_id, organization_id
-        );
-
-        let count = OrganizationMembers::find()
-            .filter(organization_members::Column::OrganizationId.eq(*organization_id))
-            .filter(organization_members::Column::UserId.eq(*user_id))
-            .count(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        Ok(count > 0)
+        self.is_member_scoped(organization_id, user_id).await
     }
 
     async fn save(&self, member: &OrganizationMember) -> Result<OrganizationMember, DomainError> {
-        debug!(
-            "Saving organization member with user id: {:?} for org {}",
-            member.user_id, member.organization_id
-        );
-        Self::save_with_connection(self.db.as_ref(), member).await
+        self.save_scoped(member).await
     }
 
     async fn delete_by_id(&self, id: &Uuid) -> Result<(), DomainError> {
@@ -569,11 +721,7 @@ impl OrganizationMemberWriteRepository for OrganizationMemberWriteRepositoryImpl
     }
 
     async fn delete_by_organization(&self, organization_id: &Uuid) -> Result<(), DomainError> {
-        debug!(
-            "Deleting organization members by organization: {}",
-            organization_id
-        );
-        Self::delete_by_organization_with_connection(self.db.as_ref(), organization_id).await
+        self.delete_by_organization_scoped(organization_id).await
     }
 }
 
@@ -695,3 +843,148 @@ impl OrganizationMemberWriteRepository for OrganizationMemberRepositoryImpl {
 }
 
 impl OrganizationMemberRepository for OrganizationMemberRepositoryImpl {}
+
+#[cfg(test)]
+mod scoped_rls_tests {
+    use super::{
+        organization_members, OrganizationMemberReadRepositoryImpl,
+        OrganizationMemberWriteRepositoryImpl,
+    };
+    use chrono::Utc;
+    use hive_domain::entity::MemberStatus;
+    use hive_domain::port::repository::{
+        OrganizationMemberReadRepository, OrganizationMemberWriteRepository,
+    };
+    use sea_orm::{DbBackend, MockDatabase, MockExecResult};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn tenant_row(org: Uuid) -> Vec<BTreeMap<String, sea_orm::Value>> {
+        vec![BTreeMap::from([(
+            "tenant_scope".to_owned(),
+            sea_orm::Value::from(org.to_string()),
+        )])]
+    }
+
+    fn sample_member_row(org: Uuid, uid: Uuid, mid: Uuid) -> organization_members::Model {
+        let now = Utc::now();
+        organization_members::Model {
+            id: mid,
+            organization_id: org,
+            user_id: uid,
+            issuer: "https://iam.test".into(),
+            status: "active".into(),
+            invited_by_user_id: Some(uid),
+            invited_at: Some(now),
+            joined_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn member_read_repo_scopes_all_org_queries() -> Result<(), Box<dyn std::error::Error>> {
+        let (org, uid, mid) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let m_row = sample_member_row(org, uid, mid);
+        let cnt = vec![BTreeMap::from([(
+            "num_items".to_owned(),
+            sea_orm::Value::from(1_i64),
+        )])];
+        let one = vec![BTreeMap::from([(
+            "1".to_owned(),
+            sea_orm::Value::from(1_i32),
+        )])];
+        let read_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([tenant_row(org)])
+            .append_query_results([Vec::<organization_members::Model>::new()])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([Vec::<organization_members::Model>::new()])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([vec![m_row.clone()]])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([vec![m_row]])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([cnt.clone()])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([cnt])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([one])
+            .into_connection();
+        let r = OrganizationMemberReadRepositoryImpl::new(Arc::new(read_db));
+        assert!(r
+            .find_by_organization_and_user(&Uuid::nil(), &uid)
+            .await?
+            .is_none());
+        assert!(r.find_by_organization_and_user(&org, &uid).await?.is_none());
+        assert!(r
+            .find_by_organization_issuer_and_user(&Uuid::nil(), "https://iam.test", &uid)
+            .await?
+            .is_none());
+        assert!(r
+            .find_by_organization_issuer_and_user(&org, "https://iam.test", &uid)
+            .await?
+            .is_none());
+        assert!(matches!(
+            r.find_by_organization(&Uuid::nil(), 0, 10)
+                .await?
+                .as_slice(),
+            []
+        ));
+        assert_eq!(r.find_by_organization(&org, 0, 10).await?.len(), 1);
+        assert!(matches!(
+            r.find_by_organization_and_status(&Uuid::nil(), &MemberStatus::Active)
+                .await?
+                .as_slice(),
+            []
+        ));
+        assert_eq!(
+            r.find_by_organization_and_status(&org, &MemberStatus::Active)
+                .await?
+                .len(),
+            1
+        );
+        assert_eq!(r.count_by_organization(&Uuid::nil()).await?, 0);
+        assert_eq!(r.count_by_organization(&org).await?, 1);
+        assert_eq!(r.count_active_by_organization(&Uuid::nil()).await?, 0);
+        assert_eq!(r.count_active_by_organization(&org).await?, 1);
+        assert!(
+            !r.has_other_active_owner(&Uuid::nil(), &uid, "https://iam.test")
+                .await?
+        );
+        assert!(
+            r.has_other_active_owner(&org, &uid, "https://iam.test")
+                .await?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn member_write_repo_scopes_all_org_queries() -> Result<(), Box<dyn std::error::Error>> {
+        let (org, uid, mid) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let m_row = sample_member_row(org, uid, mid);
+        let cnt = vec![BTreeMap::from([(
+            "num_items".to_owned(),
+            sea_orm::Value::from(1_i64),
+        )])];
+        let domain = super::OrganizationMemberMapper::to_domain(&m_row)?;
+        let write_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([tenant_row(org)])
+            .append_query_results([cnt])
+            .append_query_results([tenant_row(org)])
+            .append_query_results([Vec::<organization_members::Model>::new()])
+            .append_query_results([vec![m_row]])
+            .append_query_results([tenant_row(org)])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .into_connection();
+        let w = OrganizationMemberWriteRepositoryImpl::new(Arc::new(write_db));
+        assert!(!w.is_member(&Uuid::nil(), &uid).await?);
+        assert!(w.is_member(&org, &uid).await?);
+        assert_eq!(w.save(&domain).await?.organization_id, org);
+        w.delete_by_organization(&org).await?;
+        Ok(())
+    }
+}

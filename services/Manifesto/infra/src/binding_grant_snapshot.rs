@@ -54,6 +54,35 @@ impl SqlBindingGrantSnapshotReader {
     pub fn new(db: impl Into<Arc<DatabaseConnection>>) -> Self {
         Self { db: db.into() }
     }
+
+    async fn load_scoped(
+        &self,
+        project_id: Uuid,
+        component_id: Uuid,
+        principal: Option<Uuid>,
+    ) -> Result<BindingGrantSnapshotResponse, ApplicationError> {
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| map_db_write(&error))?;
+        tenant_vault::set_project_scope(&txn, project_id)
+            .await
+            .map_err(|_| {
+                ApplicationError::Internal("failed to install project RLS scope".into())
+            })?;
+        let snapshot = load_snapshot(&txn, project_id, component_id, principal).await;
+        match snapshot {
+            Ok(snapshot) => {
+                txn.commit().await.map_err(|error| map_db_write(&error))?;
+                Ok(snapshot)
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                Err(err)
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -64,7 +93,7 @@ impl BindingGrantSnapshotReader for SqlBindingGrantSnapshotReader {
         component_id: Uuid,
         principal: Option<Uuid>,
     ) -> Result<BindingGrantSnapshotResponse, ApplicationError> {
-        load_snapshot(self.db.as_ref(), project_id, component_id, principal).await
+        self.load_scoped(project_id, component_id, principal).await
     }
 }
 
@@ -79,11 +108,8 @@ impl SqlBindingConsentWriter {
     pub fn new(db: impl Into<Arc<DatabaseConnection>>) -> Self {
         Self { db: db.into() }
     }
-}
 
-#[async_trait]
-impl BindingConsentWriter for SqlBindingConsentWriter {
-    async fn upsert(
+    async fn upsert_scoped(
         &self,
         project_id: Uuid,
         component_id: Uuid,
@@ -95,6 +121,11 @@ impl BindingConsentWriter for SqlBindingConsentWriter {
             .begin()
             .await
             .map_err(|error| map_db_write(&error))?;
+        tenant_vault::set_project_scope(&txn, project_id)
+            .await
+            .map_err(|_| {
+                ApplicationError::Internal("failed to install project RLS scope".into())
+            })?;
         // Same project -> domain binding -> runtime row lock order as component
         // mutations and begin-effect. Consent cannot acknowledge before fencing.
         crate::transaction::lock_project_row(&txn, project_id).await?;
@@ -144,6 +175,18 @@ impl BindingConsentWriter for SqlBindingConsentWriter {
         let snapshot = load_snapshot(&txn, project_id, component_id, None).await?;
         txn.commit().await.map_err(|error| map_db_write(&error))?;
         Ok(snapshot)
+    }
+}
+
+#[async_trait]
+impl BindingConsentWriter for SqlBindingConsentWriter {
+    async fn upsert(
+        &self,
+        project_id: Uuid,
+        component_id: Uuid,
+        request: &UpsertBindingConsentRequest,
+    ) -> Result<BindingGrantSnapshotResponse, ApplicationError> {
+        self.upsert_scoped(project_id, component_id, request).await
     }
 }
 
@@ -280,4 +323,94 @@ fn map_db(error: &DbErr) -> ApplicationError {
 
 fn map_db_write(error: &DbErr) -> ApplicationError {
     ApplicationError::Internal(format!("failed to write binding consent: {error}"))
+}
+
+#[cfg(test)]
+mod scoped_rls_tests {
+    use super::{SqlBindingConsentWriter, SqlBindingGrantSnapshotReader};
+    use manifesto_application::{
+        BindingConsentWriter, BindingGrantSnapshotReader, UpsertBindingConsentRequest,
+    };
+    use sea_orm::{DbBackend, MockDatabase};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn snapshot_reader_and_consent_writer_install_project_rls_scope() {
+        let project_id = Uuid::new_v4();
+        let component_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(project_id.to_string()),
+        )])];
+        let binding_row = BTreeMap::from([
+            (
+                "component_id".to_owned(),
+                sea_orm::Value::from(component_id),
+            ),
+            ("project_id".to_owned(), sea_orm::Value::from(project_id)),
+            (
+                "project_status".to_owned(),
+                sea_orm::Value::from("active".to_owned()),
+            ),
+            (
+                "component_status".to_owned(),
+                sea_orm::Value::from("active".to_owned()),
+            ),
+            (
+                "source".to_owned(),
+                sea_orm::Value::from("managed".to_owned()),
+            ),
+            (
+                "digest".to_owned(),
+                sea_orm::Value::from(Some("sha256:abc".to_owned())),
+            ),
+            ("desired_generation".to_owned(), sea_orm::Value::from(1_i64)),
+            (
+                "observed_generation".to_owned(),
+                sea_orm::Value::from(1_i64),
+            ),
+            ("grant_revision".to_owned(), sea_orm::Value::from(2_i64)),
+            (
+                "declared".to_owned(),
+                sea_orm::Value::from(serde_json::json!(["project.read"])),
+            ),
+        ]);
+        let read_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([scope.clone()])
+            .append_query_results([vec![binding_row]])
+            .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+            .append_query_results([vec![BTreeMap::from([(
+                "1".to_owned(),
+                sea_orm::Value::from(1_i32),
+            )])]])
+            .append_query_results([scope.clone()])
+            .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+            .into_connection();
+        let reader = SqlBindingGrantSnapshotReader::new(Arc::new(read_db));
+        let ok = reader
+            .load(project_id, component_id, Some(user_id))
+            .await
+            .unwrap();
+        assert_eq!(ok.project_id, project_id);
+        assert!(ok.principal.is_some_and(|p| p.active));
+        assert!(reader.load(project_id, component_id, None).await.is_err());
+
+        let write_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([scope])
+            .append_query_results([vec![BTreeMap::from([(
+                "id".to_owned(),
+                sea_orm::Value::from(project_id),
+            )])]])
+            .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+            .into_connection();
+        let writer = SqlBindingConsentWriter::new(Arc::new(write_db));
+        let req = UpsertBindingConsentRequest {
+            capability: "project.read".into(),
+            status: "consented".into(),
+        };
+        assert!(writer.upsert(project_id, component_id, &req).await.is_err());
+    }
 }

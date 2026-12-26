@@ -17,7 +17,10 @@ use rustycog::{
         SubjectKind,
     },
 };
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, Statement};
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, Statement,
+    TransactionTrait as _,
+};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, RwLock},
@@ -328,6 +331,21 @@ impl Change {
     }
 }
 
+fn decode_owner_org(row: &sea_orm::QueryResult) -> Result<Option<Uuid>, DomainError> {
+    let kind: String = row
+        .try_get("", "owner_type")
+        .map_err(|_| DomainError::internal_error("invalid owner_type"))?;
+    match kind.as_str() {
+        "organization" => {
+            Ok(Some(row.try_get("", "owner_id").map_err(|_| {
+                DomainError::internal_error("invalid owner_id")
+            })?))
+        }
+        "personal" => Ok(None),
+        _ => Err(DomainError::internal_error("unknown owner_type")),
+    }
+}
+
 /// Synchronous local parent map so steady-state cache hits perform zero SQL I/O.
 #[derive(Default)]
 pub struct ProjectHierarchyCache {
@@ -341,6 +359,126 @@ impl ProjectHierarchyCache {
         Self::default()
     }
 
+    async fn warm_project(
+        &self,
+        db: &DatabaseConnection,
+        project_id: Uuid,
+    ) -> Result<(), DomainError> {
+        if project_id.is_nil()
+            || self
+                .projects
+                .read()
+                .is_ok_and(|map| map.contains_key(&project_id))
+        {
+            return Ok(());
+        }
+        let txn =
+            crate::repository::project_repository::begin_project_read_txn(db, project_id).await?;
+        let row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT owner_type, owner_id FROM projects WHERE id=$1",
+                [project_id.into()],
+            ))
+            .await
+            .map_err(|_| DomainError::internal_error("project hierarchy lookup failed"));
+        let row = match row {
+            Ok(row) => {
+                txn.commit()
+                    .await
+                    .map_err(|_| DomainError::internal_error("project hierarchy commit failed"))?;
+                row
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                return Err(err);
+            }
+        };
+        if let Some(row) = row {
+            let org = decode_owner_org(&row)?;
+            if let Ok(mut map) = self.projects.write() {
+                map.insert(project_id, org);
+            }
+        }
+        Ok(())
+    }
+
+    async fn warm_component(
+        &self,
+        db: &DatabaseConnection,
+        component_id: Uuid,
+    ) -> Result<(), DomainError> {
+        if component_id.is_nil()
+            || self
+                .components
+                .read()
+                .is_ok_and(|map| map.contains_key(&component_id))
+        {
+            return Ok(());
+        }
+        let txn = db
+            .begin()
+            .await
+            .map_err(|_| DomainError::internal_error("component hierarchy txn failed"))?;
+        if tenant_vault::set_rls_setting(
+            &txn,
+            "app.current_component_id",
+            &component_id.to_string(),
+        )
+        .await
+        .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "component hierarchy RLS scope failed",
+            ));
+        }
+        let comp = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT project_id FROM project_components WHERE id=$1",
+                [component_id.into()],
+            ))
+            .await
+            .map_err(|_| DomainError::internal_error("component hierarchy lookup failed"))?;
+        let Some(comp) = comp else {
+            txn.commit()
+                .await
+                .map_err(|_| DomainError::internal_error("component hierarchy commit failed"))?;
+            return Ok(());
+        };
+        let project_id: Uuid = comp
+            .try_get("", "project_id")
+            .map_err(|_| DomainError::internal_error("invalid project_id"))?;
+        if tenant_vault::set_project_scope(&txn, project_id)
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "component project RLS scope failed",
+            ));
+        }
+        let row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT owner_type, owner_id FROM projects WHERE id=$1",
+                [project_id.into()],
+            ))
+            .await
+            .map_err(|_| DomainError::internal_error("component hierarchy lookup failed"))?;
+        txn.commit()
+            .await
+            .map_err(|_| DomainError::internal_error("component hierarchy commit failed"))?;
+        if let Some(row) = row {
+            let org = decode_owner_org(&row)?;
+            if let Ok(mut map) = self.components.write() {
+                map.insert(component_id, (project_id, org));
+            }
+        }
+        Ok(())
+    }
+
     /// Populate parent metadata only when a project or component is cold on this replica.
     ///
     /// # Errors
@@ -351,81 +489,8 @@ impl ProjectHierarchyCache {
         resource: ResourceRef,
     ) -> Result<(), DomainError> {
         match resource.object_type {
-            "project" => {
-                if self
-                    .projects
-                    .read()
-                    .is_ok_and(|map| map.contains_key(&resource.object_id))
-                {
-                    return Ok(());
-                }
-                let row = db
-                    .query_one_raw(Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "SELECT owner_type, owner_id FROM projects WHERE id=$1",
-                        [resource.object_id.into()],
-                    ))
-                    .await
-                    .map_err(|_| DomainError::internal_error("project hierarchy lookup failed"))?;
-                if let Some(row) = row {
-                    let kind: String = row
-                        .try_get("", "owner_type")
-                        .map_err(|_| DomainError::internal_error("invalid owner_type"))?;
-                    let org = match kind.as_str() {
-                        "organization" => Some(
-                            row.try_get("", "owner_id")
-                                .map_err(|_| DomainError::internal_error("invalid owner_id"))?,
-                        ),
-                        "personal" => None,
-                        _ => return Err(DomainError::internal_error("unknown owner_type")),
-                    };
-                    if let Ok(mut map) = self.projects.write() {
-                        map.insert(resource.object_id, org);
-                    }
-                }
-                Ok(())
-            }
-            "component" => {
-                if self
-                    .components
-                    .read()
-                    .is_ok_and(|map| map.contains_key(&resource.object_id))
-                {
-                    return Ok(());
-                }
-                let row = db
-                    .query_one_raw(Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "SELECT p.id AS project_id, p.owner_type, p.owner_id
-                         FROM project_components c JOIN projects p ON p.id=c.project_id
-                         WHERE c.id=$1",
-                        [resource.object_id.into()],
-                    ))
-                    .await
-                    .map_err(|_| {
-                        DomainError::internal_error("component hierarchy lookup failed")
-                    })?;
-                if let Some(row) = row {
-                    let project_id: Uuid = row
-                        .try_get("", "project_id")
-                        .map_err(|_| DomainError::internal_error("invalid project_id"))?;
-                    let kind: String = row
-                        .try_get("", "owner_type")
-                        .map_err(|_| DomainError::internal_error("invalid owner_type"))?;
-                    let org = match kind.as_str() {
-                        "organization" => Some(
-                            row.try_get("", "owner_id")
-                                .map_err(|_| DomainError::internal_error("invalid owner_id"))?,
-                        ),
-                        "personal" => None,
-                        _ => return Err(DomainError::internal_error("unknown owner_type")),
-                    };
-                    if let Ok(mut map) = self.components.write() {
-                        map.insert(resource.object_id, (project_id, org));
-                    }
-                }
-                Ok(())
-            }
+            "project" => self.warm_project(db, resource.object_id).await,
+            "component" => self.warm_component(db, resource.object_id).await,
             _ => Ok(()),
         }
     }
@@ -791,6 +856,15 @@ impl PermissionAuthority for ManifestoAuthorizationAuthority {
         let txn = writer::snapshot(&self.db)
             .await
             .map_err(|_| DomainError::internal_error("authorization snapshot unavailable"))?;
+        if tenant_vault::set_project_scope(&txn, project_id)
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "authorization project RLS scope unavailable",
+            ));
+        }
         let header = Header::read(&txn, project_id)
             .await
             .map_err(|_| DomainError::internal_error("project header unavailable"))?;

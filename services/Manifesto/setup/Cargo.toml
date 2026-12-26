@@ -20,6 +20,7 @@ manifesto-configuration = { path = "../configuration" }
 readiness = { path = "../../../crates/readiness" }
 authorization-journal = { path = "../../../crates/authorization-journal", features = ["writer", "private-http", "redis-wake"] }
 platform-user-auth = { path = "../../../crates/platform-user-auth" }
+tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # Database

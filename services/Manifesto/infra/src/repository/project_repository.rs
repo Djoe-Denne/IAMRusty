@@ -99,6 +99,114 @@ impl ProjectReadRepositoryImpl {
     pub const fn new(db: Arc<DatabaseConnection>) -> Self {
         Self { db }
     }
+
+    async fn find_by_id_scoped(&self, id: &Uuid) -> Result<Option<Project>, DomainError> {
+        debug!("Finding project by ID: {}", id);
+        if id.is_nil() {
+            return Ok(None);
+        }
+        let txn = begin_project_read_txn(self.db.as_ref(), *id).await?;
+        let project = Projects::find_by_id(*id)
+            .one(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        finish_rls_txn(txn, project)
+            .await?
+            .map(ProjectMapper::to_domain)
+            .transpose()
+    }
+
+    async fn find_by_owner_scoped(
+        &self,
+        owner_type: OwnerType,
+        owner_id: &Uuid,
+    ) -> Result<Vec<Project>, DomainError> {
+        debug!("Finding projects by owner: {} {}", owner_type, owner_id);
+        if owner_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let txn = begin_owner_read_txn(self.db.as_ref(), owner_type, *owner_id).await?;
+        let projects = Projects::find()
+            .filter(projects::Column::OwnerType.eq(owner_type.as_str()))
+            .filter(projects::Column::OwnerId.eq(*owner_id))
+            .order_by(projects::Column::CreatedAt, Order::Desc)
+            .all(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        finish_rls_txn(txn, projects)
+            .await?
+            .into_iter()
+            .map(ProjectMapper::to_domain)
+            .collect()
+    }
+
+    async fn organization_owners_scoped(
+        &self,
+        filters: &ProjectListFilters,
+        after: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError> {
+        let limit = i32::try_from(OWNER_BATCH)
+            .map_err(|_| DomainError::internal_error("invalid owner batch size"))?;
+        let rows = self
+            .db
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT owner_id FROM public.list_organization_project_owners($1, $2, $3, $4, $5)",
+                [
+                    after.into(),
+                    limit.into(),
+                    filters.owner_id.into(),
+                    filters.status.map(|s| s.as_str().to_owned()).into(),
+                    filters.search.clone().into(),
+                ],
+            ))
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        rows.into_iter()
+            .map(|row| {
+                row.try_get::<Uuid>("", "owner_id")
+                    .map_err(|e| DomainError::internal_error(&e.to_string()))
+            })
+            .collect()
+    }
+
+    async fn list_with_filters_scoped(
+        &self,
+        filters: ProjectListFilters,
+    ) -> Result<Vec<Project>, DomainError> {
+        debug!("Listing projects with filters");
+        let query = visible_projects(&filters)?;
+        let txn = begin_list_read_txn(self.db.as_ref(), &filters).await?;
+        let projects = query
+            .order_by(projects::Column::CreatedAt, Order::Desc)
+            .order_by(projects::Column::Id, Order::Asc)
+            .paginate(&txn, u64::from(filters.page_size))
+            .fetch_page(u64::from(filters.page))
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        finish_rls_txn(txn, projects)
+            .await?
+            .into_iter()
+            .map(ProjectMapper::to_domain)
+            .collect()
+    }
+
+    async fn count_with_filters_scoped(
+        &self,
+        filters: ProjectListFilters,
+    ) -> Result<i64, DomainError> {
+        debug!("Counting projects with filters");
+        let query = visible_projects(&filters)?;
+        let txn = begin_list_read_txn(self.db.as_ref(), &filters).await?;
+        let count = query
+            .count(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = finish_rls_txn(txn, count).await?;
+
+        i64::try_from(count)
+            .map_err(|_| DomainError::internal_error("project count does not fit in i64"))
+    }
 }
 
 fn public_live_condition() -> Condition {
@@ -234,6 +342,24 @@ pub(crate) async fn begin_project_read_txn(
     Ok(txn)
 }
 
+pub(crate) async fn finish_rls_txn<T>(
+    txn: sea_orm::DatabaseTransaction,
+    outcome: Result<T, DomainError>,
+) -> Result<T, DomainError> {
+    match outcome {
+        Ok(value) => {
+            txn.commit()
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = txn.rollback().await;
+            Err(err)
+        }
+    }
+}
+
 async fn begin_owner_read_txn(
     db: &DatabaseConnection,
     owner_type: OwnerType,
@@ -267,36 +393,90 @@ async fn begin_owner_read_txn(
     Ok(txn)
 }
 
+async fn begin_list_read_txn(
+    db: &DatabaseConnection,
+    filters: &ProjectListFilters,
+) -> Result<sea_orm::DatabaseTransaction, DomainError> {
+    let txn = db
+        .begin()
+        .await
+        .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+    let mut project_ids = Vec::new();
+    if let Some(user_id) = filters.viewer_user_id.filter(|id| !id.is_nil()) {
+        if tenant_vault::set_rls_setting(&txn, "app.current_user_id", &user_id.to_string())
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "Failed to install viewer RLS scope",
+            ));
+        }
+        let rows = project_members::Entity::find()
+            .select_only()
+            .column(project_members::Column::ProjectId)
+            .filter(project_members::Column::UserId.eq(user_id))
+            .filter(project_members::Column::RemovedAt.is_null())
+            .into_tuple::<Uuid>()
+            .all(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        match rows {
+            Ok(ids) => project_ids.extend(ids),
+            Err(err) => {
+                let _ = txn.rollback().await;
+                return Err(err);
+            }
+        }
+    }
+    let mut org_ids: Vec<Uuid> = filters
+        .org_viewer_ids
+        .iter()
+        .chain(filters.org_admin_ids.iter())
+        .copied()
+        .collect();
+    if filters.owner_type == Some(OwnerType::Organization) {
+        if let Some(owner_id) = filters.owner_id.filter(|id| !id.is_nil()) {
+            org_ids.push(owner_id);
+        }
+    }
+    if let Some(directory) = &filters.directory {
+        org_ids.extend(directory.keys().copied());
+        for ids in directory.values() {
+            project_ids.extend(ids.iter().copied());
+        }
+    }
+    if !org_ids.is_empty() {
+        let formatted = tenant_vault::format_uuid_array(&org_ids);
+        if tenant_vault::set_rls_setting(&txn, "app.current_org_ids", &formatted)
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "Failed to install org-list RLS scope",
+            ));
+        }
+    }
+    if !project_ids.is_empty() {
+        let formatted = tenant_vault::format_uuid_array(&project_ids);
+        if tenant_vault::set_rls_setting(&txn, "app.current_project_ids", &formatted)
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "Failed to install project-list RLS scope",
+            ));
+        }
+    }
+    Ok(txn)
+}
+
 #[async_trait]
 impl ProjectReadRepository for ProjectReadRepositoryImpl {
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<Project>, DomainError> {
-        debug!("Finding project by ID: {}", id);
-        if id.is_nil() {
-            return Ok(None);
-        }
-        let txn = begin_project_read_txn(self.db.as_ref(), *id).await?;
-        let project = Projects::find_by_id(*id)
-            .one(&txn)
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()));
-        match project {
-            Ok(Some(model)) => {
-                txn.commit()
-                    .await
-                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-                Ok(Some(ProjectMapper::to_domain(model)?))
-            }
-            Ok(None) => {
-                txn.commit()
-                    .await
-                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-                Ok(None)
-            }
-            Err(err) => {
-                let _ = txn.rollback().await;
-                Err(err)
-            }
-        }
+        self.find_by_id_scoped(id).await
     }
 
     async fn find_by_owner(
@@ -304,30 +484,7 @@ impl ProjectReadRepository for ProjectReadRepositoryImpl {
         owner_type: OwnerType,
         owner_id: &Uuid,
     ) -> Result<Vec<Project>, DomainError> {
-        debug!("Finding projects by owner: {} {}", owner_type, owner_id);
-        if owner_id.is_nil() {
-            return Ok(Vec::new());
-        }
-        let txn = begin_owner_read_txn(self.db.as_ref(), owner_type, *owner_id).await?;
-        let projects = Projects::find()
-            .filter(projects::Column::OwnerType.eq(owner_type.as_str()))
-            .filter(projects::Column::OwnerId.eq(*owner_id))
-            .order_by(projects::Column::CreatedAt, Order::Desc)
-            .all(&txn)
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()));
-        match projects {
-            Ok(rows) => {
-                txn.commit()
-                    .await
-                    .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-                rows.into_iter().map(ProjectMapper::to_domain).collect()
-            }
-            Err(err) => {
-                let _ = txn.rollback().await;
-                Err(err)
-            }
-        }
+        self.find_by_owner_scoped(owner_type, owner_id).await
     }
 
     async fn organization_owners(
@@ -335,38 +492,14 @@ impl ProjectReadRepository for ProjectReadRepositoryImpl {
         filters: &ProjectListFilters,
         after: Option<Uuid>,
     ) -> Result<Vec<Uuid>, DomainError> {
-        let mut query = Projects::find()
-            .select_only()
-            .column(projects::Column::OwnerId)
-            .distinct()
-            .filter(project_conditions(filters))
-            .filter(projects::Column::OwnerType.eq(OwnerType::Organization.as_str()));
-        if let Some(id) = after {
-            query = query.filter(projects::Column::OwnerId.gt(id));
-        }
-        query
-            .order_by(projects::Column::OwnerId, Order::Asc)
-            .limit(OWNER_BATCH as u64)
-            .into_tuple::<Uuid>()
-            .all(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))
+        self.organization_owners_scoped(filters, after).await
     }
 
     async fn list_with_filters(
         &self,
         filters: ProjectListFilters,
     ) -> Result<Vec<Project>, DomainError> {
-        debug!("Listing projects with filters");
-        let projects = visible_projects(&filters)?
-            .order_by(projects::Column::CreatedAt, Order::Desc)
-            .order_by(projects::Column::Id, Order::Asc)
-            .paginate(self.db.as_ref(), u64::from(filters.page_size))
-            .fetch_page(u64::from(filters.page))
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        projects.into_iter().map(ProjectMapper::to_domain).collect()
+        self.list_with_filters_scoped(filters).await
     }
 
     async fn count(&self) -> Result<i64, DomainError> {
@@ -382,15 +515,7 @@ impl ProjectReadRepository for ProjectReadRepositoryImpl {
     }
 
     async fn count_with_filters(&self, filters: ProjectListFilters) -> Result<i64, DomainError> {
-        debug!("Counting projects with filters");
-
-        let count = visible_projects(&filters)?
-            .count(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        i64::try_from(count)
-            .map_err(|_| DomainError::internal_error("project count does not fit in i64"))
+        self.count_with_filters_scoped(filters).await
     }
 }
 
@@ -493,30 +618,80 @@ impl ProjectWriteRepositoryImpl {
         }
         Ok(())
     }
+    async fn save_scoped(&self, project: &Project) -> Result<Project, DomainError> {
+        debug!("Saving project with ID: {}", project.id);
+        let txn =
+            begin_owner_read_txn(self.db.as_ref(), project.owner_type, project.owner_id).await?;
+        if tenant_vault::set_project_scope(&txn, project.id)
+            .await
+            .is_err()
+        {
+            let _ = txn.rollback().await;
+            return Err(DomainError::internal_error(
+                "Failed to install project RLS scope",
+            ));
+        }
+        let saved = Self::save_with_connection(&txn, project).await;
+        finish_rls_txn(txn, saved).await
+    }
+
+    async fn delete_by_id_scoped(&self, id: &Uuid) -> Result<(), DomainError> {
+        debug!("Deleting project by ID: {}", id);
+        if id.is_nil() {
+            return Err(DomainError::entity_not_found("Project", &id.to_string()));
+        }
+        let txn = begin_project_read_txn(self.db.as_ref(), *id).await?;
+        let deleted = async {
+            if let Some(model) = Projects::find_by_id(*id)
+                .one(&txn)
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))?
+            {
+                let key = if model.owner_type == OwnerType::Organization.as_str() {
+                    "app.current_org_id"
+                } else {
+                    "app.current_user_id"
+                };
+                tenant_vault::set_rls_setting(&txn, key, &model.owner_id.to_string())
+                    .await
+                    .map_err(|_| {
+                        DomainError::internal_error("Failed to install owner RLS scope")
+                    })?;
+            }
+            Self::delete_by_id_with_connection(&txn, id).await
+        }
+        .await;
+        finish_rls_txn(txn, deleted).await
+    }
+
+    async fn exists_by_id_scoped(&self, id: &Uuid) -> Result<bool, DomainError> {
+        debug!("Checking if project exists by ID: {}", id);
+        if id.is_nil() {
+            return Ok(false);
+        }
+        let txn = begin_project_read_txn(self.db.as_ref(), *id).await?;
+        let count = Projects::find_by_id(*id)
+            .count(&txn)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()));
+        let count = finish_rls_txn(txn, count).await?;
+
+        Ok(count > 0)
+    }
 }
 
 #[async_trait]
 impl ProjectWriteRepository for ProjectWriteRepositoryImpl {
     async fn save(&self, project: &Project) -> Result<Project, DomainError> {
-        debug!("Saving project with ID: {}", project.id);
-
-        Self::save_with_connection(self.db.as_ref(), project).await
+        self.save_scoped(project).await
     }
 
     async fn delete_by_id(&self, id: &Uuid) -> Result<(), DomainError> {
-        debug!("Deleting project by ID: {}", id);
-        Self::delete_by_id_with_connection(self.db.as_ref(), id).await
+        self.delete_by_id_scoped(id).await
     }
 
     async fn exists_by_id(&self, id: &Uuid) -> Result<bool, DomainError> {
-        debug!("Checking if project exists by ID: {}", id);
-
-        let count = Projects::find_by_id(*id)
-            .count(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        Ok(count > 0)
+        self.exists_by_id_scoped(id).await
     }
 }
 
@@ -694,5 +869,158 @@ mod scoped_read_tests {
             .await
             .is_err());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_count_and_owners_install_rls_scopes() -> Result<(), Box<dyn std::error::Error>> {
+        use manifesto_domain::port::ProjectListFilters;
+        use std::collections::{BTreeMap as StdMap, BTreeSet};
+
+        let viewer = Uuid::new_v4();
+        let org_id = Uuid::new_v4();
+        let proj_id = Uuid::new_v4();
+        let row = sample_row(proj_id, viewer);
+        let rls = |v: String| {
+            vec![BTreeMap::from([(
+                "rls_scope".to_owned(),
+                sea_orm::Value::from(v),
+            )])]
+        };
+        let mut dir = StdMap::new();
+        dir.insert(org_id, BTreeSet::from([proj_id]));
+        let filters = ProjectListFilters {
+            viewer_user_id: Some(viewer),
+            owner_type: Some(OwnerType::Organization),
+            owner_id: Some(org_id),
+            org_viewer_ids: vec![org_id],
+            org_admin_ids: vec![],
+            directory: Some(Arc::new(dir)),
+            page_size: 10,
+            ..ProjectListFilters::default()
+        };
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![BTreeMap::from([(
+                "owner_id".to_owned(),
+                sea_orm::Value::from(org_id),
+            )])]])
+            .append_query_results([rls(viewer.to_string())])
+            .append_query_results([vec![BTreeMap::from([(
+                "project_id".to_owned(),
+                sea_orm::Value::from(proj_id),
+            )])]])
+            .append_query_results([rls(format!("{{{org_id}}}"))])
+            .append_query_results([rls(format!("{{{proj_id}}}"))])
+            .append_query_results([vec![row]])
+            .append_query_results([rls(viewer.to_string())])
+            .append_query_results([Vec::<BTreeMap<String, sea_orm::Value>>::new()])
+            .append_query_results([rls(format!("{{{org_id}}}"))])
+            .append_query_results([rls(format!("{{{proj_id}}}"))])
+            .append_query_results([vec![BTreeMap::from([(
+                "num_items".to_owned(),
+                sea_orm::Value::from(1_i64),
+            )])]])
+            .into_connection();
+        let repo = ProjectReadRepositoryImpl::new(Arc::new(db));
+        assert_eq!(
+            repo.organization_owners(&filters, None).await?,
+            vec![org_id]
+        );
+        assert_eq!(repo.list_with_filters(filters.clone()).await?.len(), 1);
+        assert_eq!(repo.count_with_filters(filters).await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn project_write_repo_scopes_save_delete_and_exists(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::{ProjectMapper, ProjectWriteRepositoryImpl};
+        use manifesto_domain::port::ProjectWriteRepository;
+        use sea_orm::MockExecResult;
+
+        let proj_id = Uuid::new_v4();
+        let owner_id = Uuid::new_v4();
+        let row = sample_row(proj_id, owner_id);
+        let domain = ProjectMapper::to_domain(row.clone())?;
+        let owner_scope = vec![BTreeMap::from([(
+            "owner_scope".to_owned(),
+            sea_orm::Value::from(owner_id.to_string()),
+        )])];
+        let proj_scope = vec![BTreeMap::from([(
+            "project_scope".to_owned(),
+            sea_orm::Value::from(proj_id.to_string()),
+        )])];
+        let rls_owner = vec![BTreeMap::from([(
+            "rls_scope".to_owned(),
+            sea_orm::Value::from(owner_id.to_string()),
+        )])];
+        let cnt = vec![BTreeMap::from([(
+            "num_items".to_owned(),
+            sea_orm::Value::from(1_i64),
+        )])];
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([owner_scope])
+            .append_query_results([proj_scope.clone()])
+            .append_query_results([Vec::<projects::Model>::new()])
+            .append_query_results([vec![row.clone()]])
+            .append_query_results([proj_scope.clone()])
+            .append_query_results([vec![row]])
+            .append_query_results([rls_owner])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .append_query_results([proj_scope])
+            .append_query_results([cnt])
+            .into_connection();
+        let w = ProjectWriteRepositoryImpl::new(Arc::new(db));
+        assert_eq!(w.save(&domain).await?.id, proj_id);
+        assert!(w.delete_by_id(&Uuid::nil()).await.is_err());
+        w.delete_by_id(&proj_id).await?;
+        assert!(!w.exists_by_id(&Uuid::nil()).await?);
+        assert!(w.exists_by_id(&proj_id).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn begin_list_read_txn_fails_closed_on_rls_errors() {
+        use manifesto_domain::port::ProjectListFilters;
+
+        let viewer = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        let proj = Uuid::new_v4();
+        let rls = |v: String| {
+            vec![BTreeMap::from([(
+                "rls_scope".to_owned(),
+                sea_orm::Value::from(v),
+            )])]
+        };
+        let filters = ProjectListFilters {
+            viewer_user_id: Some(viewer),
+            org_viewer_ids: vec![org],
+            page_size: 10,
+            ..ProjectListFilters::default()
+        };
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_errors([DbErr::Custom("viewer scope fail".into())])
+            .append_query_results([rls(viewer.to_string())])
+            .append_query_errors([DbErr::Custom("members query fail".into())])
+            .append_query_results([rls(viewer.to_string())])
+            .append_query_results([vec![BTreeMap::from([(
+                "project_id".to_owned(),
+                sea_orm::Value::from(proj),
+            )])]])
+            .append_query_errors([DbErr::Custom("org scope fail".into())])
+            .append_query_results([rls(viewer.to_string())])
+            .append_query_results([vec![BTreeMap::from([(
+                "project_id".to_owned(),
+                sea_orm::Value::from(proj),
+            )])]])
+            .append_query_results([rls(format!("{{{org}}}"))])
+            .append_query_errors([DbErr::Custom("proj scope fail".into())])
+            .into_connection();
+        let repo = ProjectReadRepositoryImpl::new(Arc::new(db));
+        for _ in 0..4 {
+            assert!(repo.count_with_filters(filters.clone()).await.is_err());
+        }
     }
 }

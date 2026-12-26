@@ -249,7 +249,13 @@ impl MemberRoleWriteRepository for MemberRoleWriteRepositoryImpl {
             "Saving member role for member id: {:?} and org id: {:?}",
             member_role.member_id, member_role.organization_id
         );
-        Self::save_with_connection(self.db.as_ref(), member_role).await
+        let scoped = super::organization_repository::begin_org_read_txn(
+            self.db.as_ref(),
+            member_role.organization_id,
+        )
+        .await?;
+        let saved = Self::save_with_connection(scoped.transaction(), member_role).await;
+        super::organization_repository::finish_org_txn(scoped, saved).await
     }
 
     async fn delete_by_organization_member(&self, member_id: &Uuid) -> Result<(), DomainError> {
@@ -270,7 +276,13 @@ impl MemberRoleWriteRepository for MemberRoleWriteRepositoryImpl {
             "Deleting member roles by organization ID: {}",
             organization_id
         );
-        Self::delete_by_organization_with_connection(self.db.as_ref(), organization_id).await
+        let scoped =
+            super::organization_repository::begin_org_read_txn(self.db.as_ref(), *organization_id)
+                .await?;
+        let deleted =
+            Self::delete_by_organization_with_connection(scoped.transaction(), organization_id)
+                .await;
+        super::organization_repository::finish_org_txn(scoped, deleted).await
     }
 }
 
@@ -326,3 +338,60 @@ impl MemberRoleWriteRepository for MemberRoleRepositoryImpl {
 }
 
 impl MemberRoleRepository for MemberRoleRepositoryImpl {}
+
+#[cfg(test)]
+mod scoped_rls_tests {
+    use super::{
+        organization_member_role_permissions, role_permissions, MemberRoleWriteRepositoryImpl,
+    };
+    use chrono::Utc;
+    use hive_domain::port::repository::MemberRoleWriteRepository;
+    use sea_orm::{DbBackend, MockDatabase, MockExecResult};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn member_role_writes_scope_org_transactions() -> Result<(), Box<dyn std::error::Error>> {
+        let org = Uuid::new_v4();
+        let member_id = Uuid::new_v4();
+        let rp_id = Uuid::new_v4();
+        let link_id = Uuid::new_v4();
+        let now = Utc::now();
+        let rp_row = role_permissions::Model {
+            id: rp_id,
+            organization_id: org,
+            name: "org:admin".into(),
+            resource_id: "organization".into(),
+            permission_id: "admin".into(),
+            description: None,
+            created_at: now,
+        };
+        let mr_row = organization_member_role_permissions::Model {
+            id: link_id,
+            member_id,
+            role_permission_id: rp_id,
+            created_at: now,
+        };
+        let domain = super::MemberRoleMapper::to_domain(&mr_row, rp_row.clone())?;
+        let tenant = vec![BTreeMap::from([(
+            "tenant_scope".to_owned(),
+            sea_orm::Value::from(org.to_string()),
+        )])];
+        let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([tenant.clone()])
+            .append_query_results([Vec::<organization_member_role_permissions::Model>::new()])
+            .append_query_results([vec![rp_row]])
+            .append_query_results([vec![mr_row]])
+            .append_query_results([tenant])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .into_connection();
+        let w = MemberRoleWriteRepositoryImpl::new(Arc::new(db));
+        assert_eq!(w.save(&domain).await?.organization_id, org);
+        w.delete_by_organization(&org).await?;
+        Ok(())
+    }
+}

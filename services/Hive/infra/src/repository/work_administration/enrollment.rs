@@ -38,7 +38,13 @@ fn transcript(request: EnrollmentRequest, actor: &PrincipalRef) -> Vec<u8> {
 }
 
 impl WriterAdministration {
-    async fn enrollment_transaction(&self) -> Result<DatabaseTransaction, EnrollmentError> {
+    pub(super) async fn enrollment_transaction(
+        &self,
+        organization: Uuid,
+    ) -> Result<DatabaseTransaction, EnrollmentError> {
+        if organization.is_nil() {
+            return Err(EnrollmentError::Denied);
+        }
         let tx = self.0.begin().await.map_err(unavailable)?;
         tx.execute_unprepared(
             "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
@@ -46,6 +52,13 @@ impl WriterAdministration {
         )
         .await
         .map_err(unavailable)?;
+        if tenant_vault::set_org_scope(&tx, organization)
+            .await
+            .is_err()
+        {
+            let _ = tx.rollback().await;
+            return Err(EnrollmentError::Unavailable);
+        }
         Ok(tx)
     }
 
@@ -53,7 +66,7 @@ impl WriterAdministration {
         &self,
         organization: Uuid,
     ) -> Result<Option<EnrollmentReceipt>, EnrollmentError> {
-        let tx = self.enrollment_transaction().await?;
+        let tx = self.enrollment_transaction(organization).await?;
         // One writer snapshot is enough for a read. A concurrent exact close
         // is safe to replay; acknowledgement still takes the organization lock.
         let row = tx
@@ -99,7 +112,7 @@ impl DirectoryEnrollmentRepository for WriterAdministration {
         {
             return Err(EnrollmentError::Denied);
         }
-        let tx = self.enrollment_transaction().await?;
+        let tx = self.enrollment_transaction(request.organization_id).await?;
         let managed = lock_organization(&tx, request.organization_id).await?;
         lock_grant(&tx, request.organization_id, actor).await?;
         if request.expected_revision != 0 {
@@ -139,7 +152,7 @@ impl DirectoryEnrollmentRepository for WriterAdministration {
         &self,
         ack: IamFenceAcknowledgement,
     ) -> Result<EnrollmentReceipt, EnrollmentError> {
-        let tx = self.enrollment_transaction().await?;
+        let tx = self.enrollment_transaction(ack.organization_id).await?;
         let receipt = exact_pending(&tx, ack).await?;
         if receipt.phase == EnrollmentPhase::Reserved {
             persist_iam_ack(&tx, ack).await?;

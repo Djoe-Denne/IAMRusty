@@ -558,7 +558,7 @@ class Campaign:
         allowed = ("postgres", "openfga_dev", writer, writer + "_admission")
         if RECOVERY_ROLE in self.state.get("images", {}).get("roles", {}):
             allowed += (writer + "_manifesto", writer + "_work", writer + "_hive", writer + "_orion", writer + "_directory",
-                        writer + "_sentinel")
+                        writer + "_sentinel", writer + "_telegraph")
         require(database in allowed, "E2E_SQL_DATABASE")
         if record_stage:
             self.state["stage"] = "sql:" + database

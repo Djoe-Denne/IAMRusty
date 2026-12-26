@@ -9,7 +9,7 @@ use rustycog::core::error::DomainError;
 use sea_orm::{
     prelude::Expr, sea_query::LikeExpr, ActiveModelTrait, ActiveValue, ColumnTrait, Condition,
     ConnectionTrait, DatabaseConnection, EntityTrait, Order, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, QueryTrait,
+    QueryOrder, QuerySelect, QueryTrait, TransactionTrait as _,
 };
 use std::sync::Arc;
 use tracing::debug;
@@ -80,6 +80,42 @@ pub(crate) async fn begin_org_read_txn(
         .map_err(|_| DomainError::internal_error("Failed to open scoped read transaction"))
 }
 
+pub(crate) async fn finish_org_txn<T, A: tenant_vault::TenantAuthority>(
+    scoped: tenant_vault::ScopedTenantTxn<A>,
+    outcome: Result<T, DomainError>,
+) -> Result<T, DomainError> {
+    match outcome {
+        Ok(value) => {
+            scoped.commit().await.map_err(|_| {
+                DomainError::internal_error("Failed to commit scoped org transaction")
+            })?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = scoped.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+pub(crate) async fn finish_plain_txn<T>(
+    txn: sea_orm::DatabaseTransaction,
+    outcome: Result<T, DomainError>,
+) -> Result<T, DomainError> {
+    match outcome {
+        Ok(value) => {
+            txn.commit()
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = txn.rollback().await;
+            Err(err)
+        }
+    }
+}
+
 /// Read-only repository backed by a read connection
 #[derive(Clone)]
 pub struct OrganizationReadRepositoryImpl {
@@ -110,6 +146,144 @@ impl OrganizationReadRepositoryImpl {
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
 
         Ok(organization.map(OrganizationMapper::to_domain))
+    }
+
+    async fn find_by_owner_scoped(
+        &self,
+        owner_user_id: &Uuid,
+    ) -> Result<Vec<Organization>, DomainError> {
+        debug!("Finding organizations by owner: {}", owner_user_id);
+        if owner_user_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        let rows = async {
+            tenant_vault::set_rls_setting(&txn, "app.current_user_id", &owner_user_id.to_string())
+                .await
+                .map_err(|_| DomainError::internal_error("Failed to install owner RLS scope"))?;
+            Organizations::find()
+                .filter(organizations::Column::OwnerUserId.eq(*owner_user_id))
+                .order_by(organizations::Column::CreatedAt, Order::Desc)
+                .all(&txn)
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))
+        }
+        .await;
+        let organizations = finish_plain_txn(txn, rows).await?;
+
+        Ok(organizations
+            .into_iter()
+            .map(OrganizationMapper::to_domain)
+            .collect())
+    }
+
+    async fn find_by_user_membership_scoped(
+        &self,
+        user_id: &Uuid,
+        issuer: &str,
+        page: u32,
+        page_size: u32,
+    ) -> Result<Vec<Organization>, DomainError> {
+        debug!(
+            "Finding organizations by user membership: {} (page: {}, size: {})",
+            user_id, page, page_size
+        );
+        if user_id.is_nil() || issuer.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        let rows = async {
+            scope_user_member_orgs(&txn, *user_id, issuer).await?;
+            Organizations::find()
+                .filter(membership(*user_id, issuer))
+                .order_by(organizations::Column::CreatedAt, Order::Desc)
+                .order_by(organizations::Column::Id, Order::Asc)
+                .paginate(&txn, u64::from(page_size))
+                .fetch_page(u64::from(page))
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))
+        }
+        .await;
+        let organizations = finish_plain_txn(txn, rows).await?;
+
+        Ok(organizations
+            .into_iter()
+            .map(OrganizationMapper::to_domain)
+            .collect())
+    }
+
+    async fn search_by_name_scoped(
+        &self,
+        principal: Option<rustycog::permission::PrincipalRef>,
+        name_pattern: &str,
+        page: u32,
+        page_size: u32,
+    ) -> Result<Vec<Organization>, DomainError> {
+        debug!(
+            "Searching organizations by name pattern: {} (page: {}, size: {}) for user: {}",
+            name_pattern,
+            page,
+            page_size,
+            principal
+                .as_ref()
+                .map(|actor| actor.subject)
+                .unwrap_or_default()
+        );
+
+        let escaped_pattern = escape_like_pattern(name_pattern);
+        let like_pattern = format!("%{escaped_pattern}%");
+
+        // Filter public by default using settings JSON column
+        let mut access_condition: Condition =
+            Condition::all().add(Expr::cust("settings->>'visibility' = 'Public'"));
+
+        if let Some(ref actor) = principal {
+            actor
+                .validate()
+                .map_err(|_| DomainError::invalid_input("PRINCIPAL_INVALID"))?;
+            access_condition = Condition::any()
+                .add(access_condition)
+                .add(membership(actor.subject, &actor.issuer));
+        }
+
+        let name_condition =
+            organizations::Column::Name.like(LikeExpr::new(like_pattern).escape('\\'));
+
+        let full_condition = Condition::all().add(access_condition).add(name_condition);
+
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        let rows = async {
+            if let Some(ref actor) = principal {
+                scope_user_member_orgs(&txn, actor.subject, &actor.issuer).await?;
+            }
+            Organizations::find()
+                .filter(full_condition)
+                .order_by(organizations::Column::CreatedAt, Order::Desc)
+                .order_by(organizations::Column::Id, Order::Asc)
+                .paginate(&txn, u64::from(page_size))
+                .fetch_page(u64::from(page))
+                .await
+                .map_err(|e| DomainError::internal_error(&e.to_string()))
+        }
+        .await;
+        let organizations = finish_plain_txn(txn, rows).await?;
+
+        Ok(organizations
+            .into_iter()
+            .map(OrganizationMapper::to_domain)
+            .collect())
     }
 }
 
@@ -142,6 +316,36 @@ fn membership(user_id: Uuid, issuer: &str) -> Condition {
     )
 }
 
+async fn scope_user_member_orgs(
+    txn: &sea_orm::DatabaseTransaction,
+    user_id: Uuid,
+    issuer: &str,
+) -> Result<(), DomainError> {
+    tenant_vault::set_rls_setting(txn, "app.current_user_id", &user_id.to_string())
+        .await
+        .map_err(|_| DomainError::internal_error("Failed to install user RLS scope"))?;
+    tenant_vault::set_rls_setting(txn, "app.current_issuer", issuer)
+        .await
+        .map_err(|_| DomainError::internal_error("Failed to install issuer RLS scope"))?;
+    let org_ids: Vec<Uuid> = OrganizationMembers::find()
+        .filter(organization_members::Column::UserId.eq(user_id))
+        .filter(organization_members::Column::Issuer.eq(issuer))
+        .filter(Expr::cust("lower(organization_members.status) = 'active'"))
+        .select_only()
+        .column(organization_members::Column::OrganizationId)
+        .into_tuple::<Uuid>()
+        .all(txn)
+        .await
+        .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+    if !org_ids.is_empty() {
+        let formatted = tenant_vault::format_uuid_array(&org_ids);
+        tenant_vault::set_rls_setting(txn, "app.current_org_ids", &formatted)
+            .await
+            .map_err(|_| DomainError::internal_error("Failed to install org-list RLS scope"))?;
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<Organization>, DomainError> {
@@ -151,18 +355,7 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
         }
         let scoped = begin_org_read_txn(self.db.as_ref(), *id).await?;
         let found = Self::find_by_id_with_connection(scoped.transaction(), id).await;
-        match found {
-            Ok(org) => {
-                scoped.commit().await.map_err(|_| {
-                    DomainError::internal_error("Failed to finish scoped organization read")
-                })?;
-                Ok(org)
-            }
-            Err(err) => {
-                let _ = scoped.rollback().await;
-                Err(err)
-            }
-        }
+        finish_org_txn(scoped, found).await
     }
 
     async fn find_by_slug(&self, slug: &str) -> Result<Option<Organization>, DomainError> {
@@ -178,19 +371,7 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
     }
 
     async fn find_by_owner(&self, owner_user_id: &Uuid) -> Result<Vec<Organization>, DomainError> {
-        debug!("Finding organizations by owner: {}", owner_user_id);
-
-        let organizations = Organizations::find()
-            .filter(organizations::Column::OwnerUserId.eq(*owner_user_id))
-            .order_by(organizations::Column::CreatedAt, Order::Desc)
-            .all(self.db.as_ref())
-            .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        Ok(organizations
-            .into_iter()
-            .map(OrganizationMapper::to_domain)
-            .collect())
+        self.find_by_owner_scoped(owner_user_id).await
     }
 
     async fn find_by_user_membership(
@@ -200,24 +381,8 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
         page: u32,
         page_size: u32,
     ) -> Result<Vec<Organization>, DomainError> {
-        debug!(
-            "Finding organizations by user membership: {} (page: {}, size: {})",
-            user_id, page, page_size
-        );
-
-        let organizations = Organizations::find()
-            .filter(membership(*user_id, issuer))
-            .order_by(organizations::Column::CreatedAt, Order::Desc)
-            .order_by(organizations::Column::Id, Order::Asc)
-            .paginate(self.db.as_ref(), u64::from(page_size))
-            .fetch_page(u64::from(page))
+        self.find_by_user_membership_scoped(user_id, issuer, page, page_size)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        Ok(organizations
-            .into_iter()
-            .map(OrganizationMapper::to_domain)
-            .collect())
     }
 
     async fn search_by_name(
@@ -227,51 +392,8 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
         page: u32,
         page_size: u32,
     ) -> Result<Vec<Organization>, DomainError> {
-        debug!(
-            "Searching organizations by name pattern: {} (page: {}, size: {}) for user: {}",
-            name_pattern,
-            page,
-            page_size,
-            principal
-                .as_ref()
-                .map(|actor| actor.subject)
-                .unwrap_or_default()
-        );
-
-        let escaped_pattern = escape_like_pattern(name_pattern);
-        let like_pattern = format!("%{escaped_pattern}%");
-
-        // Filter public by default using settings JSON column
-        let mut access_condition: Condition =
-            Condition::all().add(Expr::cust("settings->>'visibility' = 'Public'"));
-
-        if let Some(principal) = principal {
-            principal
-                .validate()
-                .map_err(|_| DomainError::invalid_input("PRINCIPAL_INVALID"))?;
-            access_condition = Condition::any()
-                .add(access_condition)
-                .add(membership(principal.subject, &principal.issuer));
-        }
-
-        let name_condition =
-            organizations::Column::Name.like(LikeExpr::new(like_pattern).escape('\\'));
-
-        let full_condition = Condition::all().add(access_condition).add(name_condition);
-
-        let organizations = Organizations::find()
-            .filter(full_condition)
-            .order_by(organizations::Column::CreatedAt, Order::Desc)
-            .order_by(organizations::Column::Id, Order::Asc)
-            .paginate(self.db.as_ref(), u64::from(page_size))
-            .fetch_page(u64::from(page))
+        self.search_by_name_scoped(principal, name_pattern, page, page_size)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
-
-        Ok(organizations
-            .into_iter()
-            .map(OrganizationMapper::to_domain)
-            .collect())
     }
 
     async fn count(&self) -> Result<i64, DomainError> {
@@ -375,6 +497,19 @@ impl OrganizationWriteRepositoryImpl {
 
         Ok(())
     }
+    async fn save_scoped(&self, organization: &Organization) -> Result<Organization, DomainError> {
+        debug!("Saving organization with ID: {}", organization.id);
+        let scoped = begin_org_read_txn(self.db.as_ref(), organization.id).await?;
+        let saved = Self::save_with_connection(scoped.transaction(), organization).await;
+        finish_org_txn(scoped, saved).await
+    }
+
+    async fn delete_by_id_scoped(&self, id: &Uuid) -> Result<(), DomainError> {
+        debug!("Deleting organization by ID: {}", id);
+        let scoped = begin_org_read_txn(self.db.as_ref(), *id).await?;
+        let deleted = Self::delete_by_id_with_connection(scoped.transaction(), id).await;
+        finish_org_txn(scoped, deleted).await
+    }
 }
 
 #[async_trait]
@@ -385,13 +520,11 @@ impl OrganizationWriteRepository for OrganizationWriteRepositoryImpl {
     }
 
     async fn save(&self, organization: &Organization) -> Result<Organization, DomainError> {
-        debug!("Saving organization with ID: {}", organization.id);
-        Self::save_with_connection(self.db.as_ref(), organization).await
+        self.save_scoped(organization).await
     }
 
     async fn delete_by_id(&self, id: &Uuid) -> Result<(), DomainError> {
-        debug!("Deleting organization by ID: {}", id);
-        Self::delete_by_id_with_connection(self.db.as_ref(), id).await
+        self.delete_by_id_scoped(id).await
     }
 }
 
@@ -494,19 +627,38 @@ mod scoped_read_tests {
 
     #[tokio::test]
     async fn search_by_name_emits_escaped_like_clause() -> Result<(), Box<dyn std::error::Error>> {
+        let actor_id = Uuid::new_v4();
+        let actor = rustycog::permission::PrincipalRef::new("https://iam.test", actor_id)?;
+        let member_org = Uuid::new_v4();
         let db = MockDatabase::new(DbBackend::Postgres)
             .append_query_results([Vec::<organizations::Model>::new()])
+            .append_query_results([vec![BTreeMap::from([(
+                "rls_scope".to_owned(),
+                sea_orm::Value::from(actor_id.to_string()),
+            )])]])
+            .append_query_results([vec![BTreeMap::from([(
+                "rls_scope".to_owned(),
+                sea_orm::Value::from("https://iam.test".to_owned()),
+            )])]])
+            .append_query_results([vec![BTreeMap::from([(
+                "organization_id".to_owned(),
+                sea_orm::Value::from(member_org),
+            )])]])
+            .append_query_results([vec![BTreeMap::from([(
+                "rls_scope".to_owned(),
+                sea_orm::Value::from(format!("{{{member_org}}}")),
+            )])]])
             .append_query_results([Vec::<organizations::Model>::new()])
             .into_connection();
         let repo = OrganizationReadRepositoryImpl::new(Arc::new(db.clone()));
         let found = repo.search_by_name(None, r"100%_a\b", 0, 10).await?;
         assert_eq!(found.first().map(|org| org.id), None);
-        let actor = rustycog::permission::PrincipalRef::new("https://iam.test", Uuid::new_v4())?;
         let found_actor = repo.search_by_name(Some(actor), r"100%_a\b", 0, 10).await?;
         assert_eq!(found_actor.first().map(|org| org.id), None);
         let log = format!("{:?}", db.into_transaction_log());
         assert!(log.contains("ESCAPE"), "{log}");
         assert!(log.contains(r"%100\\%\\_a\\\\b%"), "{log}");
+        assert!(log.contains("app.current_org_ids"), "{log}");
         Ok(())
     }
 
@@ -530,11 +682,19 @@ mod scoped_read_tests {
         let local_org = Uuid::from_u128(1);
         let broken_org = Uuid::from_u128(2);
         let db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([vec![BTreeMap::from([(
+                "tenant_scope".to_owned(),
+                sea_orm::Value::from(local_org.to_string()),
+            )])]])
             .append_query_results([vec![BTreeMap::from([
                 ("directory_managed".to_owned(), sea_orm::Value::from(false)),
                 ("enrollment_id".to_owned(), sea_orm::Value::Uuid(None)),
                 ("receipt".to_owned(), sea_orm::Value::String(None)),
             ])]])
+            .append_query_results([vec![BTreeMap::from([(
+                "tenant_scope".to_owned(),
+                sea_orm::Value::from(broken_org.to_string()),
+            )])]])
             .append_query_errors([sea_orm::DbErr::Custom("unavailable".to_owned())])
             .into_connection();
         let budget = Arc::new(NoopBudget);
@@ -595,6 +755,96 @@ mod scoped_read_tests {
         assert!(repo.find_by_id(&Uuid::nil()).await?.is_none());
         let found = repo.find_by_id(&org_id).await?.map(|org| org.id);
         assert_eq!(found, Some(org_id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_membership_and_write_ops_install_rls_and_rollback_on_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::OrganizationWriteRepositoryImpl;
+        use hive_domain::port::repository::OrganizationWriteRepository;
+        use sea_orm::{DbErr, MockExecResult};
+
+        let org_id = Uuid::new_v4();
+        let owner_id = Uuid::new_v4();
+        let now = Utc::now();
+        let row = organizations::Model {
+            id: org_id,
+            name: "Acme".into(),
+            slug: "acme".into(),
+            description: None,
+            avatar_url: None,
+            owner_user_id: owner_id,
+            owner_issuer: Some("https://iam.test".into()),
+            settings: serde_json::json!({}),
+            signing_profile_id: None,
+            signing_status: Some("active".into()),
+            created_at: now,
+            updated_at: now,
+        };
+        let rls = |v: String| {
+            vec![BTreeMap::from([(
+                "rls_scope".to_owned(),
+                sea_orm::Value::from(v),
+            )])]
+        };
+        let tenant = vec![BTreeMap::from([(
+            "tenant_scope".to_owned(),
+            sea_orm::Value::from(org_id.to_string()),
+        )])];
+        let read_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([rls(owner_id.to_string())])
+            .append_query_results([vec![row.clone()]])
+            .append_query_results([rls(owner_id.to_string())])
+            .append_query_results([rls("https://iam.test".into())])
+            .append_query_results([vec![BTreeMap::from([(
+                "organization_id".to_owned(),
+                sea_orm::Value::from(org_id),
+            )])]])
+            .append_query_results([rls(format!("{{{org_id}}}"))])
+            .append_query_results([vec![row.clone()]])
+            .append_query_results([rls(owner_id.to_string())])
+            .append_query_errors([DbErr::Custom("owner fail".into())])
+            .into_connection();
+        let read_repo = OrganizationReadRepositoryImpl::new(Arc::new(read_db));
+        assert!(matches!(
+            read_repo.find_by_owner(&Uuid::nil()).await?.as_slice(),
+            []
+        ));
+        assert_eq!(read_repo.find_by_owner(&owner_id).await?.len(), 1);
+        assert!(matches!(
+            read_repo
+                .find_by_user_membership(&Uuid::nil(), "https://iam.test", 0, 10)
+                .await?
+                .as_slice(),
+            []
+        ));
+        assert_eq!(
+            read_repo
+                .find_by_user_membership(&owner_id, "https://iam.test", 0, 10)
+                .await?
+                .len(),
+            1
+        );
+        assert!(read_repo.find_by_owner(&owner_id).await.is_err());
+
+        let domain = super::OrganizationMapper::to_domain(row.clone());
+        let write_db = MockDatabase::new(DbBackend::Postgres)
+            .append_query_results([tenant.clone()])
+            .append_query_results([Vec::<organizations::Model>::new()])
+            .append_query_results([vec![row]])
+            .append_query_results([tenant.clone()])
+            .append_exec_results([MockExecResult {
+                last_insert_id: 0,
+                rows_affected: 1,
+            }])
+            .append_query_results([tenant])
+            .append_query_errors([DbErr::Custom("save fail".into())])
+            .into_connection();
+        let write_repo = OrganizationWriteRepositoryImpl::new(Arc::new(write_db));
+        assert_eq!(write_repo.save(&domain).await?.id, org_id);
+        write_repo.delete_by_id(&org_id).await?;
+        assert!(write_repo.save(&domain).await.is_err());
         Ok(())
     }
 }

@@ -298,19 +298,6 @@ impl HiveOutboxUnitOfWorkImpl {
         })
     }
 
-    async fn finish_and_wake<T>(
-        &self,
-        txn: DatabaseTransaction,
-        result: Result<T, ApplicationError>,
-    ) -> Result<T, ApplicationError> {
-        let out = Self::finish(txn, result).await?;
-        if let Some(wake) = &self.wake {
-            wake.signal_and_await_local(std::time::Duration::from_millis(50))
-                .await;
-        }
-        Ok(out)
-    }
-
     async fn finish_scoped_and_wake<A, T>(
         &self,
         scoped: tenant_vault::ScopedTenantTxn<A>,
@@ -1196,7 +1183,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         })?;
         let digest = OrganizationInvitation::digest(token);
         let preflight =
-            invitation::Snapshot::read(self.db.get_write_connection().as_ref(), &digest, false)
+            invitation::Snapshot::read_preflight(self.db.get_write_connection().as_ref(), &digest)
                 .await?;
         // External checks and Redis budget finish before beginning the write transaction.
         let deadline =

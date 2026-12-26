@@ -456,6 +456,14 @@ async fn setup_database(config: &AppConfig) -> Result<DbConnectionPool, Error> {
 
     // Setup database connection pool
     let db_pool = DbConnectionPool::new(&config.database).await?;
+    let read_conn =
+        (!config.database.read_replicas.is_empty()).then(|| db_pool.get_read_connection());
+    tenant_vault::enforce_process_postgres_role(
+        "hive",
+        db_pool.get_write_connection().as_ref(),
+        read_conn.as_deref(),
+    )
+    .await?;
     tracing::info!(
         "Database connection pool initialized with {} read replicas",
         if config.database.read_replicas.is_empty() {

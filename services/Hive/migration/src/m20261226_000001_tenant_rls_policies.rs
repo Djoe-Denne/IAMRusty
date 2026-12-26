@@ -7,25 +7,69 @@ const RLS_SQL: &str = "
 ALTER TABLE IF EXISTS organizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS organizations FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS organizations_tenant_isolation ON organizations;
-CREATE POLICY organizations_tenant_isolation ON organizations
+DROP POLICY IF EXISTS organizations_tenant_select ON organizations;
+DROP POLICY IF EXISTS organizations_tenant_insert ON organizations;
+DROP POLICY IF EXISTS organizations_tenant_update ON organizations;
+DROP POLICY IF EXISTS organizations_tenant_delete ON organizations;
+CREATE POLICY organizations_tenant_select ON organizations FOR SELECT
+    USING (
+        id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR id = ANY(COALESCE(NULLIF(current_setting('app.current_org_ids', true), '')::uuid[], ARRAY[]::uuid[]))
+        OR owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+        OR settings->>'visibility' = 'Public'
+    );
+CREATE POLICY organizations_tenant_insert ON organizations FOR INSERT
+    WITH CHECK (id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE POLICY organizations_tenant_update ON organizations FOR UPDATE
     USING (id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE POLICY organizations_tenant_delete ON organizations FOR DELETE
+    USING (id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
 ALTER TABLE IF EXISTS organization_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS organization_members FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS organization_members_tenant_isolation ON organization_members;
-CREATE POLICY organization_members_tenant_isolation ON organization_members
+DROP POLICY IF EXISTS organization_members_tenant_select ON organization_members;
+DROP POLICY IF EXISTS organization_members_tenant_insert ON organization_members;
+DROP POLICY IF EXISTS organization_members_tenant_update ON organization_members;
+DROP POLICY IF EXISTS organization_members_tenant_delete ON organization_members;
+CREATE POLICY organization_members_tenant_select ON organization_members FOR SELECT
+    USING (
+        organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+    );
+CREATE POLICY organization_members_tenant_insert ON organization_members FOR INSERT
+    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE POLICY organization_members_tenant_update ON organization_members FOR UPDATE
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE POLICY organization_members_tenant_delete ON organization_members FOR DELETE
+    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 CREATE INDEX IF NOT EXISTS idx_organization_members_org_id_id
     ON organization_members (organization_id, id);
 
 ALTER TABLE IF EXISTS organization_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS organization_invitations FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS organization_invitations_tenant_isolation ON organization_invitations;
-CREATE POLICY organization_invitations_tenant_isolation ON organization_invitations
+DROP POLICY IF EXISTS organization_invitations_tenant_select ON organization_invitations;
+DROP POLICY IF EXISTS organization_invitations_tenant_insert ON organization_invitations;
+DROP POLICY IF EXISTS organization_invitations_tenant_update ON organization_invitations;
+DROP POLICY IF EXISTS organization_invitations_tenant_delete ON organization_invitations;
+CREATE POLICY organization_invitations_tenant_select ON organization_invitations FOR SELECT
+    USING (
+        organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR token_digest = NULLIF(current_setting('app.current_invitation_token_digest', true), '')
+    );
+CREATE POLICY organization_invitations_tenant_insert ON organization_invitations FOR INSERT
+    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE POLICY organization_invitations_tenant_update ON organization_invitations FOR UPDATE
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE POLICY organization_invitations_tenant_delete ON organization_invitations FOR DELETE
+    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 CREATE INDEX IF NOT EXISTS idx_organization_invitations_org_id_id
     ON organization_invitations (organization_id, id);
 

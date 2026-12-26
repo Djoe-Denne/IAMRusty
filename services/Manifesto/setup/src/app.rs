@@ -1074,6 +1074,14 @@ async fn setup_database(config: &AppConfig, uses_hive: bool) -> Result<DbConnect
     tracing::info!("Connecting to database");
 
     let db_pool = DbConnectionPool::new(&config.database).await?;
+    let read_conn =
+        (!config.database.read_replicas.is_empty()).then(|| db_pool.get_read_connection());
+    tenant_vault::enforce_process_postgres_role(
+        "manifesto",
+        db_pool.get_write_connection().as_ref(),
+        read_conn.as_deref(),
+    )
+    .await?;
     manifesto_infra::directory::bind_directory_mode(&db_pool.get_write_connection(), uses_hive)
         .await?;
     tracing::info!(
