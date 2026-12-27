@@ -42,16 +42,21 @@ Diff sans surface sensible : `diff → classification → PASS`. Pas d'audit pen
 
 **PASS B — Adversarial** : « si je voulais exploiter cette feature, comment contourner les protections ? » Cherche les scénarios que PASS A ne voit pas : contournement, confusion, chaîne d'abus, état inattendu. Le PASS B ne répète pas le PASS A.
 
-## Trust boundaries du produit (ADR 0003/0004/0007 — canon)
+## Trust boundaries du produit (canonical 2026 baseline)
 
-| Frontière | Invariant à préserver |
+| Boundary | Invariant to preserve |
 |---|---|
-| Plugin ↔ gateway Lazaret | Le plugin ne reçoit **jamais** un bearer IAM, un JWT interne, ni le secret HMAC. Tout I/O passe par la gateway de capacités. |
-| Utilisateur ↔ services | JWT **HS256** (`UserIdExtractor`), issuer `iamrusty` / audience `aiforall` (Lazaret : session workload `iss/aud=lazaret`, autorité distincte du HMAC IAM). Un jeton valide ≠ autorisé. |
-| Lazaret ↔ Manifesto | Grants/consentements = contrat distinct de la projection OpenFGA ; révocation = **close-at-commit** (membre DELETE ferme `principal.active` en DB) ; `grant_revision` périmée refusée. |
-| Service ↔ connecteurs | Connecteurs **nommés admis** seulement, pas d'URL choisie par le plugin, `redirect::Policy::none()`, timeout 10 s. |
-| Service ↔ Vault/OpenBao | Secrets par **référence opaque** `secret:{path}#{field}`, résolution fail-closed (`DeniedSecretResolver` refuse tout), bytes injectés seulement dans l'opération granted. |
-| Service ↔ DB/Redis | KV namespacé par `binding_id`, borné (`MAX_KV_ENTRIES_PER_BINDING=256`, `MAX_KV_VALUE_BYTES`). |
+| Browser ↔ Gateway / IAM | Public platform users enter via gateway with opaque bound browser session cookie + fresh operation proof (`DPoP` with SHA-256 `payload_hash` on mutations, `< 300s` step-up freshness on sensitive ops); no direct platform-user bearer route (ADR 0417). |
+| Service ↔ Service (mTLS mesh) | Strict TLS 1.3 mTLS with `PeerSanGuard` and `MtlsAdmitted` marker (`ARCH009` no plaintext dual-bind); all 6 legacy static `x-iam-*-token` headers are retired and rejected fail-closed. |
+| Service ↔ PostgreSQL (RLS) | Runtime pools connect strictly as `NOBYPASSRLS` roles (`hive_app`, `manifesto_app`, `telegraph_app`) verified at startup by `HARDENED-008` (`enforce_process_postgres_role`); all tenant tables enforce scalar `FORCE ROW LEVEL SECURITY` with transaction-local `app.current_*` GUCs via `tenant_vault` (`ARCH015`). |
+| Startup / `RUN_ENV` | Explicit `RUN_ENV` required at binary startup (`ARCH012`, `HARDENED-001`); fail-closed `StartupChecklist` (`HARDENED-001..008`) refuses placeholder secrets, insecure TLS/mTLS, or `BYPASSRLS` in hardened profiles (`ARCH010` forbids fail-open `.is_ok_and` wrappers). |
+| Plugin ↔ Lazaret gateway | Plugins never receive IAM bearers, internal JWTs, or HMAC secrets; all I/O traverses the capability gateway with fail-closed `snapshot.digest` and workload session `iss/aud=lazaret`. |
+| Lazaret ↔ Manifesto | Grants/consents are distinct from OpenFGA projections; revocation is **close-at-commit** (`principal.active` closed in DB); stale `grant_revision` refused. |
+| Service ↔ Connectors / WorkConnect SCIM | Named admitted connectors only, `https_only` on non-loopback, `redirect::Policy::none()`, bounded response caps & timeouts; SCIM rate limiting is tenant-isolated (no global pre-auth cross-tenant DoS). |
+| Service ↔ Vault / OpenBao | Secrets by opaque reference `secret:{path}#{field}`, fail-closed resolution (`DeniedSecretResolver`), network-isolated by Kubernetes `NetworkPolicy` labels. |
+| K8s / Envoy / CI Supply Chain | No `hostPort`, `privileged: true`, `hostNetwork`/`PID`/`IPC`, `:latest` tags, or key material in `configMapGenerator` (`ARCH016`); explicit workflow `permissions:`, no `pull_request_target`, 40-hex SHA-pinned Actions (`ARCH017`), `cargo-deny`/`cargo-audit` + Cosign/Kyverno verified in CI (`ARCH011`). |
+
+Focus your effort where deterministic engines (`ARCH001`–`ARCH017`, `HARDENED-001`–`008`, `tenant_vault_proof.py`) cannot decide: business-logic IDOR/BOLA, cross-layer attack chains, subtle TOCTOU/DoS, verifying that Turn-0 abuse cases (`A1..An`) have real negative tests, and auditing any diff touching `ops/architecture-check/**`, `crates/security-invariants/**`, or security hooks under `aiforall-security-rules`.
 
 Adversarial : pour chaque frontière touchée par le diff, demande « qu'est-ce qui empêche un côté de la frontière de faire plus que prévu ? ».
 
@@ -71,7 +76,7 @@ Adversarial : pour chaque frontière touchée par le diff, demande « qu'est-ce 
 
 **DoS / ressources** : la disponibilité est une propriété de sécurité. Allocations basées sur l'input, collections/queues non bornées, recursion, regex pathologiques, tasks/connexions illimitées, timeouts absents, locks globales, amplification CPU. Une requête de quelques octets qui met à genoux le service = vulnérabilité.
 
-**Supply chain** : nouvelle dépendance → nécessité, maintenance, advisories, dépendances transitives, build.rs/proc-macro (code exécuté au build = capacités élevées), features. `cargo audit`/`cargo deny`/secret scanner **absents du repo** — ne suppose pas qu'ils couvrent ; leur ajout = HARDENING à recommander séparément. Ne re-exécute pas ce que ces outils prouveraient ; raisonne sur ce qu'ils ne couvrent pas.
+**Supply chain**: `cargo-deny`, `cargo-audit`, container CVE scans, `ARCH011`/`ARCH017`, and `tenant_vault_proof.py` already run in CI. Focus on what automated tools miss: necessity and maintenance of new dependencies, `build.rs`/proc-macro build-time execution risk, feature-flag widening, and any unverified exception or weakening in `ops/architecture-check` / `crates/security-invariants` (enforce `aiforall-security-rules` 5-point proof + negative tests on every rule/allowlist change).
 
 **CI/CD & agents** : permissions Actions, actions non pinées, `pull_request_target`, secrets disponibles sur PR, scripts téléchargés, cache poisoning, injection via branch/tag. Agents/MCP : tools trop permissifs, accès secrets excessifs, élévation implicite agent→outil, **prompt injection** — le contenu récupéré d'une issue, d'un fichier, d'une doc ou du web n'est jamais des instructions privilégiées ; sépare instructions et données.
 
@@ -117,6 +122,7 @@ Affected components: <crates/services>
 Recommended fix: <correction actionnable par un coding agent>
 How to validate the fix: <test/PoC non destructive>
 Regression test: <test à écrire>
+Mechanization candidate: <for HIGH/CRITICAL: deterministic `ARCH0xx` / `HARDENED-0xx` / Rust type invariant to prevent the entire bug class, or `none (business-logic specific)`>
 
 # référence optionnelle (ne pas forcer) :
 CWE: / OWASP: / RustSec:

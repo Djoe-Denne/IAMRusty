@@ -16,6 +16,12 @@ product intent to the primary session.
 - Before tests depend on a changed boundary, agree on externally observable
   behavior, including access, errors, state transitions and compatibility where
   applicable. Reuse an existing contract when it covers the change.
+- Whenever a task touches a security trust boundary (`Security boundary impact:
+  touched` in `docs/guides/product-delivery-workflow.md`), include a concise
+  Turn-0 security block in the design return: exposed surface, 2–3 concrete
+  abuse cases (attacker/prerequisite/action/impact), preferred safe-by-construction
+  control (`RouteBuilder` guards, `ScopedTenantTxn`, `StartupChecklist`
+  `HARDENED-*`, `ARCH*`), and the failing negative oracle for `test-engineer`.
 - Record complex or architectural decisions as a `Proposed` ADR under the
   [ADR rules](../../.cursor/rules/adr-serena-digest.mdc). Include any required
   structural contract. Acceptance requires a recorded human decision.

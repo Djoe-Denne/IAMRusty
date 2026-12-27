@@ -29,7 +29,11 @@
   migration paths unless required. Keep schema initialization; this does not
   authorize data deletion or environment resets.
 - Use the [Rust architecture check](docs/guides/agent-workflows.md#rust-architecture-check)
-  for placement and dependency diagnostics.
+  for placement, dependency, routing auth, RLS, and local YAML/workflow
+  security diagnostics (`ARCH001`–`ARCH017`). Load `aiforall-security-rules`
+  before modifying any `ARCH*` / `HARDENED-*` rule or allowlist, or if a
+  security rule blocks a legitimate design (stop after 1 failed attempt — never
+  thrash in a loop or silently weaken a rule).
 - Run the mechanical CI shard-budget check (`python3 -B ops/ci/budget_check.py`)
   whenever adding or expanding k6 E2E scenarios (`catalog.json`), Rust
   integration test targets (`services/*/tests/`), or CI workflows. Never raise
@@ -80,8 +84,12 @@
   returns system and code-level design before dependent tests or edits.
 - Follow the [product workshop](docs/guides/product-story-workflow.md) and
   [delivery workflow](docs/guides/product-delivery-workflow.md). Change managed
-  backlog entries through the Backlog CLI. Record the backend k6 decision
-  before implementation and verify the deployed scenario when required.
+  backlog entries through the Backlog CLI. Record both the backend k6 decision
+  and the **Security boundary impact** triage (`none | touched`) before
+  implementation; when a trust boundary is touched, state the exposed surface
+  and 2–3 concrete abuse cases up front and prove them with failing negative
+  tests before coding the fix, and verify the deployed k6 scenario when
+  required.
 - Show changed user-facing UI while feedback can still affect delivery and
   obtain feedback or an explicit waiver before finalizing. Use the
   [Web delivery guide](docs/guides/frontend-delivery.md).

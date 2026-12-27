@@ -1,0 +1,16 @@
+# Protected deterministic security rule-engine, invariants, and CI guardrails.
+# Changes to these paths require repository owner review and independent
+# security-reviewer verification per `.agents/skills/aiforall-security-rules/SKILL.md`.
+
+/.agents/skills/aiforall-security-rules/ @Djoe-Denne
+/.github/CODEOWNERS @Djoe-Denne
+/ops/architecture-check/ @Djoe-Denne
+/crates/security-invariants/ @Djoe-Denne
+/crates/tenant-vault/ @Djoe-Denne
+/ops/deploy/security/ @Djoe-Denne
+/ops/ci/tenant_vault_proof.py @Djoe-Denne
+/ops/ci/preflight.py @Djoe-Denne
+/.github/workflows/ci.yml @Djoe-Denne
+/.github/workflows/supply-chain.yml @Djoe-Denne
+/.github/workflows/workflow-security.yml @Djoe-Denne
+/.opencode/plugins/architecture-check/ @Djoe-Denne

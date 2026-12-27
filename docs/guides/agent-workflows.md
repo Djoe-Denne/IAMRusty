@@ -151,6 +151,40 @@ made through shell commands, other tools, and merges.
 - `ARCH008`: Declare and register each convention-named migration file once,
   with unique identifiers in ascending order in `MigratorTrait::migrations`.
   This does not execute migrations or prove data compatibility.
+- `ARCH009`: Bind HTTP/TLS listeners in production services, runtimes, and
+  workers via `security_invariants::{serve_hardened_router,start_hardened_router_owned}`
+  (never raw `rustycog::http::{serve_router,start_router_owned}`).
+- `ARCH010`: Forbid duplicate `is_hardened_runtime` definitions and fail-open
+  `.is_ok_and(...)` wrappers around `is_hardened_runtime`; use
+  `security_invariants::is_hardened_process_env()`.
+- `ARCH011`: Keep every security artifact under `ops/deploy/security`,
+  `ops/deploy/openbao`, Kyverno policies, and `deny.toml` wired into active
+  manifests or CI workflows (no orphan security artifacts).
+- `ARCH012`: Enforce explicit `RUN_ENV` via `require_run_env` in every
+  production service, runtime, or worker binary entrypoint.
+- `ARCH013`: Require an explicit authentication posture (`.authenticated()`,
+  `.might_be_authenticated()`, mTLS peer guard, or a self-pruning entry in
+  `AUDITED_PUBLIC_ROUTES`) on every `RouteBuilder` route.
+- `ARCH014`: Require `.authenticated()` and a non-`Read` permission
+  (`Write`, `Admin`, or `Owner`, or a self-pruning entry in
+  `AUDITED_COMMAND_AUTHZ_MUTATIONS`) on every mutating tenant `RouteBuilder`
+  route (`{organization_id}` / `{project_id}`).
+- `ARCH015`: Forbid session-level or unaudited raw `app.current_*` GUC writes
+  outside `crates/tenant-vault/`, require `enforce_process_postgres_role` in
+  Hive/Manifesto/Telegraph `setup/src/app.rs`, and require scoped RLS helpers
+  in repositories touching RLS-guarded entities.
+- `ARCH016`: Enforce local YAML security invariants under `ops/deploy/` (no
+  `hostPort`, `privileged: true`, `hostNetwork`/`hostPID`/`hostIPC: true`,
+  `:latest` tags, or `.pem`/`.key` in `configMapGenerator`, with self-pruning
+  audited exceptions for Kind node config and Calico CNI).
+- `ARCH017`: Enforce GitHub Actions supply-chain invariants in
+  `.github/workflows/` (explicit top-level `permissions:`, no
+  `pull_request_target`, and 40-hex commit SHA pinning on all external `uses:`).
+
+When a security rule (`ARCH009`–`ARCH017`) blocks a task or requires an
+exception or refinement, load `aiforall-security-rules` before editing the
+checker. Never thrash around an impossible rule and never weaken a rule
+without explicit proof and approval.
 
 The checker follows module files, ordinary imports, aliases and re-exports. It
 does not expand macros, resolve arbitrary Rust types or `cfg` combinations,
