@@ -473,32 +473,38 @@ fn normalize_sql(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
+macro_rules! prod_visit_guards {
+    () => {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            if production(&item.attrs) {
+                visit::visit_item_mod(self, item);
+            }
+        }
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            if production(&item.attrs) {
+                visit::visit_item_fn(self, item);
+            }
+        }
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            if production(&item.attrs) {
+                visit::visit_impl_item_fn(self, item);
+            }
+        }
+        fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+            if production(&item.attrs) {
+                visit::visit_item_impl(self, item);
+            }
+        }
+    };
+}
+
 struct ProdStringCollector<'a> {
     out: &'a mut Vec<(usize, String)>,
 }
 
 impl<'ast> Visit<'ast> for ProdStringCollector<'_> {
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if production(&item.attrs) {
-            visit::visit_item_mod(self, item);
-        }
-    }
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if production(&item.attrs) {
-            visit::visit_item_fn(self, item);
-        }
-    }
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        if production(&item.attrs) {
-            visit::visit_impl_item_fn(self, item);
-        }
-    }
-    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if production(&item.attrs) {
-            visit::visit_item_impl(self, item);
-        }
-    }
+    prod_visit_guards!();
     fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
         self.out.push((lit.span().start().line, lit.value()));
     }
@@ -548,26 +554,7 @@ struct ProdCallFinder {
 }
 
 impl<'ast> Visit<'ast> for ProdCallFinder {
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if production(&item.attrs) {
-            visit::visit_item_mod(self, item);
-        }
-    }
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if production(&item.attrs) {
-            visit::visit_item_fn(self, item);
-        }
-    }
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        if production(&item.attrs) {
-            visit::visit_impl_item_fn(self, item);
-        }
-    }
-    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if production(&item.attrs) {
-            visit::visit_item_impl(self, item);
-        }
-    }
+    prod_visit_guards!();
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let syn::Expr::Path(ep) = call.func.as_ref() {
             if ep
@@ -677,26 +664,7 @@ fn use_tree_mentions_entity(tree: &syn::UseTree, entities: &[&str]) -> bool {
 
 impl<'ast> Visit<'ast> for RepoRlsInspector<'_> {
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if production(&item.attrs) {
-            visit::visit_item_mod(self, item);
-        }
-    }
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if production(&item.attrs) {
-            visit::visit_item_fn(self, item);
-        }
-    }
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        if production(&item.attrs) {
-            visit::visit_impl_item_fn(self, item);
-        }
-    }
-    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if production(&item.attrs) {
-            visit::visit_item_impl(self, item);
-        }
-    }
+    prod_visit_guards!();
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         if production(&item.attrs) && use_tree_mentions_entity(&item.tree, self.entities) {
             self.imported_rls_entity = true;

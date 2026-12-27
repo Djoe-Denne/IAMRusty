@@ -12,125 +12,135 @@ use syn::{
     ItemFn, ItemMod, Lit, Local, Pat, PathArguments, ReturnType, Stmt, Token, Type,
 };
 
-struct PublicAllowEntry {
+struct RouteAllowEntry {
     file: &'static str,
     path: &'static str,
     methods: &'static [&'static str],
     reason: &'static str,
 }
 
-struct MutationAllowEntry {
+const fn route_allow(
     file: &'static str,
     path: &'static str,
     methods: &'static [&'static str],
     reason: &'static str,
+) -> RouteAllowEntry {
+    RouteAllowEntry {
+        file,
+        path,
+        methods,
+        reason,
+    }
 }
+
+const IAM_HTTP: &str = "services/IAMRusty/http/src/lib.rs";
+const LAZARET_HTTP: &str = "services/Lazaret/http/src/lib.rs";
 
 /// Public or handler-authenticated `RouteBuilder` endpoints explicitly audited
 /// under `.agents/skills/aiforall-security-rules/SKILL.md`.
 /// Matched strictly by `(file, path, HTTP verb)` and self-pruning.
-const AUDITED_PUBLIC_ROUTES: &[PublicAllowEntry] = &[
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/.well-known/jwks.json",
-        methods: &["GET"],
-        reason: "Public OIDC/JWKS key discovery document",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/verify",
-        methods: &["POST"],
-        reason: "Unauthenticated email verification consumes single-use signed token via POST body",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/resend-verification",
-        methods: &["POST"],
-        reason: "Unauthenticated resend flow guarded by auth rate limiter and generic response",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/username/check",
-        methods: &["GET"],
-        reason: "Pre-signup username availability check guarded by auth rate limiter",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/password/reset-request",
-        methods: &["POST"],
-        reason: "Unauthenticated password reset initiation guarded by auth rate limiter",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/password/reset-validate",
-        methods: &["POST"],
-        reason: "Unauthenticated reset token check consumes single-use token under rate limit",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/password/reset-confirm",
-        methods: &["POST"],
-        reason: "Unauthenticated password reset completion requires valid single-use reset token",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/{provider_name}/callback",
-        methods: &["GET"],
-        reason: "OAuth provider callback validates HMAC-signed OAuthState nonce and PKCE",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/{provider_name}/test-callback",
-        methods: &["GET"],
-        reason: "OAuth test callback validates HMAC-signed OAuthState and test profile gate",
-    },
-    PublicAllowEntry {
-        file: "services/IAMRusty/http/src/lib.rs",
-        path: "/api/auth/{provider_name}/signup-callback",
-        methods: &["GET"],
-        reason: "OAuth signup callback validates HMAC-signed OAuthState nonce and PKCE",
-    },
-    PublicAllowEntry {
-        file: "services/Lazaret/http/src/lib.rs",
-        path: "/session",
-        methods: &["POST"],
-        reason: "Lazaret workload session minting verifies mTLS client certificate inside handler",
-    },
-    PublicAllowEntry {
-        file: "services/Lazaret/http/src/lib.rs",
-        path: "/invoke",
-        methods: &["POST"],
-        reason: "Lazaret capability invocation verifies workload session JWT and grant inside handler",
-    },
-    PublicAllowEntry {
-        file: "services/WorkConnect/http/src/lib.rs",
-        path: "/metrics",
-        methods: &["GET"],
-        reason: "Prometheus telemetry scrape endpoint with no tenant secrets and private_response header",
-    },
+const AUDITED_PUBLIC_ROUTES: &[RouteAllowEntry] = &[
+    route_allow(
+        IAM_HTTP,
+        "/.well-known/jwks.json",
+        &["GET"],
+        "Public OIDC/JWKS key discovery document",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/verify",
+        &["POST"],
+        "Unauthenticated email verification consumes single-use signed token via POST body",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/resend-verification",
+        &["POST"],
+        "Unauthenticated resend flow guarded by auth rate limiter and generic response",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/username/check",
+        &["GET"],
+        "Pre-signup username availability check guarded by auth rate limiter",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/password/reset-request",
+        &["POST"],
+        "Unauthenticated password reset initiation guarded by auth rate limiter",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/password/reset-validate",
+        &["POST"],
+        "Unauthenticated reset token check consumes single-use token under rate limit",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/password/reset-confirm",
+        &["POST"],
+        "Unauthenticated password reset completion requires valid single-use reset token",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/{provider_name}/callback",
+        &["GET"],
+        "OAuth provider callback validates HMAC-signed OAuthState nonce and PKCE",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/{provider_name}/test-callback",
+        &["GET"],
+        "OAuth test callback validates HMAC-signed OAuthState and test profile gate",
+    ),
+    route_allow(
+        IAM_HTTP,
+        "/api/auth/{provider_name}/signup-callback",
+        &["GET"],
+        "OAuth signup callback validates HMAC-signed OAuthState nonce and PKCE",
+    ),
+    route_allow(
+        LAZARET_HTTP,
+        "/session",
+        &["POST"],
+        "Lazaret workload session minting verifies mTLS client certificate inside handler",
+    ),
+    route_allow(
+        LAZARET_HTTP,
+        "/invoke",
+        &["POST"],
+        "Lazaret capability invocation verifies workload session JWT and grant inside handler",
+    ),
+    route_allow(
+        "services/WorkConnect/http/src/lib.rs",
+        "/metrics",
+        &["GET"],
+        "Prometheus telemetry scrape endpoint with no tenant secrets and private_response header",
+    ),
 ];
 
 /// Mutating tenant `RouteBuilder` routes whose authorization is intentionally
 /// enforced inside the command (verb-scoped and self-pruning).
-const AUDITED_COMMAND_AUTHZ_MUTATIONS: &[MutationAllowEntry] = &[
-    MutationAllowEntry {
-        file: "services/Hive/http/src/handlers/custody.rs",
-        path: "/api/organizations/{organization_id}/protection",
-        methods: &["GET", "POST"],
-        reason: "Command enforces uncached OpenFGA and writer-grant authorization during provider recovery",
-    },
-    MutationAllowEntry {
-        file: "services/Hive/http/src/handlers/directory.rs",
-        path: "/api/organizations/{organization_id}/directory-provisioning",
-        methods: &["GET", "POST"],
-        reason: "Handler enforces fresh uncached OpenFGA admin and writer-grant authorization",
-    },
-    MutationAllowEntry {
-        file: "services/Manifesto/http/src/lib.rs",
-        path: "/api/projects/{project_id}/join",
-        methods: &["POST"],
-        reason: "Join command enforces project visibility and membership eligibility directly",
-    },
+const AUDITED_COMMAND_AUTHZ_MUTATIONS: &[RouteAllowEntry] = &[
+    route_allow(
+        "services/Hive/http/src/handlers/custody.rs",
+        "/api/organizations/{organization_id}/protection",
+        &["GET", "POST"],
+        "Command enforces uncached OpenFGA and writer-grant authorization during provider recovery",
+    ),
+    route_allow(
+        "services/Hive/http/src/handlers/directory.rs",
+        "/api/organizations/{organization_id}/directory-provisioning",
+        &["GET", "POST"],
+        "Handler enforces fresh uncached OpenFGA admin and writer-grant authorization",
+    ),
+    route_allow(
+        "services/Manifesto/http/src/lib.rs",
+        "/api/projects/{project_id}/join",
+        &["POST"],
+        "Join command enforces project visibility and membership eligibility directly",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,22 +214,46 @@ impl RoutePolicies {
         }
 
         if root.join("ops/architecture-check/Cargo.toml").is_file() {
-            for (idx, allow) in AUDITED_PUBLIC_ROUTES.iter().enumerate() {
-                if !matched_public.contains(&idx) {
-                    findings.push(format!(
-                        "{}: ARCH013: stale `AUDITED_PUBLIC_ROUTES` exemption for `{}` {:?} (`{}`) no longer matches any route; remove it.",
-                        allow.file, allow.path, allow.methods, allow.reason
-                    ));
-                }
-            }
-            for (idx, allow) in AUDITED_COMMAND_AUTHZ_MUTATIONS.iter().enumerate() {
-                if !matched_mutations.contains(&idx) {
-                    findings.push(format!(
-                        "{}: ARCH014: stale `AUDITED_COMMAND_AUTHZ_MUTATIONS` exemption for `{}` {:?} (`{}`) no longer matches any route; remove it.",
-                        allow.file, allow.path, allow.methods, allow.reason
-                    ));
-                }
-            }
+            report_stale_routes(
+                "ARCH013",
+                "AUDITED_PUBLIC_ROUTES",
+                AUDITED_PUBLIC_ROUTES,
+                &matched_public,
+                findings,
+            );
+            report_stale_routes(
+                "ARCH014",
+                "AUDITED_COMMAND_AUTHZ_MUTATIONS",
+                AUDITED_COMMAND_AUTHZ_MUTATIONS,
+                &matched_mutations,
+                findings,
+            );
+        }
+    }
+}
+
+fn find_route_allow(table: &[RouteAllowEntry], rel: &str, entry: &RouteEntry) -> Option<usize> {
+    table.iter().position(|allow| {
+        allow.file == rel
+            && allow.path == entry.path
+            && !entry.methods.is_empty()
+            && entry.methods.iter().all(|m| allow.methods.contains(m))
+    })
+}
+
+fn report_stale_routes(
+    rule: &str,
+    table_name: &str,
+    table: &[RouteAllowEntry],
+    matched: &BTreeSet<usize>,
+    findings: &mut Findings,
+) {
+    for (idx, allow) in table.iter().enumerate() {
+        if !matched.contains(&idx) {
+            findings.push(format!(
+                "{}: {rule}: stale `{table_name}` exemption for `{}` {:?} (`{}`) no longer matches any route; remove it.",
+                allow.file, allow.path, allow.methods, allow.reason
+            ));
         }
     }
 }
@@ -230,12 +264,7 @@ fn check_auth_posture(
     matched_public: &mut BTreeSet<usize>,
     findings: &mut Findings,
 ) {
-    if let Some(idx) = AUDITED_PUBLIC_ROUTES.iter().position(|allow| {
-        allow.file == rel
-            && allow.path == entry.path
-            && !entry.methods.is_empty()
-            && entry.methods.iter().all(|m| allow.methods.contains(m))
-    }) {
+    if let Some(idx) = find_route_allow(AUDITED_PUBLIC_ROUTES, rel, entry) {
         matched_public.insert(idx);
         return;
     }
@@ -275,12 +304,7 @@ fn check_tenant_mutation(
     if !is_tenant_path(&entry.path) {
         return;
     }
-    if let Some(idx) = AUDITED_COMMAND_AUTHZ_MUTATIONS.iter().position(|allow| {
-        allow.file == rel
-            && allow.path == entry.path
-            && !entry.methods.is_empty()
-            && entry.methods.iter().all(|m| allow.methods.contains(m))
-    }) {
+    if let Some(idx) = find_route_allow(AUDITED_COMMAND_AUTHZ_MUTATIONS, rel, entry) {
         matched_mutations.insert(idx);
         if entry.auth_mode != Some(AuthMode::Required) {
             findings.push(format!(
@@ -327,6 +351,26 @@ struct FileVisitor<'a> {
     split_findings: &'a mut Vec<SplitModifierFinding>,
 }
 
+impl FileVisitor<'_> {
+    fn check_fn_body(
+        &mut self,
+        attrs: &[syn::Attribute],
+        sig: &syn::Signature,
+        block: &syn::Block,
+    ) {
+        if production(attrs) && sig_or_block_uses_route_builder(sig, block) {
+            let mut visitor = ScopedChainVisitor {
+                file: self.file,
+                const_strs: self.const_strs,
+                bindings: ScopeBindings::default(),
+                routes: self.routes,
+                split_findings: self.split_findings,
+            };
+            visitor.visit_block(block);
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for FileVisitor<'_> {
     fn visit_item_mod(&mut self, item: &'ast ItemMod) {
         if production(&item.attrs) {
@@ -335,29 +379,11 @@ impl<'ast> Visit<'ast> for FileVisitor<'_> {
     }
 
     fn visit_item_fn(&mut self, item: &'ast ItemFn) {
-        if production(&item.attrs) && sig_or_block_uses_route_builder(&item.sig, &item.block) {
-            let mut visitor = ScopedChainVisitor {
-                file: self.file,
-                const_strs: self.const_strs,
-                bindings: ScopeBindings::default(),
-                routes: self.routes,
-                split_findings: self.split_findings,
-            };
-            visitor.visit_block(&item.block);
-        }
+        self.check_fn_body(&item.attrs, &item.sig, &item.block);
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
-        if production(&item.attrs) && sig_or_block_uses_route_builder(&item.sig, &item.block) {
-            let mut visitor = ScopedChainVisitor {
-                file: self.file,
-                const_strs: self.const_strs,
-                bindings: ScopeBindings::default(),
-                routes: self.routes,
-                split_findings: self.split_findings,
-            };
-            visitor.visit_block(&item.block);
-        }
+        self.check_fn_body(&item.attrs, &item.sig, &item.block);
     }
 }
 
@@ -448,23 +474,23 @@ struct ScopedChainVisitor<'a> {
     split_findings: &'a mut Vec<SplitModifierFinding>,
 }
 
-impl<'ast> Visit<'ast> for ScopedChainVisitor<'_> {
-    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
-        if production(&item.attrs) {
-            let saved = self.bindings.clone();
-            self.bindings = ScopeBindings::default();
-            self.visit_block(&item.block);
+impl ScopedChainVisitor<'_> {
+    fn visit_isolated_fn(&mut self, attrs: &[syn::Attribute], block: &syn::Block) {
+        if production(attrs) {
+            let saved = std::mem::take(&mut self.bindings);
+            self.visit_block(block);
             self.bindings = saved;
         }
     }
+}
+
+impl<'ast> Visit<'ast> for ScopedChainVisitor<'_> {
+    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+        self.visit_isolated_fn(&item.attrs, &item.block);
+    }
 
     fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
-        if production(&item.attrs) {
-            let saved = self.bindings.clone();
-            self.bindings = ScopeBindings::default();
-            self.visit_block(&item.block);
-            self.bindings = saved;
-        }
+        self.visit_isolated_fn(&item.attrs, &item.block);
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {

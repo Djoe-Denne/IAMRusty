@@ -515,65 +515,97 @@ fn check_github_workflows(root: &Path, findings: &mut Findings) -> CheckResult<(
     Ok(())
 }
 
+struct WorkflowScanState {
+    has_top_permissions: bool,
+    in_on_block: bool,
+    on_indent: usize,
+}
+
 fn scan_actions_yaml(rel: &str, text: &str, is_workflow: bool, findings: &mut Findings) {
     let lines: Vec<&str> = text.lines().collect();
-    let mut has_top_permissions = false;
-    let mut in_on_block = false;
-    let mut on_indent = 0_usize;
+    let mut state = WorkflowScanState {
+        has_top_permissions: false,
+        in_on_block: false,
+        on_indent: 0,
+    };
 
     for (idx, raw_line) in lines.iter().enumerate() {
-        let line_no = idx + 1;
         let trimmed = strip_yaml_comment(raw_line).trim();
         if trimmed.is_empty() {
             continue;
         }
         let indent = raw_line.len() - raw_line.trim_start().len();
         let pairs = extract_line_kv_pairs(trimmed);
-
+        let ctx = DeployLineCtx {
+            rel,
+            line_no: idx + 1,
+            indent,
+            lines: &lines,
+            idx,
+        };
         if is_workflow {
-            if indent == 0 && pairs.iter().any(|(k, _)| k == "on") {
-                in_on_block = true;
-                on_indent = indent;
-            } else if in_on_block && indent <= on_indent && !trimmed.starts_with(['-', '[']) {
-                in_on_block = false;
-            }
-            for (k, v) in &pairs {
-                if k == "permissions" {
-                    if indent == 0 {
-                        has_top_permissions = true;
-                    }
-                    let eff = resolve_yaml_scalar(v, &lines, idx, indent);
-                    if eff.eq_ignore_ascii_case("write-all") {
-                        findings.push(format!(
-                            "{rel}:{line_no}: ARCH017: `permissions: write-all` violates least privilege; declare minimal explicit permissions."
-                        ));
-                    }
-                }
-            }
-            if line_mentions_pull_request_target(trimmed, &pairs, in_on_block) {
-                findings.push(format!(
-                    "{rel}:{line_no}: ARCH017: `pull_request_target` trigger is forbidden without explicit security governance approval."
-                ));
-            }
+            check_workflow_line(&ctx, trimmed, &pairs, &mut state, findings);
         }
-
-        for (k, v) in &pairs {
-            if k == "uses" {
-                let effective = resolve_yaml_scalar(v, &lines, idx, indent);
-                let reference = effective.split_whitespace().next().unwrap_or("");
-                if is_unpinned_action_ref(reference) {
-                    findings.push(format!(
-                        "{rel}:{line_no}: ARCH017: GitHub Action `{reference}` must be pinned to a full 40-hex commit SHA (or `@sha256:<64-hex>` for `docker://`)."
-                    ));
-                }
-            }
-        }
+        check_uses_pins(&ctx, &pairs, findings);
     }
 
-    if is_workflow && !has_top_permissions {
+    if is_workflow && !state.has_top_permissions {
         findings.push(format!(
             "{rel}:1: ARCH017: workflow must declare an explicit top-level `permissions:` block (e.g. `permissions: {{}}`)."
         ));
+    }
+}
+
+fn check_workflow_line(
+    ctx: &DeployLineCtx<'_>,
+    trimmed: &str,
+    pairs: &[(String, String)],
+    state: &mut WorkflowScanState,
+    findings: &mut Findings,
+) {
+    if ctx.indent == 0 && pairs.iter().any(|(k, _)| k == "on") {
+        state.in_on_block = true;
+        state.on_indent = ctx.indent;
+    } else if state.in_on_block && ctx.indent <= state.on_indent && !trimmed.starts_with(['-', '['])
+    {
+        state.in_on_block = false;
+    }
+    for (k, v) in pairs {
+        if k != "permissions" {
+            continue;
+        }
+        if ctx.indent == 0 {
+            state.has_top_permissions = true;
+        }
+        let eff = resolve_yaml_scalar(v, ctx.lines, ctx.idx, ctx.indent);
+        if eff.eq_ignore_ascii_case("write-all") {
+            findings.push(format!(
+                "{}:{}: ARCH017: `permissions: write-all` violates least privilege; declare minimal explicit permissions.",
+                ctx.rel, ctx.line_no
+            ));
+        }
+    }
+    if line_mentions_pull_request_target(trimmed, pairs, state.in_on_block) {
+        findings.push(format!(
+            "{}:{}: ARCH017: `pull_request_target` trigger is forbidden without explicit security governance approval.",
+            ctx.rel, ctx.line_no
+        ));
+    }
+}
+
+fn check_uses_pins(ctx: &DeployLineCtx<'_>, pairs: &[(String, String)], findings: &mut Findings) {
+    for (k, v) in pairs {
+        if k != "uses" {
+            continue;
+        }
+        let effective = resolve_yaml_scalar(v, ctx.lines, ctx.idx, ctx.indent);
+        let reference = effective.split_whitespace().next().unwrap_or("");
+        if is_unpinned_action_ref(reference) {
+            findings.push(format!(
+                "{}:{}: ARCH017: GitHub Action `{reference}` must be pinned to a full 40-hex commit SHA (or `@sha256:<64-hex>` for `docker://`).",
+                ctx.rel, ctx.line_no
+            ));
+        }
     }
 }
 
