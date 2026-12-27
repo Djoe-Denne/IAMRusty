@@ -35,10 +35,13 @@
 5. `test-engineer` chooses the simplest sufficient proof of the agreed
    contract. Reuse a test that already catches the relevant failure; add or
    extend a test only for an uncovered regression risk or a required proof.
-   If there is no gap, report why no new test is needed. Record the backend
-   k6 decision below for each story. For user-facing slices, verify the
-   affected integration boundary and end-to-end journey; existing evidence
-   must actually cover the changed acceptance example.
+   If there is no gap, report why no new test is needed. Record both the
+   backend k6 decision and the **Security boundary impact** triage below for
+   each story. Whenever a trust boundary is touched, write executable negative
+   (abuse-case) tests in red before implementation so security invariants are
+   verified mechanically rather than left as prose. For user-facing slices,
+   verify the affected integration boundary and end-to-end journey; existing
+   evidence must actually cover the changed acceptance example.
    Reuse existing fixtures and follow ADR 0200–0202. Keep the command,
    revision, and expected failing assertion. Infrastructure failure is not
    red. Use only authorized runtime. If required E2E cannot run, record it
@@ -46,6 +49,32 @@
 6. `implementer` makes those tests green, refactors, reruns the affected
    checks, and self-reviews the diff. Do not weaken the approved oracle;
     revise a contract or test only for a documented reason and reverify it.
+
+### Triage security boundary impact before implementation (Turn 0)
+
+Before writing the first line of code or test, record a fast triage line:
+
+- `Security boundary impact: none` (for pure docs, internal refactors without
+  surface changes, or visual-only UI work — zero extra ceremony), **or**
+- `Security boundary impact: touched (<surfaces>)` whenever the task adds or
+  changes an HTTP route/verb, authentication or OpenFGA/RLS authorization,
+  multi-tenant persistence, secrets/crypto, outbound network calls, Kubernetes/
+  Envoy manifests, CI workflows, or `ops/architecture-check` /
+  `crates/security-invariants` rules.
+
+When `touched`, `architecte` (or the primary session before the first edit)
+records a concise 4-part block before implementation:
+
+1. **Exposed surface:** new or altered endpoint, verb, trust boundary, data
+   flow, secret, or manifest capability.
+2. **Abuse cases (2–3 concrete scenarios):** *An [attacker] with [prerequisites]
+   can [action] leading to [impact on asset]* (covering any story `A1..An`
+   criteria plus cross-layer interactions such as Rust ↔ SQL RLS ↔ Envoy ↔ K8s).
+3. **Control by construction:** preferred safe primitive (`RouteBuilder` auth +
+   permission guard, `ScopedTenantTxn`, `StartupChecklist` `HARDENED-*`,
+   `ARCH*` invariant) so the abuse cannot compile or pass local preflight.
+4. **Negative oracle:** exact failing test(s) (`unit`, integration, or k6) that
+   `test-engineer` must introduce before implementation.
 
 ### Decide whether the story needs backend end-to-end coverage
 
@@ -96,11 +125,14 @@ approved intent, or require more authorization.
 
 7. For behavior-changing delivery work, request independent reviews from
    `correctness-reviewer` and `test-reviewer` on the exact diff, contract,
-   and evidence. Run `security-reviewer` on trust boundaries, access control,
-   sensitive data, secrets, and material dependencies; HIGH and CRITICAL
-   findings block delivery. Use `rust-perf-reviewer` for Rust ownership,
-   concurrency, allocation, and measured performance risks. For Web work,
-   use the [frontend delivery guide](frontend-delivery.md) to select the
+   and evidence. Run `security-reviewer` (always in a fresh context) on trust
+   boundaries, access control, sensitive data, secrets, material dependencies,
+   and any change to deterministic security rules (`ops/architecture-check`,
+   `crates/security-invariants`, security hooks); HIGH and CRITICAL findings
+   block delivery and must note a `Mechanization candidate` when the bug class
+   can be enforced deterministically. Use `rust-perf-reviewer` for Rust
+   ownership, concurrency, allocation, and measured performance risks. For Web
+   work, use the [frontend delivery guide](frontend-delivery.md) to select the
    independent design and frontend performance reviews.
 8. The author fixes findings, reruns the affected checks, and supplies the
    revised diff. Verify closure rather than carrying a stale PASS forward.

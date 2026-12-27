@@ -25,10 +25,12 @@ function affectsArchitecture(root: string, directory: string, input: unknown) {
     }
   }
   return paths.length === 0 || paths.some((path) => {
-    const file = relative(root, isAbsolute(path) ? path : resolve(directory, path)).replaceAll("\\", "/")
-    return file === "Cargo.toml"
-      || /^services\/.+\.(?:rs|toml)$/.test(file)
-      || /^(?:(?:services\/.+\/)?(?:docker-)?compose[^/]*|ops\/deploy\/.+)\.ya?ml$/.test(file)
+    const file = relative(root, isAbsolute(path) ? path : resolve(directory, path)).replaceAll("\\", "/").toLowerCase()
+    return file === "cargo.toml"
+      || file === "deny.toml"
+      || /^(?:services|runtime|workers|crates)\/.+\.(?:rs|toml)$/.test(file)
+      || /^(?:(?:services\/.+\/)?(?:docker-)?compose[^/]*|ops\/deploy\/.+|\.github\/(?:workflows|actions)\/.+)\.ya?ml$/.test(file)
+      || /^ops\/deploy\/(?:security|openbao)\//.test(file)
       || file === "ops/openfga/model.fga"
       || file.startsWith("ops/architecture-check/")
   })

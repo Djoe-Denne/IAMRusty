@@ -317,11 +317,13 @@ fn checks_literal_authorization_against_the_model_and_the_same_route_chain() {
         r#"
         fn routes(builder: RouteBuilder) {
             builder.get("/projects/{project_id}", read)
+                .authenticated()
                 .with_permission_on_param(Permission::Admin, "project", "project_id")
                 .delete("/projects/{other_id}", delete)
                 .authenticated()
                 .with_permission_on_param(Permission::Owner, "project", "project_id")
                 .put("/projects/{project_id}", put)
+                .authenticated()
                 .with_permission_on(Permission::Write, "projects");
         }
         #[cfg(test)]
@@ -432,6 +434,240 @@ fn checks_orphaned_and_duplicate_migrations() {
                 .iter()
                 .any(|finding| finding.contains("ARCH008") && finding.contains(requirement)),
             "{findings:?}"
+        );
+    }
+}
+
+#[test]
+fn arch013_and_arch014_flag_unauthenticated_and_underprivileged_tenant_routes() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "ops/openfga/model.fga",
+        "type organization\n  relations\n    define read: [user]\n    define write: [user]\n    define administer: [user]\n",
+    );
+    fixture.write(
+        "services/Sample/http/Cargo.toml",
+        "[package]\nname = 'sample-http'",
+    );
+    fixture.write(
+        "services/Sample/http/src/lib.rs",
+        r#"
+        fn routes(builder: RouteBuilder) -> RouteBuilder {
+            builder
+                .get("/api/open", open_handler)
+                .post("/api/organizations/{organization_id}/members", add_member)
+                .authenticated()
+                .with_permission_on(Permission::Read, "organization")
+                .route(
+                    "/api/organizations/{organization_id}/settings",
+                    scoped(patch(update_settings)),
+                )
+                .authenticated()
+                .route(
+                    "/api/organizations/{organization_id}/ok",
+                    scoped(post(ok_handler)),
+                )
+                .authenticated()
+                .with_permission_on(Permission::Admin, "organization")
+        }
+        "#,
+    );
+    let findings = fixture.check();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("ARCH013") && f.contains("/api/open")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("ARCH014") && f.contains("Permission::Read")),
+        "{findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("ARCH014")
+            && f.contains("/api/organizations/{organization_id}/settings")),
+        "{findings:?}"
+    );
+    assert!(
+        !findings.iter().any(|f| f.contains("/ok")),
+        "properly guarded route must pass: {findings:?}"
+    );
+}
+
+#[test]
+fn arch013_and_arch014_close_impl_const_var_mtls_spoof_overwrite_and_verb_bypasses() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "ops/openfga/model.fga",
+        "type organization\n  relations\n    define read: [user]\n    define administer: [user]\n",
+    );
+    fixture.write(
+        "services/Sample/http/Cargo.toml",
+        "[package]\nname = 'sample-http'",
+    );
+    fixture.write(
+        "services/Sample/http/src/lib.rs",
+        r#"
+        const BASE: &str = "/api/organizations/{organization_id}/work";
+        struct S;
+        impl S {
+            fn routes(builder: RouteBuilder) -> Result<RouteBuilder, ()> {
+                let mutating = post(add_member);
+                let fake_mtls = post(h).route_layer(mtls_only_guard);
+                Ok(builder
+                    .route("/api/spoof-mtls", fake_mtls)
+                    .route(&format!("{BASE}/items"), mutating)
+                    .authenticated()
+                    .route("/api/organizations/{org_id}/any", any(h))
+                    .authenticated()
+                    .post("/api/organizations/{organization_id}/downgrade", h)
+                    .authenticated()
+                    .might_be_authenticated()
+                    .with_permission_on(Permission::Admin, "organization"))
+            }
+        }
+        "#,
+    );
+    let findings = fixture.check();
+    for needle in [
+        "/api/spoof-mtls",
+        "/api/organizations/{organization_id}/work/items",
+        "/api/organizations/{org_id}/any",
+        "/api/organizations/{organization_id}/downgrade",
+    ] {
+        assert!(
+            findings.iter().any(|f| f.contains(needle)),
+            "missing expected finding for `{needle}` in {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn arch013_and_arch014_catch_try_assign_positional_format_split_downgrade_and_mutation_verb() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "ops/openfga/model.fga",
+        "type organization\n  relations\n    define administer: [user]\n",
+    );
+    fixture.write(
+        "services/Sample/http/Cargo.toml",
+        "[package]\nname = 'sample-http'",
+    );
+    fixture.write(
+        "services/Sample/http/src/lib.rs",
+        r#"
+        const BASE: &str = "/api/organizations/{organization_id}";
+        fn routes(builder: RouteBuilder) -> Result<RouteBuilder, ()> {
+            let mut h = get(read);
+            h = post(write);
+            let mut r = post(a).route_layer(PeerSanGuard::new(&["hive"]));
+            r = post(open);
+            let b = finish(builder.get("/api/in-try", a))?
+                .route(&format!("{}/reassigned", BASE), h)
+                .authenticated()
+                .route("/api/reassigned-open", r)
+                .post("/api/organizations/{organization_id}/split", write)
+                .authenticated()
+                .with_permission_on(Permission::Admin, "organization");
+            Ok(b.might_be_authenticated())
+        }
+        "#,
+    );
+    let findings = fixture.check();
+    for needle in [
+        "/api/in-try",
+        "/api/organizations/{organization_id}/reassigned",
+        "/api/reassigned-open",
+        "split-statement `.might_be_authenticated()`",
+    ] {
+        assert!(
+            findings.iter().any(|f| f.contains(needle)),
+            "missing `{needle}` in {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn stale_allowlists_fail_when_exempted_files_are_absent() {
+    let fixture = Fixture::new();
+    fixture.write("ops/architecture-check/Cargo.toml", "[package]\nname='x'\n");
+    fixture.write(
+        "services/IAMRusty/config/test.toml",
+        "[queue]\nenabled = false\n",
+    );
+    fixture.write("services/IAMRusty/tests/common.rs", "");
+    fixture.write("services/IAMRusty/tests/sqs_event_routing_tests.rs", "");
+    fixture.write(
+        "services/IAMRusty/domain/Cargo.toml",
+        "[package]\nname = 'iam-domain'",
+    );
+    fixture.write("services/IAMRusty/domain/src/lib.rs", "");
+    fixture.write(
+        "services/IAMRusty/application/Cargo.toml",
+        "[package]\nname = 'iam-application'",
+    );
+    fixture.write("services/IAMRusty/application/src/lib.rs", "");
+    fixture.write(
+        "services/IAMRusty/http/Cargo.toml",
+        "[package]\nname = 'iam-http'",
+    );
+    fixture.write(
+        "services/IAMRusty/http/src/lib.rs",
+        r#"
+        fn routes(builder: RouteBuilder) -> RouteBuilder {
+            builder.post("/.well-known/jwks.json", bad_post)
+        }
+        "#,
+    );
+    fixture.write(
+        "services/Manifesto/config/test.toml",
+        "[queue]\nenabled = false\n[openfga]\ncache_ttl_seconds = 0\n",
+    );
+    fixture.write("services/Manifesto/tests/common.rs", "");
+    fixture.write("services/Manifesto/tests/sqs_event_routing_tests.rs", "");
+    fixture.write(
+        "services/Manifesto/domain/Cargo.toml",
+        "[package]\nname = 'manifesto-domain'",
+    );
+    fixture.write("services/Manifesto/domain/src/lib.rs", "");
+    fixture.write(
+        "services/Manifesto/application/Cargo.toml",
+        "[package]\nname = 'manifesto-application'",
+    );
+    fixture.write("services/Manifesto/application/src/lib.rs", "");
+    fixture.write(
+        "services/Manifesto/http/Cargo.toml",
+        "[package]\nname = 'manifesto-http'",
+    );
+    fixture.write(
+        "services/Manifesto/http/src/lib.rs",
+        r#"
+        fn routes(builder: RouteBuilder) -> RouteBuilder {
+            builder.delete("/api/projects/{project_id}/join", bad_del).authenticated()
+        }
+        "#,
+    );
+    let findings = fixture.check();
+    assert!(
+        findings.iter().any(|f| f.contains("ARCH013")
+            && f.contains("has no explicit auth posture")
+            && f.contains("/.well-known/jwks.json")),
+        "POST on GET-only public path must fail ARCH013: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("ARCH014")
+            && f.contains("must declare `.authenticated()` and `.with_permission_on*")
+            && f.contains("/api/projects/{project_id}/join")),
+        "DELETE on POST-only audited mutation path must fail ARCH014: {findings:?}"
+    );
+    for stale_rule in ["ARCH013", "ARCH014", "ARCH015", "ARCH016"] {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains(stale_rule) && f.contains("stale")),
+            "expected stale-allowlist failure for `{stale_rule}` in {findings:?}"
         );
     }
 }

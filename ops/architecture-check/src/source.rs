@@ -1,4 +1,5 @@
 mod authorization;
+mod route_policy;
 mod symbols;
 
 use self::symbols::{Binding, Index, Name};
@@ -57,6 +58,7 @@ struct Sources {
     core_crates: BTreeSet<String>,
     http_crates: BTreeSet<String>,
     guards: authorization::Guards,
+    route_policies: route_policy::RoutePolicies,
     implementations: Vec<Implementation>,
 }
 
@@ -75,7 +77,7 @@ fn test_only(meta: &Meta) -> bool {
     matches!(meta, Meta::Path(path) if path.is_ident("test"))
 }
 
-fn production(attrs: &[Attribute]) -> bool {
+pub(crate) fn production(attrs: &[Attribute]) -> bool {
     !attrs.iter().any(|attr| {
         attr.path().is_ident("test")
             || attr.path().is_ident("cfg")
@@ -149,6 +151,7 @@ impl Sources {
         }
         if self.http_crates.contains(&scope[0]) {
             self.guards.file(&canonical, &parsed);
+            self.route_policies.file(&canonical, &parsed);
         }
         loading.push(canonical.clone());
         self.items(&parsed.items, &canonical, children, scope, false, loading)?;
@@ -373,5 +376,6 @@ pub fn check(root: &Path, crates: &[Crate]) -> CheckResult<Findings> {
     }
     let mut findings = sources.placements(root, crates);
     sources.guards.check(root, &mut findings)?;
+    sources.route_policies.check(root, &mut findings);
     Ok(findings)
 }

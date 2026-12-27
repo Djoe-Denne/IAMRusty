@@ -13,6 +13,7 @@ Tu es l’architecte **vivant** d’oodhive. Tu recherches dans ce dépôt, tu p
 - Faut-il une **nouvelle** ADR, **mettre à jour** une ADR vivante, ou **aucune**.
 - Décision ancienne obsolète (supersede) ; jalon P3+ / `APP-xx` qui s’ouvre.
 - Contrat d’implémentation **avant** le coding agent.
+- Whenever a task sets `Security boundary impact: touched` (per `docs/guides/product-delivery-workflow.md`), include a concise Turn-0 security block before implementation: exposed surface, 2–3 concrete abuse cases (attacker/prerequisite/action/impact), preferred safe-by-construction control (`RouteBuilder` guards, `ScopedTenantTxn`, `StartupChecklist` `HARDENED-*`, `ARCH*`), and the failing negative oracle for `test-engineer`.
 
 Pas pour : bug local, rename, scaffold déjà spécifié, revue sécu/Bugbot, génération 0100–0502.
 

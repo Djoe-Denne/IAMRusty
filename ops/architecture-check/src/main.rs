@@ -1,4 +1,5 @@
 mod deployment;
+mod infra_policy;
 mod manifest;
 mod migration;
 mod security;
@@ -75,6 +76,7 @@ fn check(root: &Path) -> CheckResult<(usize, Findings)> {
     crates.sort_by(|left, right| left.directory.cmp(&right.directory));
     findings.extend(manifest::check(&root, &crates));
     deployment::check(&root, &mut findings)?;
+    infra_policy::check(&root, &mut findings)?;
     security::check(&root, &mut findings)?;
     for krate in crates.iter().filter(|krate| krate.layer == "migration") {
         migration::check(&root, &krate.entry, &mut findings)?;

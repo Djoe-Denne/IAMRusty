@@ -45,12 +45,17 @@ In OpenCode, start or resume in the current conversation with
    evidence outside the vault and the Git diff.
 2. **Approve.** Record the user's explicit approval of a specific intent
    revision: actor, outcome, agreed rules, numbered examples and what is out of
-   scope. Track undecided questions as questions; blocking ones prevent approval
-   of the affected behavior. Approval of intent is not permission to publish or
-   implement it. This repository is public.
+   scope. When the story creates or changes access, data visibility, or an
+   external action, also capture 1–3 observable **abuse cases** (`A1`, `A2`,
+   …) in plain product `Given / When / Then` terms describing what unauthorized
+   or cross-tenant actors must never be able to do (no technical jargon or
+   protocol details). Track undecided questions as questions; blocking ones
+   prevent approval of the affected behavior. Approval of intent is not
+   permission to publish or implement it. This repository is public.
 3. **Record.** Once the user approves the public wording, create one story in
-   Backlog with a `--description`, one `--ac` per approved example, and `--doc`
-   for relevant documentation. Where a link should be clickable in Obsidian or
+   Backlog with a `--description`, one `--ac` per approved example (including
+   any behavioral abuse cases `A1`, `A2`, …), and `--doc` for relevant
+   documentation. Where a link should be clickable in Obsidian or
    GitHub, put a Markdown link in the description via the CLI, not only in the
    documentation property. Use the actual `STORY-…` ID returned by the CLI.
    Allocate IDs from the latest shared board, with one writer at a time until
@@ -89,6 +94,7 @@ backlog task create "<user goal>" \
   --description "<actor, outcome, approved rules and scope>" \
   --ac "E1: Given ..., when ..., then ..." \
   --ac "E2: Given ..., when ..., then ..." \
+  --ac "A1 (abuse case): Given an unauthorized or cross-tenant actor, when ..., then the action is refused and no tenant data is exposed" \
   --doc "docs/guides/<related-guide>.md" --plain
 ```
 

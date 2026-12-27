@@ -552,7 +552,9 @@ def _run_stage1_static(
             failures.append(err)
 
     if any(p.endswith((".rs", "Cargo.toml", "Cargo.lock", ".fga", ".yml", ".yaml"))
-           or p.startswith("ops/architecture-check/") for p in changed):
+           or p == "deny.toml"
+           or p.startswith(("ops/architecture-check/", "ops/deploy/security/", "ops/deploy/openbao/"))
+           for p in changed):
         err = _run_step(
             "architecture-check",
             ["cargo", "run", "--quiet", "--locked", "--manifest-path", "ops/architecture-check/Cargo.toml"],
