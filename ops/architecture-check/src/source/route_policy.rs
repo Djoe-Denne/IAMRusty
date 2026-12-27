@@ -15,133 +15,59 @@ use syn::{
 struct RouteAllowEntry {
     file: &'static str,
     path: &'static str,
-    methods: &'static [&'static str],
+    methods: Vec<&'static str>,
     reason: &'static str,
 }
-
-const fn route_allow(
-    file: &'static str,
-    path: &'static str,
-    methods: &'static [&'static str],
-    reason: &'static str,
-) -> RouteAllowEntry {
-    RouteAllowEntry {
-        file,
-        path,
-        methods,
-        reason,
-    }
-}
-
-const IAM_HTTP: &str = "services/IAMRusty/http/src/lib.rs";
-const LAZARET_HTTP: &str = "services/Lazaret/http/src/lib.rs";
 
 /// Public or handler-authenticated `RouteBuilder` endpoints explicitly audited
 /// under `.agents/skills/aiforall-security-rules/SKILL.md`.
-/// Matched strictly by `(file, path, HTTP verb)` and self-pruning.
-const AUDITED_PUBLIC_ROUTES: &[RouteAllowEntry] = &[
-    route_allow(
-        IAM_HTTP,
-        "/.well-known/jwks.json",
-        &["GET"],
-        "Public OIDC/JWKS key discovery document",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/verify",
-        &["POST"],
-        "Unauthenticated email verification consumes single-use signed token via POST body",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/resend-verification",
-        &["POST"],
-        "Unauthenticated resend flow guarded by auth rate limiter and generic response",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/username/check",
-        &["GET"],
-        "Pre-signup username availability check guarded by auth rate limiter",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/password/reset-request",
-        &["POST"],
-        "Unauthenticated password reset initiation guarded by auth rate limiter",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/password/reset-validate",
-        &["POST"],
-        "Unauthenticated reset token check consumes single-use token under rate limit",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/password/reset-confirm",
-        &["POST"],
-        "Unauthenticated password reset completion requires valid single-use reset token",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/{provider_name}/callback",
-        &["GET"],
-        "OAuth provider callback validates HMAC-signed OAuthState nonce and PKCE",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/{provider_name}/test-callback",
-        &["GET"],
-        "OAuth test callback validates HMAC-signed OAuthState and test profile gate",
-    ),
-    route_allow(
-        IAM_HTTP,
-        "/api/auth/{provider_name}/signup-callback",
-        &["GET"],
-        "OAuth signup callback validates HMAC-signed OAuthState nonce and PKCE",
-    ),
-    route_allow(
-        LAZARET_HTTP,
-        "/session",
-        &["POST"],
-        "Lazaret workload session minting verifies mTLS client certificate inside handler",
-    ),
-    route_allow(
-        LAZARET_HTTP,
-        "/invoke",
-        &["POST"],
-        "Lazaret capability invocation verifies workload session JWT and grant inside handler",
-    ),
-    route_allow(
-        "services/WorkConnect/http/src/lib.rs",
-        "/metrics",
-        &["GET"],
-        "Prometheus telemetry scrape endpoint with no tenant secrets and private_response header",
-    ),
-];
+/// Format: `file | VERB[,VERB] | path | reason`. Matched strictly and self-pruning.
+const AUDITED_PUBLIC_ROUTES_TABLE: &str = "\
+services/IAMRusty/http/src/lib.rs | GET | /.well-known/jwks.json | Public OIDC/JWKS key discovery document
+services/IAMRusty/http/src/lib.rs | POST | /api/auth/verify | Unauthenticated email verification consumes single-use signed token via POST body
+services/IAMRusty/http/src/lib.rs | POST | /api/auth/resend-verification | Unauthenticated resend flow guarded by auth rate limiter and generic response
+services/IAMRusty/http/src/lib.rs | GET | /api/auth/username/check | Pre-signup username availability check guarded by auth rate limiter
+services/IAMRusty/http/src/lib.rs | POST | /api/auth/password/reset-request | Unauthenticated password reset initiation guarded by auth rate limiter
+services/IAMRusty/http/src/lib.rs | POST | /api/auth/password/reset-validate | Unauthenticated reset token check consumes single-use token under rate limit
+services/IAMRusty/http/src/lib.rs | POST | /api/auth/password/reset-confirm | Unauthenticated password reset completion requires valid single-use reset token
+services/IAMRusty/http/src/lib.rs | GET | /api/auth/{provider_name}/callback | OAuth provider callback validates HMAC-signed OAuthState nonce and PKCE
+services/IAMRusty/http/src/lib.rs | GET | /api/auth/{provider_name}/test-callback | OAuth test callback validates HMAC-signed OAuthState and test profile gate
+services/IAMRusty/http/src/lib.rs | GET | /api/auth/{provider_name}/signup-callback | OAuth signup callback validates HMAC-signed OAuthState nonce and PKCE
+services/Lazaret/http/src/lib.rs | POST | /session | Lazaret workload session minting verifies mTLS client certificate inside handler
+services/Lazaret/http/src/lib.rs | POST | /invoke | Lazaret capability invocation verifies workload session JWT and grant inside handler
+services/WorkConnect/http/src/lib.rs | GET | /metrics | Prometheus telemetry scrape endpoint with no tenant secrets and private_response header
+";
 
 /// Mutating tenant `RouteBuilder` routes whose authorization is intentionally
 /// enforced inside the command (verb-scoped and self-pruning).
-const AUDITED_COMMAND_AUTHZ_MUTATIONS: &[RouteAllowEntry] = &[
-    route_allow(
-        "services/Hive/http/src/handlers/custody.rs",
-        "/api/organizations/{organization_id}/protection",
-        &["GET", "POST"],
-        "Command enforces uncached OpenFGA and writer-grant authorization during provider recovery",
-    ),
-    route_allow(
-        "services/Hive/http/src/handlers/directory.rs",
-        "/api/organizations/{organization_id}/directory-provisioning",
-        &["GET", "POST"],
-        "Handler enforces fresh uncached OpenFGA admin and writer-grant authorization",
-    ),
-    route_allow(
-        "services/Manifesto/http/src/lib.rs",
-        "/api/projects/{project_id}/join",
-        &["POST"],
-        "Join command enforces project visibility and membership eligibility directly",
-    ),
-];
+const AUDITED_COMMAND_AUTHZ_MUTATIONS_TABLE: &str = "\
+services/Hive/http/src/handlers/custody.rs | GET,POST | /api/organizations/{organization_id}/protection | Command enforces uncached OpenFGA and writer-grant authorization during provider recovery
+services/Hive/http/src/handlers/directory.rs | GET,POST | /api/organizations/{organization_id}/directory-provisioning | Handler enforces fresh uncached OpenFGA admin and writer-grant authorization
+services/Manifesto/http/src/lib.rs | POST | /api/projects/{project_id}/join | Join command enforces project visibility and membership eligibility directly
+";
+
+fn parse_allow_table(table: &'static str) -> Vec<RouteAllowEntry> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let mut cols = trimmed.splitn(4, '|').map(str::trim);
+            let file = cols.next()?;
+            let methods = cols.next()?.split(',').map(str::trim).collect();
+            let path = cols.next()?;
+            let reason = cols.next()?;
+            Some(RouteAllowEntry {
+                file,
+                path,
+                methods,
+                reason,
+            })
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AuthMode {
@@ -192,6 +118,8 @@ impl RoutePolicies {
     }
 
     pub fn check(&self, root: &Path, findings: &mut Findings) {
+        let public_routes = parse_allow_table(AUDITED_PUBLIC_ROUTES_TABLE);
+        let mutation_routes = parse_allow_table(AUDITED_COMMAND_AUTHZ_MUTATIONS_TABLE);
         let mut matched_public = BTreeSet::new();
         let mut matched_mutations = BTreeSet::new();
 
@@ -209,22 +137,28 @@ impl RoutePolicies {
             let rel = relative(root, &entry.file)
                 .to_string_lossy()
                 .replace('\\', "/");
-            check_auth_posture(entry, &rel, &mut matched_public, findings);
-            check_tenant_mutation(entry, &rel, &mut matched_mutations, findings);
+            check_auth_posture(entry, &rel, &public_routes, &mut matched_public, findings);
+            check_tenant_mutation(
+                entry,
+                &rel,
+                &mutation_routes,
+                &mut matched_mutations,
+                findings,
+            );
         }
 
         if root.join("ops/architecture-check/Cargo.toml").is_file() {
             report_stale_routes(
                 "ARCH013",
                 "AUDITED_PUBLIC_ROUTES",
-                AUDITED_PUBLIC_ROUTES,
+                &public_routes,
                 &matched_public,
                 findings,
             );
             report_stale_routes(
                 "ARCH014",
                 "AUDITED_COMMAND_AUTHZ_MUTATIONS",
-                AUDITED_COMMAND_AUTHZ_MUTATIONS,
+                &mutation_routes,
                 &matched_mutations,
                 findings,
             );
@@ -261,10 +195,11 @@ fn report_stale_routes(
 fn check_auth_posture(
     entry: &RouteEntry,
     rel: &str,
+    public_routes: &[RouteAllowEntry],
     matched_public: &mut BTreeSet<usize>,
     findings: &mut Findings,
 ) {
-    if let Some(idx) = find_route_allow(AUDITED_PUBLIC_ROUTES, rel, entry) {
+    if let Some(idx) = find_route_allow(public_routes, rel, entry) {
         matched_public.insert(idx);
         return;
     }
@@ -288,6 +223,7 @@ fn is_tenant_path(path: &str) -> bool {
 fn check_tenant_mutation(
     entry: &RouteEntry,
     rel: &str,
+    mutation_routes: &[RouteAllowEntry],
     matched_mutations: &mut BTreeSet<usize>,
     findings: &mut Findings,
 ) {
@@ -304,7 +240,7 @@ fn check_tenant_mutation(
     if !is_tenant_path(&entry.path) {
         return;
     }
-    if let Some(idx) = find_route_allow(AUDITED_COMMAND_AUTHZ_MUTATIONS, rel, entry) {
+    if let Some(idx) = find_route_allow(mutation_routes, rel, entry) {
         matched_mutations.insert(idx);
         if entry.auth_mode != Some(AuthMode::Required) {
             findings.push(format!(
