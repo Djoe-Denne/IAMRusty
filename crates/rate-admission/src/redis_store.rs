@@ -1,10 +1,13 @@
 //! One bounded, multiplexed TLS connection per service instance.
 
 use super::{Counter, Refusal, Service};
-use redis::{aio::MultiplexedConnection, AsyncConnectionConfig, Client, ConnectionInfo, Value};
+use redis::{
+    aio::MultiplexedConnection, AsyncConnectionConfig, Client, ConnectionInfo, ErrorKind, Script,
+    Value,
+};
 use std::{fs::File, io::Read, sync::Arc, time::Duration};
 use tokio::{
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, RwLock, Semaphore},
     time::{timeout_at, Instant},
 };
 use zeroize::Zeroizing;
@@ -14,11 +17,14 @@ mod tests;
 
 const SCRIPT: &str = include_str!("admit.lua");
 const DEADLINE: Duration = Duration::from_millis(250);
-const MAX_IN_FLIGHT: usize = 64;
+const DEFAULT_MAX_IN_FLIGHT: usize = 128;
+const MAX_ALLOWED_IN_FLIGHT: usize = 2048;
 
 pub struct RedisStore {
     client: Client,
-    connection: Mutex<Option<Arc<MultiplexedConnection>>>,
+    script: Script,
+    connection: RwLock<Option<Arc<MultiplexedConnection>>>,
+    reconnect: Mutex<()>,
     slots: Semaphore,
 }
 
@@ -50,22 +56,38 @@ impl RedisStore {
             },
         )
         .map_err(|_| "invalid admission TLS configuration")?;
+        let max_in_flight = parse_max_in_flight(
+            std::env::var("ADMISSION_REDIS_MAX_IN_FLIGHT")
+                .ok()
+                .as_deref(),
+        )?;
         Ok((
             Self {
                 client,
-                connection: Mutex::new(None),
-                slots: Semaphore::new(MAX_IN_FLIGHT),
+                script: Script::new(SCRIPT),
+                connection: RwLock::new(None),
+                reconnect: Mutex::new(()),
+                slots: Semaphore::new(max_in_flight),
             },
             key,
         ))
     }
 
     async fn acquire(&self) -> Result<Arc<MultiplexedConnection>, Refusal> {
-        let mut cached = self.connection.lock().await;
-        if let Some(connection) = cached.as_ref() {
-            return Ok(Arc::clone(connection));
+        {
+            let cached = self.connection.read().await;
+            if let Some(connection) = cached.as_ref() {
+                return Ok(Arc::clone(connection));
+            }
         }
-        // Single flight during reconnect; commands run outside the mutex.
+        // Single flight during reconnect; commands and fast-path reads run without Mutex contention.
+        let _reconnect_guard = self.reconnect.lock().await;
+        {
+            let cached = self.connection.read().await;
+            if let Some(connection) = cached.as_ref() {
+                return Ok(Arc::clone(connection));
+            }
+        }
         let config = AsyncConnectionConfig::new()
             .set_connection_timeout(DEADLINE)
             .set_response_timeout(DEADLINE);
@@ -75,8 +97,10 @@ impl RedisStore {
             .await
             .map_err(|_| Refusal::Unavailable)?;
         let connection = Arc::new(connection);
-        *cached = Some(Arc::clone(&connection));
-        drop(cached);
+        {
+            let mut cached = self.connection.write().await;
+            *cached = Some(Arc::clone(&connection));
+        }
         Ok(connection)
     }
 
@@ -90,8 +114,16 @@ impl RedisStore {
             return Err(Refusal::Unavailable);
         }
         let mut handle = connection.as_ref().clone();
-        let cmd = command(counters, seconds);
-        let result = timeout_at(deadline, cmd.query_async::<Value>(&mut handle)).await;
+        let sha_cmd = evalsha_command(self.script.get_hash(), counters, seconds);
+        let result = match timeout_at(deadline, sha_cmd.query_async::<Value>(&mut handle)).await {
+            // NOSCRIPT occurs strictly before script execution (zero Redis writes);
+            // fall back once to EVAL to load and execute atomically within the same deadline.
+            Ok(Err(err)) if should_fallback_to_eval(&err, Instant::now(), deadline) => {
+                let eval_cmd = command(counters, seconds);
+                timeout_at(deadline, eval_cmd.query_async::<Value>(&mut handle)).await
+            }
+            other => other,
+        };
         if let Ok(Ok(reply)) = result {
             if Instant::now() < deadline {
                 return decode(&reply, seconds);
@@ -99,7 +131,7 @@ impl RedisStore {
         }
         // The write may have committed. Never retry this decision. An older
         // request must not evict a newer connection installed by another task.
-        if let Ok(mut cached) = self.connection.try_lock() {
+        if let Ok(mut cached) = self.connection.try_write() {
             if cached.as_ref().is_some_and(|c| Arc::ptr_eq(c, &connection)) {
                 *cached = None;
             }
@@ -184,9 +216,23 @@ fn validate_ca(pem: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn command(counters: &[Counter], seconds: u64) -> redis::Cmd {
-    let mut cmd = redis::cmd("EVAL");
-    cmd.arg(SCRIPT).arg(counters.len());
+fn parse_max_in_flight(raw: Option<&str>) -> Result<usize, &'static str> {
+    raw.map_or(Ok(DEFAULT_MAX_IN_FLIGHT), |value| {
+        value
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|count| (1..=MAX_ALLOWED_IN_FLIGHT).contains(count))
+            .ok_or("invalid ADMISSION_REDIS_MAX_IN_FLIGHT")
+    })
+}
+
+fn should_fallback_to_eval(err: &redis::RedisError, now: Instant, deadline: Instant) -> bool {
+    err.kind() == ErrorKind::NoScriptError && now < deadline
+}
+
+fn pack_script_args(cmd: &mut redis::Cmd, counters: &[Counter], seconds: u64) {
+    cmd.arg(counters.len());
     for counter in counters {
         cmd.arg(&counter.key);
     }
@@ -194,6 +240,19 @@ fn command(counters: &[Counter], seconds: u64) -> redis::Cmd {
     for counter in counters {
         cmd.arg(counter.limit);
     }
+}
+
+fn evalsha_command(sha1: &str, counters: &[Counter], seconds: u64) -> redis::Cmd {
+    let mut cmd = redis::cmd("EVALSHA");
+    cmd.arg(sha1);
+    pack_script_args(&mut cmd, counters, seconds);
+    cmd
+}
+
+fn command(counters: &[Counter], seconds: u64) -> redis::Cmd {
+    let mut cmd = redis::cmd("EVAL");
+    cmd.arg(SCRIPT);
+    pack_script_args(&mut cmd, counters, seconds);
     cmd
 }
 

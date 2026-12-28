@@ -1,16 +1,7 @@
 import { Button, Container, Stack, Typography } from "@mui/material";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createBrowserRouter, Link, Outlet, useLoaderData, useLocation, useNavigate } from "react-router";
+import { useEffect, useRef, type ReactNode } from "react";
+import { createBrowserRouter, Link, Outlet, useLoaderData, useLocation } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
-import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
-import { WorkLinkSettings } from "../features/sign-in/WorkLinkSettings";
-import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
-import { PasswordChangeSettings } from "../features/account-settings/PasswordChangeSettings";
-import { TotpSettings } from "../features/sign-in/TotpSettings";
-import { AddressConfirmation, ProfileAddresses, useAddressLink } from "../features/sign-in/ProfileAddresses";
-import { ProtectionNotice } from "../features/sign-in/ProtectionNotice";
-import { browserChangePassword, passwordChangeError } from "../features/sign-in/browserClient";
-import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
 import { PublicProjectPage, publicProjectLoader } from "../features/public-project/PublicProjectPage";
 import { BackendStatusPage, backendStatusLoader } from "../features/status/BackendStatusPage";
 import { UiAppearanceSurface, useUiAppearance } from "../shared/ui/UiAppearanceProvider";
@@ -68,55 +59,6 @@ function PublicProjectRouteFallback() {
     <Layout signInPath="/login">
       <Typography role="status">Loading project…</Typography>
     </Layout>
-  );
-}
-
-function AccountSettingsRoute() {
-  const { appearance } = useUiAppearance();
-  const navigate = useNavigate();
-  const { link, dismiss } = useAddressLink();
-  const [revision, setRevision] = useState(0);
-  const { state, retry, saveState, saveProfile, resetSave, logoutState, signOut } = useBrowserAccount();
-
-  async function endSession() {
-    if (await signOut()) await navigate("/", { replace: true, state: "confirmed-settings-logout" });
-  }
-  return (
-    <UiAppearanceSurface appearance={appearance}>
-      <AccountSettingsView
-        key={state.account ? `${state.account.id}:${state.account.bindingKeyId}` : state.kind}
-        state={state}
-        onRetry={retry}
-        saving={saveState.kind === "pending"}
-        saved={saveState.kind === "saved"}
-        saveError={saveState.kind === "failed" ? saveState.error : undefined}
-        onSave={saveProfile}
-        onResetSave={resetSave}
-        logoutState={logoutState}
-        onSignOut={() => { void endSession(); }}
-        notice={<>
-          {state.account && <ProtectionNotice bindingKeyId={state.account.bindingKeyId} />}
-          {(state.kind === "signed-out" || state.kind === "verified") && (
-            <AddressConfirmation key={link.revision} token={link.token} account={state.account}
-              onVerified={() => { setRevision(previous => previous + 1); }}
-              onDismiss={dismiss} />
-          )}
-        </>}
-        signInMethods={state.kind === "verified" ? <>
-          <ProfileAddresses key={revision} bindingKeyId={state.account.bindingKeyId} />
-          <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
-          <WorkLinkSettings bindingKeyId={state.account.bindingKeyId}
-            onLinked={() => { setRevision(previous => previous + 1); }} />
-          <Button component={Link} to="/work-connections">Administrer les connexions professionnelles</Button>
-          <Button component={Link} to="/organizations">Organisations et chiffrement</Button>
-          <PasswordChangeSettings showError={passwordChangeError}
-            onChangePassword={(current, next, signal) =>
-              browserChangePassword(state.account.bindingKeyId, current, next, signal)}
-          />
-          <TotpSettings bindingKeyId={state.account.bindingKeyId} username={state.account.username} owner={state.account.id} />
-        </> : null}
-      />
-    </UiAppearanceSurface>
   );
 }
 
@@ -203,7 +145,11 @@ export const router = createBrowserRouter([
   },
   {
     path: "/account/settings",
-    Component: AccountSettingsRoute,
+    lazy: async () => {
+      const { AccountSettingsRoute } = await import("./AccountSettingsRoute");
+      return { Component: AccountSettingsRoute };
+    },
+    HydrateFallback: LoginRouteFallback,
   },
   {
     path: "/login",

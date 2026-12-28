@@ -300,7 +300,7 @@ device, Edge and Entra tenant were outside the run.
 ## Password verification and transport
 
 **022:** the [IAM password verifier](password-verifier.md) uses Argon2id
-with 524288 KiB per operation and a dedicated software authority. IAM and
+with 131072 KiB per operation and a dedicated software authority. IAM and
 Hive use separate credentials for their private Transit connections.
 The [browser session contract](iam-browser-session.md) still requires
 an opaque reference, a fresh proof and current session authority.

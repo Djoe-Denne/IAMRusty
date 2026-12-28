@@ -5,7 +5,7 @@ mod transit;
 
 use iam_configuration::{password::PasswordVerifier, SecurityMode};
 use iam_domain::{error::DomainError, service::password_authentication::accepts_password_input};
-use password_kdf::{derive, salt, Derived, Salt};
+use password_kdf::{salt, Derived, Salt, WorkspacePool};
 use record::{mac_input, Policy};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -29,15 +29,18 @@ pub struct PasswordService {
     policy: Policy,
     authority: Authority,
     slots: Arc<Semaphore>,
+    workspaces: Arc<WorkspacePool>,
 }
 
 async fn blocking_derivation(
     slot: OwnedSemaphorePermit,
     operation: impl FnOnce() -> Option<Derived> + Send + 'static,
-) -> Result<(OwnedSemaphorePermit, Derived)> {
+) -> Result<Derived> {
     let worker = tokio::task::spawn_blocking(move || {
-        let tag = operation().ok_or_else(unavailable)?;
-        Ok((slot, tag))
+        // Hold the permit strictly across KDF execution and workspace erasure,
+        // releasing it immediately before any post-KDF remote provider calls.
+        let _slot = slot;
+        operation().ok_or_else(unavailable)
     });
     tokio::time::timeout(Duration::from_secs(12), worker)
         .await
@@ -70,6 +73,7 @@ impl PasswordService {
                     },
                     authority: Authority::Remote(Transit::new(config).await?),
                     slots: Arc::new(Semaphore::new(config.workers)),
+                    workspaces: Arc::new(WorkspacePool::new(config.workers)),
                 })
             }
             PasswordVerifier::IsolatedFixture if mode != SecurityMode::Verified => {
@@ -98,6 +102,7 @@ impl PasswordService {
             },
             authority: Authority::Fixture,
             slots: Arc::new(Semaphore::new(2)),
+            workspaces: Arc::new(WorkspacePool::new(2)),
         }
     }
 
@@ -113,23 +118,25 @@ impl PasswordService {
             .ok_or_else(unavailable)
     }
 
-    async fn work(
-        &self,
-        password: &str,
-        salt: Salt,
-        version: u32,
-    ) -> Result<(OwnedSemaphorePermit, Derived)> {
+    async fn work(&self, password: &str, salt: Salt, version: u32) -> Result<Derived> {
         if !accepts_password_input(password) {
             return Err(unavailable());
         }
+        // Fail fast before network I/O when all KDF slots are busy, then release
+        // the permit for pre-KDF metadata validation so remote latency never pins
+        // a scarce Argon2id CPU/RAM slot.
+        if self.slots.available_permits() == 0 {
+            return Err(unavailable());
+        }
+        self.admit_version(version).await?;
         let slot = self
             .slots
             .clone()
             .try_acquire_owned()
             .map_err(|_| unavailable())?;
-        self.admit_version(version).await?;
         let password = Zeroizing::new(password.to_owned());
-        blocking_derivation(slot, move || derive(password.as_bytes(), &salt)).await
+        let workspaces = Arc::clone(&self.workspaces);
+        blocking_derivation(slot, move || workspaces.derive(password.as_bytes(), &salt)).await
     }
 
     /// # Errors
@@ -137,7 +144,7 @@ impl PasswordService {
     pub async fn hash_password(&self, user: Uuid, password: &str) -> Result<String> {
         let salt = salt().ok_or_else(unavailable)?;
         let version = self.policy.current;
-        let (_slot, derived) = self.work(password, salt, version).await?;
+        let derived = self.work(password, salt, version).await?;
         let header = self.policy.header(version, &salt);
         let bytes = mac_input(user, &header, &derived);
         drop(derived);
@@ -157,7 +164,7 @@ impl PasswordService {
     /// are distinct from a definitive password mismatch.
     pub async fn verify_password(&self, user: Uuid, password: &str, raw: &str) -> Result<bool> {
         let record = self.policy.parse(raw, chrono::Utc::now().timestamp())?;
-        let (_slot, derived) = self.work(password, record.salt, record.version).await?;
+        let derived = self.work(password, record.salt, record.version).await?;
         let header = self.policy.header(record.version, &record.salt);
         let bytes = mac_input(user, &header, &derived);
         drop(derived);
@@ -289,8 +296,8 @@ mod tests {
         let valid = format!("{header}${}", fixture::seal(b"fixture input").unwrap());
         for invalid in [
             "invalid_hash".to_owned(),
-            "$argon2id$v=19$m=524288,t=3,p=4$salt$raw".to_owned(),
-            valid.replace("m524288", "m999999"),
+            "$argon2id$v=19$m=131072,t=3,p=4$salt$raw".to_owned(),
+            valid.replace("m131072", "m999999"),
             valid.replace("t3", "t1"),
             valid.replace("fixture", "standard"),
             valid.replace("$1$", "$01$"),
@@ -348,6 +355,7 @@ mod tests {
     #[tokio::test]
     async fn saturation_refuses_before_copying_or_dispatching() {
         let service = PasswordService::fixture();
+        assert!(service.hash_password(ACCOUNT, "").await.is_err());
         let both = service.slots.acquire_many(2).await.unwrap();
         assert!(service.hash_password(ACCOUNT, "blocked").await.is_err());
         assert_eq!(service.slots.available_permits(), 0);

@@ -127,7 +127,7 @@ def _binding_state(campaign, subject, reference):
     query = f"""
         SELECT json_build_object(
             'protected', count(*) FILTER (WHERE
-                password_hash LIKE '$oodhive-v1$standard$argon2id-v19-m524288-t3-p4${reference}$1$%'
+                password_hash LIKE '$oodhive-v1$standard$argon2id-v19-m131072-t3-p4${reference}$1$%'
                 AND length(password_hash) <= 255
                 AND split_part(password_hash,'$',7) ~ '^[A-Za-z0-9_-]{{22}}$'
                 AND split_part(password_hash,'$',8) ~ '^(vault|bao):v1:[A-Za-z0-9+/]{{86}}==$'

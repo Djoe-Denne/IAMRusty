@@ -24,6 +24,15 @@ async function flush(action: () => void) {
   });
 }
 
+async function waitForDialog() {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (document.body.textContent.includes("Vérification récente requise")) return;
+    await act(async () => {
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    });
+  }
+}
+
 function setInputValue(input: HTMLInputElement, value: string) {
   const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   const setter: unknown = desc ? Reflect.get(desc, "set") : undefined;
@@ -63,6 +72,7 @@ describe("StepUpHost", () => {
         signal: controller.signal,
       });
     });
+    await waitForDialog();
     expect(document.body.textContent).toContain("Vérification récente requise");
 
     // Second concurrent prompt fails closed immediately.
@@ -136,6 +146,7 @@ describe("StepUpHost", () => {
         signal: pwdController.signal,
       });
     });
+    await waitForDialog();
     const passwordTab = Array.from(document.body.querySelectorAll("button")).find(
       (b) => b.textContent.trim() === "Mot de passe",
     );
@@ -166,6 +177,7 @@ describe("StepUpHost", () => {
         signal: new AbortController().signal,
       });
     });
+    await waitForDialog();
     const cancelBtn = Array.from(document.body.querySelectorAll("button")).find(
       (b) => b.textContent.trim() === "Annuler",
     );

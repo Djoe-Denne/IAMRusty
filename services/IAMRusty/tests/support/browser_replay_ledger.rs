@@ -288,8 +288,10 @@ async fn exercise(pg: &mut LogicalPostgres) {
 
 async fn verify_runtime_ledger(pg: &LogicalPostgres, password: &str) {
     let dsn = pg.replay_dsn(password).expect("fixture replay TLS DSN");
-    let first = ReplayLedger::from_dsn(&dsn).expect("first runtime replay configuration");
-    let second = ReplayLedger::from_dsn(&dsn).expect("second runtime replay configuration");
+    let first = ReplayLedger::from_dsn_with_max_connections(&dsn, 4)
+        .expect("first runtime replay configuration");
+    let second = ReplayLedger::from_dsn_with_max_connections(&dsn, 4)
+        .expect("second runtime replay configuration");
     let key = ChallengeKey::new([44; 32], [45; 16]);
     let digest = [46; 32];
     let binding = SessionBinding {

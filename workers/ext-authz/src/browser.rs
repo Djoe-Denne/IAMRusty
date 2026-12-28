@@ -19,6 +19,8 @@ use browser_session_proof::{
 use chrono::Utc;
 use rate_admission::Admission;
 use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
 use uuid::Uuid;
 
 mod target;
@@ -29,6 +31,11 @@ pub const CHALLENGE_BODY_LIMIT: usize = 2048;
 pub const ACCOUNT_PATH: &str = "/iam/api/browser/account";
 const DENIED: StatusCode = StatusCode::FORBIDDEN;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+const DEFAULT_BROWSER_MAX_CONCURRENT: usize = 128;
+const MAX_BROWSER_CONCURRENT: usize = 1024;
+const MAX_PARSED_JWKS: usize = 4096;
+
+type CachedKey = (Arc<BrowserPublicKey>, [u8; 32]);
 
 pub struct BrowserEdge {
     admission: Admission,
@@ -37,6 +44,7 @@ pub struct BrowserEdge {
     ledger: ReplayLedger,
     fallback: BrowserFallback,
     slots: tokio::sync::Semaphore,
+    jwk_cache: RwLock<HashMap<String, CachedKey>>,
     #[cfg(test)]
     replay_probe: Option<ReplayProbe>,
 }
@@ -89,7 +97,24 @@ impl BrowserEdge {
             .ok_or("missing or invalid browser challenge generation")?;
         let dsn =
             std::env::var("EXT_AUTHZ_BROWSER_REPLAY_DSN").map_err(|_| "missing replay DSN")?;
-        let ledger = ReplayLedger::from_dsn(&dsn).map_err(|_| "invalid replay DSN")?;
+        let replay_max = parse_bounded_env(
+            std::env::var("EXT_AUTHZ_REPLAY_MAX_CONNECTIONS")
+                .ok()
+                .as_deref(),
+            browser_session_proof::replay::DEFAULT_MAX_CONNECTIONS,
+            1,
+            browser_session_proof::replay::MAX_ALLOWED_CONNECTIONS,
+        )?;
+        let max_concurrent = parse_bounded_env(
+            std::env::var("EXT_AUTHZ_BROWSER_MAX_CONCURRENT")
+                .ok()
+                .as_deref(),
+            DEFAULT_BROWSER_MAX_CONCURRENT,
+            1,
+            MAX_BROWSER_CONCURRENT,
+        )?;
+        let ledger = ReplayLedger::from_dsn_with_max_connections(&dsn, replay_max)
+            .map_err(|_| "invalid replay DSN")?;
         let fallback = fallback.ok_or("browser admission requires the reserved IAM fallback")?;
         Ok(Some(Self {
             admission,
@@ -97,10 +122,37 @@ impl BrowserEdge {
             key: ChallengeKey::new(secret, *generation.as_bytes()),
             ledger,
             fallback,
-            slots: tokio::sync::Semaphore::new(32),
+            slots: tokio::sync::Semaphore::new(max_concurrent),
+            jwk_cache: RwLock::new(HashMap::new()),
             #[cfg(test)]
             replay_probe: None,
         }))
+    }
+
+    /// Cache only the pure deterministic JWK parse + RFC 7638 thumbprint.
+    /// Session liveness, expiry, and revocation are never cached here.
+    fn parsed_key(&self, public_jwk: &str) -> Result<CachedKey, StatusCode> {
+        {
+            let guard = self
+                .jwk_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some((key, thumbprint)) = guard.get(public_jwk) {
+                return Ok((Arc::clone(key), *thumbprint));
+            }
+        }
+        let key = Arc::new(BrowserPublicKey::parse(public_jwk).map_err(|_| UNAVAILABLE)?);
+        let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
+        let mut guard = self
+            .jwk_cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.len() >= MAX_PARSED_JWKS {
+            guard.clear();
+        }
+        guard.insert(public_jwk.to_owned(), (Arc::clone(&key), thumbprint));
+        drop(guard);
+        Ok((key, thumbprint))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -136,21 +188,26 @@ impl BrowserEdge {
                     status.into()
                 }
             })?;
-        let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
-        let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
+        let (key, thumbprint) = self.parsed_key(&session.public_jwk)?;
         let uri = format!("{}{}", self.origin, target.path_and_query);
         let binding = target.binding(&digest, session.auth_epoch, &thumbprint, &uri);
         let challenge = if is_mutating_method(method.as_str()) {
             verify_established_mutating_browser_proof(
                 signed_proof,
-                &key,
+                key.as_ref(),
                 &self.key,
                 &binding,
                 body,
                 Utc::now(),
             )
         } else {
-            verify_established_browser_proof(signed_proof, &key, &self.key, &binding, Utc::now())
+            verify_established_browser_proof(
+                signed_proof,
+                key.as_ref(),
+                &self.key,
+                &binding,
+                Utc::now(),
+            )
         }
         .map_err(|_| denied(proof_denial_stage(method, signed_proof, body), len))?;
         if !self.consume(&digest, &challenge).await? {
@@ -217,8 +274,7 @@ impl BrowserEdge {
         // Possession is not proven until Check. Never spend the principal's
         // read or write quota for a challenge or charge a NAT for this session.
         self.admission.session_challenge(&digest).await?;
-        let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
-        let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
+        let (_, thumbprint) = self.parsed_key(&session.public_jwk)?;
         let uri = format!("{}{}", self.origin, target.path_and_query);
         let binding = target.binding(&digest, session.auth_epoch, &thumbprint, &uri);
         let now = Utc::now();
@@ -331,6 +387,20 @@ pub fn request_digest(headers: &HeaderMap) -> Result<Option<[u8; 32]>, StatusCod
     Ok(digest)
 }
 
+fn parse_bounded_env<T>(raw: Option<&str>, default: T, min: T, max: T) -> Result<T, &'static str>
+where
+    T: Copy + std::str::FromStr + PartialOrd,
+{
+    raw.map_or(Ok(default), |value| {
+        value
+            .trim()
+            .parse::<T>()
+            .ok()
+            .filter(|parsed| *parsed >= min && *parsed <= max)
+            .ok_or("invalid bounded integer env var")
+    })
+}
+
 #[derive(Serialize)]
 struct ChallengeReply {
     nonce: String,
@@ -359,7 +429,7 @@ mod tests {
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
     use std::{
-        collections::HashSet,
+        collections::{HashMap, HashSet},
         sync::{Arc, Mutex, RwLock},
         time::Duration,
     };
@@ -405,6 +475,67 @@ mod tests {
                 )),
             })
         }
+    }
+
+    #[tokio::test]
+    async fn bounded_env_parser_and_jwk_cache_enforce_bounds_and_reuse_parsed_keys() {
+        use super::{parse_bounded_env, MAX_PARSED_JWKS};
+
+        assert_eq!(parse_bounded_env(None, 16_u32, 1, 64), Ok(16));
+        assert_eq!(parse_bounded_env(Some(" 32 "), 16_u32, 1, 64), Ok(32));
+        assert!(parse_bounded_env(Some("0"), 16_u32, 1, 64).is_err());
+        assert!(parse_bounded_env(Some("65"), 16_u32, 1, 64).is_err());
+        assert!(parse_bounded_env(Some("abc"), 16_u32, 1, 64).is_err());
+
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
+        let point = pair.public_key_raw();
+        let jwk = json!({
+            "kty": "EC", "crv": "P-256",
+            "x": URL_SAFE_NO_PAD.encode(&point[1..33]),
+            "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
+        })
+        .to_string();
+        let edge = BrowserEdge {
+            admission: Admission::fixture(Service::ExtAuthz, OperationPolicy::default()),
+            origin: "https://browser.example.invalid".into(),
+            key: ChallengeKey::new([2; 32], [3; 16]),
+            ledger: ReplayLedger::from_dsn(
+                "postgres://iam_session_replay@127.0.0.1/unused?sslmode=verify-full",
+            )
+            .expect("replay config"),
+            fallback: BrowserFallback::new(
+                reqwest::Client::new(),
+                "https://iam.example.invalid/fallback".parse().unwrap(),
+                None,
+            ),
+            slots: tokio::sync::Semaphore::new(2),
+            jwk_cache: RwLock::new(HashMap::new()),
+            replay_probe: None,
+        };
+        let (first_key, first_tp) = edge.parsed_key(&jwk).expect("parse jwk");
+        let (second_key, second_tp) = edge.parsed_key(&jwk).expect("cached jwk");
+        assert!(Arc::ptr_eq(&first_key, &second_key));
+        assert_eq!(first_tp, second_tp);
+        assert!(edge.parsed_key("{invalid").is_err());
+        {
+            let mut cache = edge.jwk_cache.write().unwrap();
+            for i in 0..MAX_PARSED_JWKS {
+                cache.insert(format!("synthetic-{i}"), (Arc::clone(&first_key), first_tp));
+            }
+            drop(cache);
+        }
+        let other_pair =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("other key");
+        let other_point = other_pair.public_key_raw();
+        let other_jwk = json!({
+            "kty": "EC", "crv": "P-256",
+            "x": URL_SAFE_NO_PAD.encode(&other_point[1..33]),
+            "y": URL_SAFE_NO_PAD.encode(&other_point[33..65]),
+        })
+        .to_string();
+        let (after_evict, _) = edge.parsed_key(&other_jwk).expect("evict and insert");
+        assert_eq!(edge.jwk_cache.read().unwrap().len(), 1);
+        assert!(!Arc::ptr_eq(&first_key, &after_evict));
     }
 
     #[test]
@@ -460,6 +591,7 @@ mod tests {
                 Some(HeaderValue::from_static("test-capability")),
             ),
             slots: tokio::sync::Semaphore::new(1),
+            jwk_cache: RwLock::new(HashMap::new()),
             replay_probe: None,
         };
         let proof = Proof {
@@ -610,6 +742,7 @@ mod tests {
                 Some(HeaderValue::from_static("test-capability")),
             ),
             slots: tokio::sync::Semaphore::new(2),
+            jwk_cache: RwLock::new(HashMap::new()),
             replay_probe: Some(Arc::new(move |digest, challenge| {
                 assert_eq!(*digest, expected);
                 consumed

@@ -1,7 +1,10 @@
 //! Local JWKS cache with a bounded, monotonic authorization snapshot.
 
+use rustycog::http::UserIdExtractor;
+use rustycog::permission::PrincipalPolicy;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -44,10 +47,25 @@ impl KeyStatus {
     }
 }
 
+/// Pre-parsed, versioned JWKS snapshot for zero-parse hot-path JWT verification.
+#[derive(Clone)]
+pub struct AuthorizedJwks {
+    pub version: u64,
+    pub extractor: Arc<UserIdExtractor>,
+}
+
+#[derive(Clone)]
+struct VerifierPolicy {
+    audience: String,
+    platform_issuer: String,
+}
+
 #[derive(Clone)]
 struct CachedDoc {
     raw: String,
+    version: u64,
     kids: HashMap<String, KeyStatus>,
+    extractor: Option<Arc<UserIdExtractor>>,
     acquired_at: Instant,
 }
 
@@ -62,6 +80,8 @@ pub struct JwksCache {
     url: String,
     poll_interval: Duration,
     negative_ttl: Duration,
+    policy: Option<VerifierPolicy>,
+    next_version: AtomicU64,
     http: reqwest::Client,
     inner: std::sync::RwLock<Inner>,
     refresh: Mutex<()>,
@@ -76,6 +96,42 @@ impl JwksCache {
         poll_interval: Duration,
         negative_ttl: Duration,
     ) -> Result<Arc<Self>, String> {
+        Self::build(url, poll_interval, negative_ttl, None)
+    }
+
+    /// Build a JWKS cache that pre-parses `UserIdExtractor` once per refresh.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `url`, `audience`, `platform_issuer`, or the HTTP client is invalid.
+    pub fn with_verifier_policy(
+        url: impl Into<String>,
+        poll_interval: Duration,
+        negative_ttl: Duration,
+        audience: impl Into<String>,
+        platform_issuer: impl Into<String>,
+    ) -> Result<Arc<Self>, String> {
+        let audience = audience.into();
+        let platform_issuer = platform_issuer.into();
+        PrincipalPolicy::new(platform_issuer.clone(), false)
+            .map_err(|error| format!("platform policy rejected: {error}"))?;
+        Self::build(
+            url,
+            poll_interval,
+            negative_ttl,
+            Some(VerifierPolicy {
+                audience,
+                platform_issuer,
+            }),
+        )
+    }
+
+    fn build(
+        url: impl Into<String>,
+        poll_interval: Duration,
+        negative_ttl: Duration,
+        policy: Option<VerifierPolicy>,
+    ) -> Result<Arc<Self>, String> {
         let url = url.into().trim().to_string();
         if url.is_empty() {
             return Err("JWKS URL is empty".into());
@@ -85,6 +141,8 @@ impl JwksCache {
             url,
             poll_interval,
             negative_ttl,
+            policy,
+            next_version: AtomicU64::new(1),
             http,
             inner: std::sync::RwLock::new(Inner {
                 last_good: None,
@@ -93,6 +151,62 @@ impl JwksCache {
             }),
             refresh: Mutex::new(()),
         }))
+    }
+
+    /// Return a pre-parsed verifier snapshot for an authorized `kid`, avoiding
+    /// per-request JSON cloning and RSA key decoding on the hot path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the `kid` is unknown, denied, negatively cached,
+    /// or no fresh JWKS snapshot is available.
+    pub async fn authorized_snapshot_for_kid(&self, kid: &str) -> Result<AuthorizedJwks, String> {
+        if kid.is_empty() || kid.len() > MAX_KID_BYTES {
+            return Err("invalid kid length".into());
+        }
+        if let Some(snapshot) = self.cached_authorized_at(kid, Instant::now())? {
+            return Ok(snapshot);
+        }
+        if self.is_negative(kid) {
+            return Err(format!("unknown kid (negative cache): {kid}"));
+        }
+        self.refresh_coalesced().await?;
+        if let Some(snapshot) = self.cached_authorized_at(kid, Instant::now())? {
+            return Ok(snapshot);
+        }
+        self.mark_negative(kid);
+        Err(format!("kid {kid} not in JWKS"))
+    }
+
+    fn cached_authorized_at(
+        &self,
+        kid: &str,
+        now: Instant,
+    ) -> Result<Option<AuthorizedJwks>, String> {
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(doc) = guard.last_good.as_ref() else {
+            return Ok(None);
+        };
+        if now.saturating_duration_since(doc.acquired_at) >= MAX_SNAPSHOT_AGE {
+            return Ok(None);
+        }
+        let Some(status) = doc.kids.get(kid).copied() else {
+            return Ok(None);
+        };
+        if status.is_denied() {
+            return Err(format!("kid {kid} is not admitted for bearer requests"));
+        }
+        let extractor = doc
+            .extractor
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or_else(|| "JWKS verifier policy unavailable".to_string())?;
+        let version = doc.version;
+        drop(guard);
+        Ok(Some(AuthorizedJwks { version, extractor }))
     }
 
     /// Return the last-known JWKS JSON for `kid`, fetching only if the kid is unknown.
@@ -179,6 +293,20 @@ impl JwksCache {
         let status = doc.kids.get(kid).copied();
         drop(guard);
         status
+    }
+
+    /// Recheck the exact authorization snapshot by monotonic version in O(1).
+    #[must_use]
+    pub fn still_authorizes_version(&self, kid: &str, version: u64) -> bool {
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.last_good.as_ref().is_some_and(|doc| {
+            doc.acquired_at.elapsed() < MAX_SNAPSHOT_AGE
+                && doc.version == version
+                && doc.kids.get(kid).is_some_and(|status| !status.is_denied())
+        })
     }
 
     /// Recheck the exact authorization snapshot after signature verification.
@@ -283,13 +411,30 @@ impl JwksCache {
         }
         let raw = String::from_utf8(bytes).map_err(|e| e.to_string())?;
         let kids = parse_kid_status(&raw)?;
+        let extractor = match &self.policy {
+            Some(policy) => Some(Arc::new(build_extractor(&raw, policy)?)),
+            None => None,
+        };
+        let version = self.next_version.fetch_add(1, Ordering::Relaxed);
         // A valid empty set is an authoritative revocation, not an outage.
         Ok(CachedDoc {
             raw,
+            version,
             kids,
+            extractor,
             acquired_at: Instant::now(),
         })
     }
+}
+
+fn build_extractor(raw: &str, policy: &VerifierPolicy) -> Result<UserIdExtractor, String> {
+    let extractor = UserIdExtractor::from_inline_jwks(raw, Some(policy.audience.as_str()))
+        .map_err(|error| format!("JWKS rejected: {error}"))?;
+    let principal_policy = PrincipalPolicy::new(policy.platform_issuer.clone(), false)
+        .map_err(|error| format!("platform policy rejected: {error}"))?;
+    extractor
+        .with_principal_policy(principal_policy)
+        .map_err(|error| format!("platform policy rejected: {error}"))
 }
 
 fn build_http_client() -> Result<reqwest::Client, String> {
@@ -479,7 +624,9 @@ mod freshness_tests {
             let mut inner = cache.inner.write().unwrap();
             inner.last_good = Some(CachedDoc {
                 raw: "snapshot".into(),
+                version: 1,
                 kids: HashMap::from([("kid".into(), KeyStatus::Active)]),
+                extractor: None,
                 acquired_at: start,
             });
             inner.last_fetch = Some(start + Duration::from_secs(59));
@@ -532,30 +679,40 @@ mod freshness_tests {
             let mut inner = cache.inner.write().unwrap();
             inner.last_good = Some(CachedDoc {
                 raw: "old".into(),
+                version: 1,
                 kids: HashMap::from([("kid".into(), KeyStatus::Active)]),
+                extractor: None,
                 acquired_at: now,
             });
         }
         assert!(cache.still_authorizes("kid", "old"));
+        assert!(cache.still_authorizes_version("kid", 1));
         {
             let mut inner = cache.inner.write().unwrap();
             inner.last_good = Some(CachedDoc {
                 raw: r#"{"keys":[]}"#.into(),
+                version: 2,
                 kids: HashMap::new(),
+                extractor: None,
                 acquired_at: now,
             });
         }
         assert!(!cache.still_authorizes("kid", "old"));
+        assert!(!cache.still_authorizes_version("kid", 1));
         assert!(cache.cached_if_known_at("kid", now).is_none());
         {
             let mut inner = cache.inner.write().unwrap();
             inner.last_good = Some(CachedDoc {
                 raw: "new".into(),
+                version: 3,
                 kids: HashMap::from([("kid".into(), KeyStatus::Active)]),
+                extractor: None,
                 acquired_at: now,
             });
         }
         assert!(cache.still_authorizes("kid", "new"));
+        assert!(cache.still_authorizes_version("kid", 3));
+        assert!(!cache.still_authorizes_version("kid", 1));
         assert!(!cache.still_authorizes("kid", "old"));
     }
 
@@ -578,5 +735,113 @@ mod freshness_tests {
         );
         assert!(super::build_http_client_from_paths(ca.to_str(), None, None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn verifier_policy_caches_preparsed_snapshot_and_rejects_invalid_or_denied_kids() {
+        assert!(JwksCache::with_verifier_policy(
+            "http://unused.invalid",
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+            "aud",
+            "",
+        )
+        .is_err());
+        let cache = JwksCache::with_verifier_policy(
+            "http://127.0.0.1:1/unreachable",
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+            "aud",
+            "https://platform.example.invalid/iam",
+        )
+        .unwrap();
+        assert!(cache.authorized_snapshot_for_kid("").await.is_err());
+        let mut doc: Value =
+            serde_json::from_str(&rustycog::testing::http::jwt::test_rs256_jwks_json()).unwrap();
+        doc["keys"][0]["status"] = "active".into();
+        doc["keys"][0]["trust_scope"] = "organization".into();
+        doc["keys"][0]["organization_id"] = "d710db5b-4b24-4989-bc0c-54da9bcd8441".into();
+        let raw = doc.to_string();
+        let extractor = Arc::new(
+            super::build_extractor(&raw, cache.policy.as_ref().expect("verifier policy"))
+                .expect("preparsed extractor"),
+        );
+        {
+            let mut inner = cache.inner.write().unwrap();
+            inner.last_good = Some(CachedDoc {
+                raw,
+                version: 7,
+                kids: HashMap::from([
+                    ("active-kid".into(), KeyStatus::Active),
+                    ("revoked-kid".into(), KeyStatus::Revoked),
+                ]),
+                extractor: Some(Arc::clone(&extractor)),
+                acquired_at: Instant::now(),
+            });
+        }
+        let first = cache
+            .authorized_snapshot_for_kid("active-kid")
+            .await
+            .expect("cached snapshot");
+        let second = cache
+            .authorized_snapshot_for_kid("active-kid")
+            .await
+            .expect("second cached snapshot");
+        assert_eq!(first.version, 7);
+        assert!(Arc::ptr_eq(&first.extractor, &second.extractor));
+        assert!(cache.still_authorizes_version("active-kid", 7));
+        assert!(!cache.still_authorizes_version("active-kid", 8));
+        assert!(cache
+            .authorized_snapshot_for_kid("revoked-kid")
+            .await
+            .is_err());
+        cache.mark_negative("neg-kid");
+        assert!(cache.authorized_snapshot_for_kid("neg-kid").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn live_jwks_refresh_caches_preparsed_extractor_and_marks_missing_kids_negative() {
+        let server = wiremock::MockServer::start().await;
+        let mut live_doc: Value =
+            serde_json::from_str(&rustycog::testing::http::jwt::test_rs256_jwks_json()).unwrap();
+        live_doc["keys"][0]["status"] = "active".into();
+        live_doc["keys"][0]["trust_scope"] = "organization".into();
+        live_doc["keys"][0]["organization_id"] = "d710db5b-4b24-4989-bc0c-54da9bcd8441".into();
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/.well-known/jwks.json"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_string(live_doc.to_string()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let live_cache = JwksCache::with_verifier_policy(
+            format!("{}/.well-known/jwks.json", server.uri()),
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+            "aud",
+            "https://platform.example.invalid/iam",
+        )
+        .unwrap();
+        let kid = rustycog::testing::http::jwt::TEST_RS256_KID;
+        let fetched = live_cache
+            .authorized_snapshot_for_kid(kid)
+            .await
+            .expect("live refresh snapshot");
+        let cached = live_cache
+            .authorized_snapshot_for_kid(kid)
+            .await
+            .expect("cached snapshot hit");
+        assert_eq!(fetched.version, cached.version);
+        assert!(Arc::ptr_eq(&fetched.extractor, &cached.extractor));
+        assert!(live_cache
+            .authorized_snapshot_for_kid("missing-kid")
+            .await
+            .is_err());
+        assert!(live_cache
+            .authorized_snapshot_for_kid("missing-kid")
+            .await
+            .is_err());
+        server.verify().await;
     }
 }

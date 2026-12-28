@@ -36,7 +36,7 @@ Preserve the distinction when handling failures.
 ## Configure and rotate the verifier
 
 Configure `[password_verifier]` explicitly in [IAM TOML](../config/example.toml).
-The `standard` profile uses Argon2id v19 with 512 MiB per operation, three
+The `standard` profile uses Argon2id v19 with 128 MiB per operation, three
 passes, four lanes and a fresh 16-byte salt. IAM binds the transient
 32-byte derivation to the writer's account UUID and versioned metadata.
 An independent OpenBao Transit HMAC-SHA-512 authority verifies the tag.

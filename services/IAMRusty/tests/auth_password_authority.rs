@@ -178,7 +178,7 @@ async fn standard_rotation_and_outage_preserve_writer_authority() -> anyhow::Res
     let id = Uuid::new_v4();
     let binding = original.hash_password(id, INPUT).await?;
     ensure!(
-        binding.starts_with("$oodhive-v1$standard$argon2id-v19-m524288-t3-p4$")
+        binding.starts_with("$oodhive-v1$standard$argon2id-v19-m131072-t3-p4$")
             && !binding.contains(INPUT)
             && binding.len() <= 255,
         "unexpected verifier format"

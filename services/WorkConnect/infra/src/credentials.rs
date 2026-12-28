@@ -71,7 +71,7 @@ mod tests {
         let secret = uuid::Uuid::new_v4().simple().to_string();
         let first = ReaderVerifier::new(&secret)?;
         let other = ReaderVerifier::new(&secret)?;
-        assert_eq!(password_kdf::PROFILE, "argon2id-v19-m524288-t3-p4");
+        assert_eq!(password_kdf::PROFILE, "argon2id-v19-m131072-t3-p4");
         assert_ne!(first.salt, other.salt);
         let distinct = first.expected.as_slice() != other.expected.as_slice();
         assert!(

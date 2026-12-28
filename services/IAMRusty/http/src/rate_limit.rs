@@ -316,18 +316,28 @@ impl AuthRateLimiter {
         now: Instant,
     ) -> bool {
         let mut store = buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        // Evict only expired buckets: random sources cannot evict a live budget.
-        store.retain(|_, (start, _)| now.saturating_duration_since(*start) < window);
-        if !store.contains_key(&key) && store.len() >= max_buckets {
-            return false;
+        if let Some((start, count)) = store.get_mut(&key) {
+            if now.saturating_duration_since(*start) >= window {
+                *start = now;
+                *count = 1;
+                return limit > 0;
+            }
+            let admitted = *count < limit;
+            if admitted {
+                *count += 1;
+            }
+            return admitted;
         }
-        let entry = store.entry(key).or_insert((now, 0));
-        let admitted = entry.1 < limit;
-        if admitted {
-            entry.1 += 1;
+        if store.len() >= max_buckets {
+            // Evict only expired buckets when at capacity: random sources cannot evict a live budget.
+            store.retain(|_, (start, _)| now.saturating_duration_since(*start) < window);
+            if store.len() >= max_buckets {
+                return false;
+            }
         }
+        store.insert(key, (now, 1));
         drop(store);
-        admitted
+        limit > 0
     }
 
     fn account_digest(&self, body: &[u8]) -> Option<[u8; 32]> {
@@ -1200,5 +1210,34 @@ mod tests {
             require_internal_service_token(&headers_with_token("short")),
             Err(StatusCode::FORBIDDEN)
         );
+    }
+
+    #[test]
+    fn bucket_slot_resets_expired_key_and_sweeps_expired_entries_at_capacity() {
+        let buckets = std::sync::Mutex::new(std::collections::HashMap::new());
+        let start = Instant::now();
+        let window = Duration::from_secs(60);
+        // Fill to capacity = 2 with two distinct keys.
+        assert!(AuthRateLimiter::take_bucket_slot(
+            &buckets, "k1", 1, window, 2, start
+        ));
+        assert!(!AuthRateLimiter::take_bucket_slot(
+            &buckets, "k1", 1, window, 2, start
+        ));
+        assert!(AuthRateLimiter::take_bucket_slot(
+            &buckets, "k2", 1, window, 2, start
+        ));
+        // Capacity full with live buckets refuses a 3rd key without evicting live ones.
+        assert!(!AuthRateLimiter::take_bucket_slot(
+            &buckets, "k3", 1, window, 2, start
+        ));
+        // After window elapses, existing key resets in O(1) and capacity sweep frees expired entries.
+        let later = start + window;
+        assert!(AuthRateLimiter::take_bucket_slot(
+            &buckets, "k1", 1, window, 2, later
+        ));
+        assert!(AuthRateLimiter::take_bucket_slot(
+            &buckets, "k3", 1, window, 2, later
+        ));
     }
 }
