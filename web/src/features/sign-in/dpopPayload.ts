@@ -57,7 +57,12 @@ export function parseStepUpRequired(status: number, body: unknown): StepUpChalle
     return null;
   }
   const action = typeof nested.action === "string" ? nested.action : "sensitive_action";
-  const maxAge = typeof nested.max_age_secs === "number" ? nested.max_age_secs : 300;
+  const maxAge = typeof nested.max_age_secs === "number"
+    && Number.isFinite(nested.max_age_secs)
+    && nested.max_age_secs >= 1
+    && nested.max_age_secs <= 3600
+    ? nested.max_age_secs
+    : 300;
   return { error_code: STEP_UP_REQUIRED_CODE, action, max_age_secs: maxAge };
 }
 

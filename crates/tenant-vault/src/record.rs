@@ -44,12 +44,13 @@ pub struct BoundRecord<A> {
     context: [u8; 32],
 }
 
-impl<A: TenantAuthority> VerifiedTenantCap<A> {
-    /// Bind this organization to the exact v1 record and wrapping context.
+impl<A> VerifiedTenantCap<A> {
+    /// Validate organization ownership and immutable record identity fields
+    /// before deriving the authenticated `AAD` context.
     ///
     /// # Errors
-    /// Rejects foreign ownership, absent identifiers and malformed fields.
-    pub fn bind(self, id: RecordId<'_>) -> Result<BoundRecord<A>, VaultError> {
+    /// Rejects foreign ownership (`Denied`) and nil or malformed fields (`Integrity`).
+    pub fn validate_record(&self, id: &RecordId<'_>) -> Result<(), VaultError> {
         if self.organization != id.organization {
             return Err(VaultError::Denied);
         }
@@ -65,6 +66,17 @@ impl<A: TenantAuthority> VerifiedTenantCap<A> {
         {
             return Err(VaultError::Integrity);
         }
+        Ok(())
+    }
+}
+
+impl<A: TenantAuthority> VerifiedTenantCap<A> {
+    /// Bind this organization to the exact v1 record and wrapping context.
+    ///
+    /// # Errors
+    /// Rejects foreign ownership, absent identifiers and malformed fields.
+    pub fn bind(self, id: RecordId<'_>) -> Result<BoundRecord<A>, VaultError> {
+        self.validate_record(&id)?;
         let purpose = serde_json::to_vec(id.purpose).map_err(|_| VaultError::Integrity)?;
         let context = Sha256::new()
             .chain_update(b"oodhive/custody/aes256gcm/v1")

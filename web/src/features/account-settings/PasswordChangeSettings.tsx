@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 
 type Props = {
   onChangePassword: (current: string, next: string, signal: AbortSignal) => Promise<void>;
-  showError: (error: unknown) => { message: string; field?: "current" | "next" };
+  showError: (error: unknown) => { message: string; field?: "current" | "next"; preserveInputs?: boolean };
 };
 
 function PasswordChangeForm({ onChangePassword, showError, onCancel, onChanged }: Props & {
@@ -24,6 +24,15 @@ function PasswordChangeForm({ onChangePassword, showError, onCancel, onChanged }
     (error.field === "current" ? currentPassword : newPassword).current?.focus();
   }, [error, pending]);
 
+  function handleSubmitError(error_: unknown) {
+    const detail = showError(error_);
+    if (!detail.preserveInputs) {
+      if (detail.field !== "next") setCurrent("");
+      if (detail.field !== "current") setNext("");
+    }
+    setError(detail);
+  }
+
   async function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     if (active.current) return;
@@ -35,12 +44,7 @@ function PasswordChangeForm({ onChangePassword, showError, onCancel, onChanged }
       await onChangePassword(current, next, controller.signal);
       if (!controller.signal.aborted) onChanged();
     } catch (error_) {
-      if (!controller.signal.aborted) {
-        const detail = showError(error_);
-        if (detail.field !== "next") setCurrent("");
-        if (detail.field !== "current") setNext("");
-        setError(detail);
-      }
+      if (!controller.signal.aborted) handleSubmitError(error_);
     } finally {
       if (!controller.signal.aborted) {
         active.current = null;

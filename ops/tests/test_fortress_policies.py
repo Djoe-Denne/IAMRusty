@@ -343,7 +343,7 @@ class FortressPolicyContractTests(unittest.TestCase):
         prod_sec = (ROOT / "ops/deploy/apps/overlays/production-security/kustomization.yaml").read_text(encoding="utf-8")
         self.assertIn("../../../security", prod_sec)
 
-        # 6. Supply-chain workflow enforces cargo-deny, cargo-audit, architecture-check, and Trivy
+        # 6. Supply-chain workflow enforces cargo-deny, cargo-audit, architecture-check, Trivy, and Verus+Kani
         sc_wf = (ROOT / ".github/workflows/supply-chain.yml").read_text(encoding="utf-8")
         for required_cmd in (
             "Cargo.lock",
@@ -351,6 +351,9 @@ class FortressPolicyContractTests(unittest.TestCase):
             "cargo audit",
             "ops/architecture-check/Cargo.toml",
             '"trivy", "image"',
+            "verus-0.2026.12.20.7c69201-x86-linux.zip",
+            "kani-verifier --version",
+            "--verify-mutations --require-external-provers",
         ):
             self.assertIn(required_cmd, sc_wf)
         self.assertIn("ignore-scripts=true", (ROOT / "web/.npmrc").read_text(encoding="utf-8"))
@@ -376,6 +379,57 @@ class FortressPolicyContractTests(unittest.TestCase):
             any(n == "reqwest" and v.startswith("0.11.") for n, v in locked_names),
             "Cargo.lock contains legacy reqwest 0.11",
         )
+
+    def test_envoy_configs_block_all_service_internal_and_honey_prefixes(self):
+        envoy_sources = [
+            ("ops/deploy/mesh/envoy.yaml", False),
+            ("ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml", True),
+            ("ops/tests/k6/ci/config/envoy.yaml", False),
+        ]
+        for rel, is_configmap in envoy_sources:
+            if is_configmap:
+                docs = _load_yaml_docs(rel)
+                cm = next(d for d in docs if d.get("kind") == "ConfigMap" and "envoy.yaml" in d.get("data", {}))
+                cfg = yaml.safe_load(cm["data"]["envoy.yaml"])
+            else:
+                cfg = yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
+            routes = [
+                route
+                for listener in cfg["static_resources"]["listeners"]
+                for chain in listener["filter_chains"]
+                for flt in chain["filters"]
+                if "route_config" in flt.get("typed_config", {})
+                for vhost in flt["typed_config"]["route_config"]["virtual_hosts"]
+                for route in vhost["routes"]
+            ]
+            for svc in ("iam", "hive", "manifesto", "telegraph"):
+                catchall_idx = next(
+                    (
+                        i
+                        for i, r in enumerate(routes)
+                        if r.get("match", {}).get("prefix") == f"/{svc}/"
+                    ),
+                    len(routes),
+                )
+                for suffix in ("internal", "_internal"):
+                    prefix = f"/{svc}/{suffix}/"
+                    block_idx = next(
+                        (
+                            i
+                            for i, r in enumerate(routes)
+                            if r.get("match", {}).get("prefix") == prefix
+                            and r.get("direct_response", {}).get("status") == 404
+                        ),
+                        None,
+                    )
+                    self.assertIsNotNone(
+                        block_idx, f"{rel} missing 404 direct_response for {prefix}"
+                    )
+                    self.assertLess(
+                        block_idx,
+                        catchall_idx,
+                        f"{rel} blocks {prefix} after /{svc}/ catch-all",
+                    )
 
 
 if __name__ == "__main__":

@@ -218,6 +218,15 @@ static_resources:
                         - match: {prefix: /iam/_internal/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
+                        - match: {prefix: /hive/_internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /manifesto/_internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /telegraph/_internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
                         - match: {prefix: /hive/internal/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route

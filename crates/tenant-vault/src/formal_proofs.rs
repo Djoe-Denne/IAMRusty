@@ -1,54 +1,23 @@
-//! Formal verification specifications for `crates/tenant-vault` (STORY-040.07 / ADR 0511 Pillar 4.4).
+//! Formal verification harnesses for `crates/tenant-vault` (STORY-040.07 / ADR 0511 Pillar 4.4).
 //!
-//! Contains:
-//! 1. Deductive SMT non-interference theorems for `Verus` (`#[cfg(verus)]`):
-//!    - `theorem_dek_and_aad_non_interference`: no operation under `VerifiedTenantCap<A>`
-//!      can bind, hit, unwrap, or decrypt a record belonging to `B != A`.
-//!    - `theorem_scoped_txn_sets_tenant_config`: `ScopedTenantTxn<A>` always binds
-//!      `app.current_org_id` to `cap.organization` before exposing a query handle.
-//! 2. Bounded model-checking harnesses for `Kani` (`#[cfg(kani)]`) exercising
-//!    symbolic UUID pairs `(org_a, org_b)` with `org_a != org_b`.
-//! 3. Executable adversarial non-interference tests proving that even a total
-//!    PostgreSQL RLS bypass returning Tenant B's raw ciphertext row fails
-//!    `AES-256-GCM` authentication under Tenant A's `VerifiedTenantCap<A>`.
-
-#[cfg(verus)]
-mod verus_non_interference {
-    //! Verus SMT specification mirror of `VerifiedTenantCap`, `BoundRecord`, and `ScopedTenantTxn`.
-    //! Verified in CI whenever `verus` is invoked against `crates/tenant-vault`.
-
-    pub struct GhostOrgId(pub u128);
-
-    pub struct AbstractVaultState {
-        pub cap_org: u128,
-        pub record_org: u128,
-        pub txn_setting_org: Option<u128>,
-    }
-
-    /// Theorem 1 (Memory & Cryptographic Non-Interference):
-    /// Binding a record under `VerifiedTenantCap<A>` requires `cap_org == record_org != 0`.
-    /// Consequently, two worlds `S1 ==_A S2` differing arbitrarily on `B != A` yield
-    /// identical authorization outcomes and disjoint `AAD` commitments.
-    pub fn theorem_dek_and_aad_non_interference(cap_org: u128, record_org: u128) -> bool {
-        let admitted = cap_org != 0 && cap_org == record_org;
-        !admitted || cap_org == record_org
-    }
-
-    /// Theorem 2 (SQL Transaction Scope Completeness):
-    /// `ScopedTenantTxn<A>` cannot be returned unless `set_config('app.current_org_id', org, true)`
-    /// echoed the exact `cap_org`.
-    pub fn theorem_scoped_txn_sets_tenant_config(
-        cap_org: u128,
-        installed_setting: Option<u128>,
-    ) -> bool {
-        let constructed = cap_org != 0 && installed_setting == Some(cap_org);
-        !constructed || installed_setting == Some(cap_org)
-    }
-}
+//! Verification is split across three complementary layers:
+//! 1. Deductive SMT non-interference proofs for `Verus` + Z3 in
+//!    `crates/tenant-vault/verus/non_interference.rs`, executed directly by `verus`
+//!    in Linux CI (`supply-chain.yml` -> `formal-verification`) alongside live
+//!    negative-mutation proofs that breaking the org guard fails Z3.
+//! 2. Bounded model-checking harnesses for `Kani` + CBMC (`#[cfg(kani)]` below),
+//!    executed directly on this crate via `cargo kani` in Linux CI.
+//! 3. Executable adversarial non-interference unit tests (`#[cfg(test)]` below)
+//!    proving that even a total PostgreSQL RLS bypass returning Tenant B's raw
+//!    ciphertext row fails `AES-256-GCM` authentication under Tenant A's
+//!    `VerifiedTenantCap<A>`.
 
 #[cfg(kani)]
 mod kani_harnesses {
-    use crate::{RecordId, TenantAuthority, VaultError, VerifiedTenantCap};
+    use crate::transaction::is_allowed_rls_setting;
+    use crate::{
+        RecordId, TenantAuthority, UserAuthority, VaultError, VerifiedTenantCap, VerifiedUserCap,
+    };
     use uuid::Uuid;
 
     struct SymbolicAuthority(Option<Uuid>);
@@ -59,16 +28,23 @@ mod kani_harnesses {
         }
     }
 
+    impl UserAuthority for SymbolicAuthority {
+        fn current_user(&self) -> Option<Uuid> {
+            self.0
+        }
+    }
+
     #[kani::proof]
     fn verify_tenant_cap_rejects_nil_and_mismatched_owner() {
+        let has_auth: bool = kani::any();
         let a_bytes: [u8; 16] = kani::any();
         let b_bytes: [u8; 16] = kani::any();
         let org_a = Uuid::from_bytes(a_bytes);
         let org_b = Uuid::from_bytes(b_bytes);
-        let auth = SymbolicAuthority(Some(org_a));
+        let auth = SymbolicAuthority(has_auth.then_some(org_a));
 
         let res = VerifiedTenantCap::verify(&auth, org_b);
-        if org_b.is_nil() || org_a != org_b {
+        if !has_auth || org_b.is_nil() || org_a != org_b {
             assert_eq!(res.err(), Some(VaultError::Denied));
         } else {
             assert!(res.is_ok());
@@ -76,6 +52,24 @@ mod kani_harnesses {
     }
 
     #[kani::proof]
+    fn verify_user_cap_rejects_nil_and_mismatched_user() {
+        let has_auth: bool = kani::any();
+        let a_bytes: [u8; 16] = kani::any();
+        let b_bytes: [u8; 16] = kani::any();
+        let user_a = Uuid::from_bytes(a_bytes);
+        let user_b = Uuid::from_bytes(b_bytes);
+        let auth = SymbolicAuthority(has_auth.then_some(user_a));
+
+        let res = VerifiedUserCap::verify(&auth, user_b);
+        if !has_auth || user_b.is_nil() || user_a != user_b {
+            assert_eq!(res.err(), Some(VaultError::Denied));
+        } else {
+            assert!(res.is_ok());
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(70)]
     fn verify_bound_record_forbids_cross_tenant_aad_binding() {
         let a_bytes: [u8; 16] = kani::any();
         let b_bytes: [u8; 16] = kani::any();
@@ -93,12 +87,104 @@ mod kani_harnesses {
             revision: 1,
             purpose: "connector_secret",
         };
-        assert_eq!(cap.bind(foreign_record).err(), Some(VaultError::Denied));
+        assert_eq!(
+            cap.validate_record(&foreign_record).err(),
+            Some(VaultError::Denied)
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(70)]
+    fn verify_bound_record_rejects_malformed_record_fields() {
+        let org_bytes: [u8; 16] = kani::any();
+        let org = Uuid::from_bytes(org_bytes);
+        kani::assume(!org.is_nil());
+
+        let invalid_case: u8 = kani::any();
+        kani::assume(invalid_case < 5);
+
+        let auth = SymbolicAuthority(Some(org));
+        let cap = VerifiedTenantCap::verify(&auth, org).expect("valid cap");
+        let valid_id = Uuid::from_bytes([7; 16]);
+        let record = match invalid_case {
+            0 => RecordId {
+                organization: org,
+                object: Uuid::nil(),
+                record: valid_id,
+                reference: valid_id,
+                revision: 1,
+                purpose: "connector_secret",
+            },
+            1 => RecordId {
+                organization: org,
+                object: valid_id,
+                record: Uuid::nil(),
+                reference: valid_id,
+                revision: 1,
+                purpose: "connector_secret",
+            },
+            2 => RecordId {
+                organization: org,
+                object: valid_id,
+                record: valid_id,
+                reference: Uuid::nil(),
+                revision: 1,
+                purpose: "connector_secret",
+            },
+            3 => {
+                let neg_rev: i64 = kani::any();
+                kani::assume(neg_rev < 0);
+                RecordId {
+                    organization: org,
+                    object: valid_id,
+                    record: valid_id,
+                    reference: valid_id,
+                    revision: neg_rev,
+                    purpose: "connector_secret",
+                }
+            }
+            _ => RecordId {
+                organization: org,
+                object: valid_id,
+                record: valid_id,
+                reference: valid_id,
+                revision: 1,
+                purpose: "BAD\"PURPOSE",
+            },
+        };
+        assert_eq!(
+            cap.validate_record(&record).err(),
+            Some(VaultError::Integrity)
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn verify_rls_setting_allowlist_rejects_unknown_keys_and_blank_values() {
+        let idx: u8 = kani::any();
+        kani::assume(idx < 6);
+        let candidate = match idx {
+            0 => "app.current_org_id",
+            1 => "app.current_user_id",
+            2 => "role",
+            3 => "search_path",
+            4 => "app.current_org_id; DROP TABLE projects",
+            _ => "",
+        };
+        let blank: bool = kani::any();
+        let value = if blank { "   " } else { "tenant-value" };
+        let allowed = is_allowed_rls_setting(candidate, value);
+        if blank || idx >= 2 {
+            assert!(!allowed);
+        } else {
+            assert!(allowed);
+        }
     }
 }
 
 #[cfg(test)]
 mod adversarial_non_interference_tests {
+    use crate::transaction::is_allowed_rls_setting;
     use crate::{DataKey, RecordId, TenantAuthority, VaultError, VerifiedTenantCap};
     use uuid::Uuid;
 
@@ -183,5 +269,14 @@ mod adversarial_non_interference_tests {
             VerifiedTenantCap::verify(&FixedAuthority(Some(org_a)), org_b).err(),
             Some(VaultError::Denied)
         );
+    }
+
+    #[test]
+    fn rls_setting_allowlist_rejects_arbitrary_guc_keys_and_blank_values() {
+        assert!(is_allowed_rls_setting("app.current_org_id", "abc"));
+        assert!(is_allowed_rls_setting("app.current_user_id", "abc"));
+        assert!(!is_allowed_rls_setting("app.current_org_id", "   "));
+        assert!(!is_allowed_rls_setting("search_path", "public"));
+        assert!(!is_allowed_rls_setting("role", "postgres"));
     }
 }

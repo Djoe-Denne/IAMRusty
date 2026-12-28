@@ -943,7 +943,7 @@
               "properties": {
                 "operation": {
                   "enum": [
-                    "account", "renew", "logout", "authenticator",
+                    "account", "renew", "logout", "step_up", "authenticator",
                     "github_link_start", "github_link_complete", "github_link_confirm",
                     "enterprise_link_start", "enterprise_link_complete",
                     "enterprise_link_confirm", "enterprise_link_cancel",

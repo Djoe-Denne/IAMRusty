@@ -8,6 +8,7 @@ export const password = "Synthetic-Twin-Password-42!";
 type Seed = {
   account?: { id: string; email: string; mfaRequired: boolean; totpCode: string };
   passwordAvailable?: boolean;
+  requireStepUp?: boolean;
   interruptDirectory?: "enroll" | "check_withdrawal";
   workLogin?: "linked" | "factor" | "cancelled" | "unlinked";
 };

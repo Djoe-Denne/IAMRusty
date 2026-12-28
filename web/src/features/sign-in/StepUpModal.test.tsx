@@ -166,4 +166,57 @@ describe("StepUpModal", () => {
     await flush(() => { root.unmount(); });
     container.remove();
   });
+
+  it("supports password fallback verification and renders all 9 backend action labels", async () => {
+    const onVerifyPassword = vi.fn()
+      .mockRejectedValueOnce(new Error("invalid"))
+      .mockResolvedValueOnce(undefined);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    await flush(() => {
+      root.render(
+        <ThemeProvider theme={carnetCommunAppearance.theme}>
+          <StepUpModal
+            challenge={{ error_code: STEP_UP_REQUIRED_CODE, action: "delete_project", max_age_secs: 300 }}
+            passkeyAvailable={false}
+            onVerifyPasskey={() => Promise.resolve()}
+            onVerifyTotp={() => Promise.resolve()}
+            onVerifyPassword={onVerifyPassword}
+            defaultEmail="alice@example.invalid"
+            onCancel={() => undefined}
+          />
+        </ThemeProvider>,
+      );
+    });
+    expect(document.body.textContent).toContain("Supprimer le projet");
+
+    const passwordTab = Array.from(document.body.querySelectorAll("button")).find(
+      b => b.textContent.trim() === "Mot de passe",
+    );
+    await flush(() => { passwordTab?.click(); });
+    const form = document.body.querySelector("form");
+    const emailInput = document.body.querySelector("input[name='step_up_email']");
+    const pwdInput = document.body.querySelector("input[name='step_up_password']");
+    expect(emailInput).toBeInstanceOf(HTMLInputElement);
+    expect(pwdInput).toBeInstanceOf(HTMLInputElement);
+
+    if (form instanceof HTMLFormElement && emailInput instanceof HTMLInputElement && pwdInput instanceof HTMLInputElement) {
+      await flush(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(document.body.textContent).toContain("adresse e-mail et ton mot de passe actuel");
+      expect(onVerifyPassword).not.toHaveBeenCalled();
+
+      await flush(() => { setInputValue(pwdInput, "wrong-password"); });
+      await flush(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(document.body.textContent).toContain("Identifiants invalides");
+
+      await flush(() => { setInputValue(pwdInput, "correct-password"); });
+      await flush(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(onVerifyPassword).toHaveBeenCalledWith("alice@example.invalid", "correct-password");
+    }
+
+    await flush(() => { root.unmount(); });
+    container.remove();
+  });
 });

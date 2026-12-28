@@ -145,17 +145,28 @@ impl BrowserHttpContext {
     }
 
     pub(super) async fn charge(&self, peer: IpAddr) -> Result<(), BrowserRejection> {
-        self.limiter
-            .admit_anonymous_challenge(peer)
-            .await
-            .map_err(admission_error)?;
-        charge_attempts(
-            &self.attempts,
-            crate::rate_limit::normalize_source_ip(peer),
-            self.limiter.window(),
-            self.limiter.browser_challenge_limit(),
-        )
+        charge_peer(&self.limiter, &self.attempts, peer).await
     }
+}
+
+async fn charge_peer(
+    limiter: &AuthRateLimiter,
+    attempts: &Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    peer: IpAddr,
+) -> Result<(), BrowserRejection> {
+    limiter
+        .admit_anonymous_challenge(peer)
+        .await
+        .map_err(admission_error)?;
+    if limiter.has_shared_admission() {
+        return Ok(());
+    }
+    charge_attempts(
+        attempts,
+        crate::rate_limit::normalize_source_ip(peer),
+        limiter.window(),
+        limiter.browser_challenge_limit(),
+    )
 }
 
 pub(super) const fn admission_error(status: StatusCode) -> BrowserSessionError {
@@ -368,8 +379,8 @@ mod tests {
         assert!(!secure_transport("http://iam.example.invalid", &transport));
     }
 
-    #[test]
-    fn browser_challenge_charge_enforces_configured_limit() {
+    #[tokio::test]
+    async fn browser_challenge_charge_enforces_configured_limit() {
         let peer: std::net::IpAddr = "198.51.100.10".parse().unwrap();
         let limiter = crate::rate_limit::AuthRateLimiter::new(
             iam_configuration::security::AuthRateLimitConfig {
@@ -382,31 +393,39 @@ mod tests {
         let attempts = std::sync::Mutex::new(std::collections::HashMap::new());
         assert_eq!(limiter.browser_challenge_limit(), 2);
         assert_eq!(limiter.window(), std::time::Duration::from_secs(60));
-        assert!(super::charge_attempts(
-            &attempts,
-            peer,
-            limiter.window(),
-            limiter.browser_challenge_limit()
-        )
-        .is_ok());
-        assert!(super::charge_attempts(
-            &attempts,
-            peer,
-            limiter.window(),
-            limiter.browser_challenge_limit()
-        )
-        .is_ok());
+        assert!(super::charge_peer(&limiter, &attempts, peer).await.is_ok());
+        assert!(super::charge_peer(&limiter, &attempts, peer).await.is_ok());
         assert!(matches!(
-            super::charge_attempts(
-                &attempts,
-                peer,
-                limiter.window(),
-                limiter.browser_challenge_limit()
-            ),
+            super::charge_peer(&limiter, &attempts, peer).await,
             Err(BrowserRejection(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_attempts"
             ))
         ));
+    }
+
+    #[tokio::test]
+    async fn shared_admission_browser_challenge_does_not_hit_1024_local_cap() {
+        use rate_admission::{Admission, OperationPolicy, Service};
+
+        let shared = Admission::fixture(Service::Iam, OperationPolicy::default());
+        let limiter = crate::rate_limit::AuthRateLimiter::with_shared_for_test(
+            iam_configuration::security::AuthRateLimitConfig {
+                browser_challenge_limit: 5,
+                browser_challenge_subnet_limit: Some(10),
+                ..iam_configuration::security::AuthRateLimitConfig::default()
+            },
+            shared,
+        );
+        let attempts = std::sync::Mutex::new(std::collections::HashMap::new());
+        for idx in 0_u16..1030 {
+            let hi = u8::try_from(idx >> 8).unwrap();
+            let lo = u8::try_from(idx & 0xff).unwrap();
+            let peer = std::net::IpAddr::from([10, hi, lo, 1]);
+            super::charge_peer(&limiter, &attempts, peer)
+                .await
+                .expect("distinct subnet peer must not be locked out by 1024 local cap");
+        }
+        assert!(attempts.lock().unwrap().is_empty());
     }
 }

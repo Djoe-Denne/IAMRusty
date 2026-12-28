@@ -278,3 +278,33 @@ async fn sensitive_routes_keep_local_work_permits_even_without_a_source_budget()
     assert_eq!(allowed.status(), StatusCode::NO_CONTENT);
     assert_eq!(permits.available_permits(), 8);
 }
+
+#[tokio::test]
+async fn shared_admission_does_not_lock_out_unrelated_sources_after_local_bucket_cap() {
+    let shared = Admission::fixture(Service::Iam, OperationPolicy::default());
+    let limiter = AuthRateLimiter::with_shared(
+        AuthRateLimitConfig {
+            max_buckets: 2,
+            source_limit: 5,
+            subnet_limit: Some(10),
+            account_limit: 5,
+            browser_challenge_limit: 5,
+            browser_challenge_subnet_limit: Some(10),
+            ..Default::default()
+        },
+        SecurityMode::Verified,
+        || Ok(shared),
+    )
+    .unwrap();
+    assert!(limiter.has_shared_admission());
+    for octet in 1_u8..=5 {
+        let peer = IpAddr::from([198, 51, octet, 10]);
+        limiter.admit_anonymous_challenge(peer).await.unwrap();
+        let email = format!("user{octet}@example.invalid");
+        limiter.admit_browser_password(peer, &email).await.unwrap();
+        limiter
+            .take_authenticated_account(ISSUER, Uuid::from_u128(u128::from(octet)))
+            .await
+            .unwrap();
+    }
+}

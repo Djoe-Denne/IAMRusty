@@ -423,26 +423,19 @@ impl ProjectUseCaseImpl {
         if filters.owner_type == Some(OwnerType::Personal) {
             return Ok(());
         }
-        let mut scope = manifesto_domain::ProjectReadScope::new();
-        let mut after = None;
-        loop {
-            let owners = self
-                .project_service
-                .organization_owners(filters, after)
-                .await?;
-            let last = owners.len() < manifesto_domain::OWNER_BATCH;
-            validate_owner_batch_order(&mut after, &owners)?;
-            if !owners.is_empty() {
-                // Resolve the entire owner batch in one round trip. An unavailable
-                // or withdrawn organization contributes neither a project nor a count.
-                if let Ok(batch_scope) = directory.project_reads_batch(&owners, actor).await {
-                    scope.extend(batch_scope);
-                }
-            }
-            if last {
-                break;
-            }
-        }
+        let filters_ref: &ProjectListFilters = filters;
+        let scope = resolve_directory_scope(
+            filters_ref.owner_id,
+            directory.as_ref(),
+            actor,
+            |after| async move {
+                self.project_service
+                    .organization_owners(filters_ref, after)
+                    .await
+                    .map_err(ApplicationError::from)
+            },
+        )
+        .await?;
         filters.directory = Some(Arc::new(scope));
         Ok(())
     }
@@ -1166,6 +1159,44 @@ impl ProjectUseCase for ProjectUseCaseImpl {
     }
 }
 
+async fn resolve_directory_scope<F, Fut>(
+    targeted_owner_id: Option<Uuid>,
+    directory: &dyn OrganizationDirectory,
+    actor: &PrincipalRef,
+    mut next_owners: F,
+) -> Result<manifesto_domain::ProjectReadScope, ApplicationError>
+where
+    F: FnMut(Option<Uuid>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<Uuid>, ApplicationError>>,
+{
+    let mut scope = manifesto_domain::ProjectReadScope::new();
+    if let Some(owner_id) = targeted_owner_id {
+        if !owner_id.is_nil() {
+            if let Ok(batch_scope) = directory.project_reads_batch(&[owner_id], actor).await {
+                scope.extend(batch_scope);
+            }
+        }
+        return Ok(scope);
+    }
+    let mut after = None;
+    loop {
+        let owners = next_owners(after).await?;
+        let last = owners.len() < manifesto_domain::OWNER_BATCH;
+        validate_owner_batch_order(&mut after, &owners)?;
+        if !owners.is_empty() {
+            // Resolve the entire owner batch in one round trip. An unavailable
+            // or withdrawn organization contributes neither a project nor a count.
+            if let Ok(batch_scope) = directory.project_reads_batch(&owners, actor).await {
+                scope.extend(batch_scope);
+            }
+        }
+        if last {
+            break;
+        }
+    }
+    Ok(scope)
+}
+
 fn validate_owner_batch_order(
     after: &mut Option<Uuid>,
     owners: &[Uuid],
@@ -1247,5 +1278,42 @@ mod batch_directory_tests {
         assert!(validate_owner_batch_order(&mut cursor, &[a, b]).is_ok());
         assert_eq!(cursor, Some(b));
         assert!(validate_owner_batch_order(&mut cursor, &[a]).is_err());
+    }
+
+    #[tokio::test]
+    async fn targeted_owner_id_scopes_directory_directly_without_scanning_owners() {
+        let allowed = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let actor = PrincipalRef::new("https://iam.test", Uuid::new_v4()).expect("actor");
+        let dir = StubDirectory {
+            allowed,
+            project,
+            failing: Uuid::new_v4(),
+        };
+        let scope = super::resolve_directory_scope(Some(allowed), &dir, &actor, |_| async {
+            panic!("targeted owner_id must not scan organization_owners under SECURITY DEFINER");
+        })
+        .await
+        .expect("targeted scope");
+        assert_eq!(scope.get(&allowed), Some(&BTreeSet::from([project])));
+
+        let empty = super::resolve_directory_scope(Some(Uuid::nil()), &dir, &actor, |_| async {
+            panic!("nil owner_id must not scan organization_owners");
+        })
+        .await
+        .expect("nil scope");
+        assert!(empty.is_empty());
+
+        let unfiltered = super::resolve_directory_scope(None, &dir, &actor, |after| {
+            let owners = if after.is_none() {
+                vec![allowed]
+            } else {
+                Vec::new()
+            };
+            async move { Ok(owners) }
+        })
+        .await
+        .expect("unfiltered scope");
+        assert_eq!(unfiltered.get(&allowed), Some(&BTreeSet::from([project])));
     }
 }

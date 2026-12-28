@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { TwinDirectory } from "./directory.ts";
 import { TwinProtection } from "./protection.ts";
@@ -77,6 +77,7 @@ interface ActiveSession {
   accountId: string;
   keyId: string;
   publicKey: CryptoKey;
+  stepUpVerified: boolean;
 }
 
 interface PendingFlow {
@@ -99,6 +100,7 @@ interface TwinState {
   directory: TwinDirectory;
   protection: TwinProtection;
   passwordAvailable: boolean;
+  requireStepUp: boolean;
   accounts: Map<string, TwinAccount>;
   projects: Map<string, ReturnType<typeof makeContractProjectResponse>>;
   registrationsByOrg: Map<
@@ -166,6 +168,7 @@ function createDefaultState(): TwinState {
     directory: new TwinDirectory(),
     protection: new TwinProtection(),
     passwordAvailable: true,
+    requireStepUp: false,
     accounts,
     projects,
     registrationsByOrg,
@@ -194,7 +197,7 @@ function parseCookies(header: string | undefined): Map<string, string> {
   return map;
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<{ empty: boolean; value: unknown }> {
+async function readJsonBody(req: IncomingMessage): Promise<{ empty: boolean; raw: string; value: unknown }> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -203,9 +206,13 @@ async function readJsonBody(req: IncomingMessage): Promise<{ empty: boolean; val
     if (total > 16_384) throw new Error("Request body too large");
     chunks.push(buf);
   }
-  if (total === 0) return { empty: true, value: {} };
+  if (total === 0) return { empty: true, raw: "", value: {} };
   const raw = Buffer.concat(chunks).toString("utf8");
-  return { empty: false, value: JSON.parse(raw) as unknown };
+  return { empty: false, raw, value: JSON.parse(raw) as unknown };
+}
+
+function sha256Base64Url(raw: string): string {
+  return createHash("sha256").update(raw, "utf8").digest("base64url");
 }
 
 function generateSessionEnvelopeNonce(): string {
@@ -317,6 +324,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     req: IncomingMessage,
     pathname: string,
     requireSession: boolean,
+    expectedPayloadHash?: string,
   ): Promise<{ challenge: IssuedChallenge; session?: ActiveSession } | null> {
     if ("authorization" in req.headers) {
       state.violations.push(`Forbidden Authorization header on ${pathname}`);
@@ -358,6 +366,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         expectedNonce: nonce,
         expectedMethod: req.method ?? "GET",
         expectedUrl,
+        ...(expectedPayloadHash !== undefined ? { expectedPayloadHash } : {}),
       });
     } catch {
       return null;
@@ -412,6 +421,12 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
           state.workLogin = value.workLogin;
         }
         if (typeof value.passwordAvailable === "boolean") state.passwordAvailable = value.passwordAvailable;
+        if (typeof value.requireStepUp === "boolean") {
+          state.requireStepUp = value.requireStepUp;
+          for (const session of state.sessions.values()) {
+            session.stepUpVerified = !value.requireStepUp;
+          }
+        }
         if (value.interruptDirectory === "enroll" || value.interruptDirectory === "check_withdrawal") {
           state.directory.interruptNext = value.interruptDirectory;
         }
@@ -506,6 +521,9 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       } else if (value.operation === "enterprise_test_start") {
         challengeEntry.targetMethod = "POST";
         challengeEntry.targetPath = "/iam/api/browser/enterprise/test/start";
+      } else if (value.operation === "step_up") {
+        challengeEntry.targetMethod = "POST";
+        challengeEntry.targetPath = "/iam/api/browser/step-up";
       }
       state.challenges.set(nonce, challengeEntry);
       recordAndSend(res, {
@@ -575,15 +593,21 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
 
   // Model only the observable password outcome. The Twin has no cryptographic authority.
   async function changePassword(req: IncomingMessage, res: ServerResponse, path: string) {
-    const verified = await verifyOperationProof(req, path, true);
+    const { raw, value } = await readJsonBody(req);
+    const verified = await verifyOperationProof(req, path, true, sha256Base64Url(raw));
     const account = verified?.session && state.accounts.get(verified.session.accountId);
-    const { value } = await readJsonBody(req);
     const reply = (status: number, body?: unknown) => {
       recordAndSend(res, { method: "POST", path, status, body });
     };
-    if (!account || verified.challenge.operation !== "request" || verified.challenge.targetPath !== path
-      || verified.challenge.targetMethod !== "POST") {
+    if (!account || !verified.session || verified.challenge.operation !== "request"
+      || verified.challenge.targetPath !== path || verified.challenge.targetMethod !== "POST") {
       reply(403);
+    } else if (state.requireStepUp && !verified.session.stepUpVerified) {
+      reply(403, {
+        error_code: "step_up_required",
+        action: "change_primary_email_or_password",
+        max_age_secs: 300,
+      });
     } else if (!state.passwordAvailable) {
       reply(503);
     } else if (!isRecord(value) || typeof value.new_password !== "string" || !value.new_password
@@ -595,6 +619,47 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       account.password = value.new_password;
       reply(200, { message: "Password has been successfully changed" });
     }
+  }
+
+  async function handleBrowserStepUp(req: IncomingMessage, res: ServerResponse, path: string) {
+    const { raw, value } = await readJsonBody(req);
+    const verified = await verifyOperationProof(req, path, true, sha256Base64Url(raw));
+    const account = verified?.session && state.accounts.get(verified.session.accountId);
+    const reply = (status: number, body?: unknown) => {
+      recordAndSend(res, { method: "POST", path, status, body });
+    };
+    if (!account || !verified.session || verified.challenge.operation !== "step_up" || !isRecord(value)) {
+      reply(403);
+      return;
+    }
+    const keys = Object.keys(value);
+    if (keys.length === 1 && typeof value.code === "string" && /^\d{6}$/.test(value.code)) {
+      if (!account.mfaRequired || value.code !== account.totpCode) {
+        reply(400, { error: { code: "invalid_code", message: "The authenticator code is invalid." } });
+        return;
+      }
+      verified.session.stepUpVerified = true;
+      reply(200, { step_up_verified_at: new Date().toISOString(), max_age_secs: 300 });
+      return;
+    }
+    if (
+      keys.length === 2
+      && typeof value.email === "string"
+      && typeof value.password === "string"
+    ) {
+      if (
+        account.mfaRequired
+        || value.email.trim().toLowerCase() !== account.email.toLowerCase()
+        || value.password !== account.password
+      ) {
+        reply(401, { error: { code: "invalid_credentials", message: "The email address or password is incorrect." } });
+        return;
+      }
+      verified.session.stepUpVerified = true;
+      reply(200, { step_up_verified_at: new Date().toISOString(), max_age_secs: 300 });
+      return;
+    }
+    reply(400, { error: { code: "invalid_request", message: "The browser request is invalid." } });
   }
 
   // The provider outcome is seeded on the loopback test server. An automatic
@@ -657,7 +722,13 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       return;
     }
     const sessionId = randomUUID();
-    state.sessions.set(sessionId, { sessionId, accountId: account.id, keyId: flow.keyId, publicKey: flow.publicKey });
+    state.sessions.set(sessionId, {
+      sessionId,
+      accountId: account.id,
+      keyId: flow.keyId,
+      publicKey: flow.publicKey,
+      stepUpVerified: !state.requireStepUp,
+    });
     const { id, username, email, avatar_url } = account;
     reply(200, { state: "authenticated", user: { id, username, email, avatar_url }, return_to: flow.returnTo },
       [`oodhive_twin_session=${sessionId}; Path=/; HttpOnly; SameSite=Lax`]);
@@ -687,6 +758,10 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     }
     if (pathname === "/iam/api/auth/password/reset-authenticated" && req.method === "POST") {
       await changePassword(req, res, pathname);
+      return true;
+    }
+    if (pathname === "/iam/api/browser/step-up" && req.method === "POST") {
+      await handleBrowserStepUp(req, res, pathname);
       return true;
     }
     if (state.workLogin && req.method === "POST" && [
@@ -751,6 +826,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         accountId: account.id,
         keyId: verified.challenge.keyId,
         publicKey: verified.challenge.publicKey,
+        stepUpVerified: !state.requireStepUp,
       });
       recordAndSend(res, {
         operationId: "iam.browser.password",
@@ -797,6 +873,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         accountId: account.id,
         keyId: verified.challenge.keyId,
         publicKey: verified.challenge.publicKey,
+        stepUpVerified: !state.requireStepUp,
       });
       recordAndSend(res, {
         method: "POST",
@@ -950,6 +1027,19 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         return true;
       }
       const requestBody = method === "POST" ? (await readJsonBody(req)).value : undefined;
+      if (protectedId && method === "POST" && state.requireStepUp && !verified.session.stepUpVerified) {
+        recordAndSend(res, {
+          method,
+          path: pathname,
+          status: 403,
+          body: {
+            error_code: "step_up_required",
+            action: "organization_custody_change",
+            max_age_secs: 300,
+          },
+        });
+        return true;
+      }
       const actor = verified.session.accountId;
       const result = protectedId
         ? state.protection.dispatch(actor, protectedId, method, requestBody)
