@@ -17,7 +17,7 @@ export type StepUpMethod = "passkey" | "totp" | "password";
 export interface StepUpModalProps {
   readonly challenge: StepUpChallengeInfo | null;
   readonly passkeyAvailable: boolean;
-  readonly onVerifyPasskey: () => Promise<void>;
+  readonly onVerifyPasskey?: (() => Promise<void>) | undefined;
   readonly onVerifyTotp: (code: string) => Promise<void>;
   readonly onVerifyPassword?: ((email: string, password: string) => Promise<void>) | undefined;
   readonly defaultEmail?: string | undefined;
@@ -49,7 +49,8 @@ function StepUpDialogBody({
   const totpInputId = useId();
   const emailInputId = useId();
   const passwordInputId = useId();
-  const [method, setMethod] = useState<StepUpMethod>(passkeyAvailable ? "passkey" : "totp");
+  const canUsePasskey = passkeyAvailable && onVerifyPasskey !== undefined;
+  const [method, setMethod] = useState<StepUpMethod>(canUsePasskey ? "passkey" : "totp");
   const [totpCode, setTotpCode] = useState("");
   const [email, setEmail] = useState(defaultEmail ?? "");
   const [password, setPassword] = useState("");
@@ -59,11 +60,11 @@ function StepUpDialogBody({
   const actionLabel = ACTION_LABELS.get(challenge.action) ?? "Confirmer cette action sensible";
   const maxMinutes = Math.max(1, Math.floor(challenge.max_age_secs / 60));
 
-  async function handlePasskey() {
+  async function handlePasskey(verify: () => Promise<void>) {
     setSubmitting(true);
     setErrorMessage(null);
     try {
-      await onVerifyPasskey();
+      await verify();
     } catch {
       setErrorMessage(
         "Impossible de terminer la vérification par clé d’accès. Réessaie ou utilise un code d’authentification.",
@@ -142,7 +143,7 @@ function StepUpDialogBody({
           </Typography>
 
           <Stack direction={{ xs: "column", sm: "row" }} spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
-            {passkeyAvailable && (
+            {canUsePasskey && (
               <ActionButton
                 emphasis={method === "passkey" ? "primary" : "secondary"}
                 aria-pressed={method === "passkey"}
@@ -180,10 +181,10 @@ function StepUpDialogBody({
             )}
           </Stack>
 
-          {method === "passkey" && passkeyAvailable && (
+          {method === "passkey" && passkeyAvailable && onVerifyPasskey && (
             <ActionButton
               disabled={submitting}
-              onClick={() => { void handlePasskey(); }}
+              onClick={() => { void handlePasskey(onVerifyPasskey); }}
             >
               {submitting ? "Vérification en cours…" : "Vérifier avec une clé d’accès"}
             </ActionButton>

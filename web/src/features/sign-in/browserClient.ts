@@ -290,6 +290,34 @@ function throwResponseError(path: string, response: Response, totpResource: bool
   return invalidResponse();
 }
 
+type PreReadForbidden = { consumed: boolean; validJson: boolean; value: unknown };
+
+async function readForbiddenStepUp(method: RequestMethod, response: Response): Promise<PreReadForbidden> {
+  const isJson = response.headers.get("content-type")?.toLowerCase().includes("application/json");
+  if (!isMutatingMethod(method) || response.status !== 403 || !isJson) {
+    return { consumed: false, validJson: false, value: undefined };
+  }
+  const forbiddenText = await boundedResponseText(response, 4_096);
+  try {
+    const parsed = JSON.parse(forbiddenText) as unknown;
+    const stepUp = parseStepUpRequired(403, parsed);
+    if (stepUp) throw new StepUpRequiredError(stepUp);
+    return { consumed: true, validJson: true, value: parsed };
+  } catch (error) {
+    if (error instanceof StepUpRequiredError) throw error;
+    return { consumed: true, validJson: false, value: undefined };
+  }
+}
+
+async function readJsonPayload(response: Response, preRead: PreReadForbidden): Promise<unknown> {
+  if (preRead.consumed) {
+    if (!preRead.validJson) return invalidResponse();
+    return preRead.value;
+  }
+  const text = await boundedResponseText(response);
+  try { return JSON.parse(text) as unknown; } catch { return invalidResponse(); }
+}
+
 async function requestJson(
   path: string, method: RequestMethod, body: unknown, signal: AbortSignal, proof?: string, loginKey?: string,
   serializedBody?: string,
@@ -313,25 +341,7 @@ async function requestJson(
     ...(payload !== undefined ? { body: payload } : {}),
     signal,
   });
-  let preReadForbidden: { consumed: boolean; validJson: boolean; value: unknown } = {
-    consumed: false, validJson: false, value: undefined,
-  };
-  if (
-    isMutatingMethod(method)
-    && response.status === 403
-    && response.headers.get("content-type")?.toLowerCase().includes("application/json")
-  ) {
-    const forbiddenText = await boundedResponseText(response, 4_096);
-    preReadForbidden.consumed = true;
-    try {
-      const parsed = JSON.parse(forbiddenText) as unknown;
-      const stepUp = parseStepUpRequired(403, parsed);
-      if (stepUp) throw new StepUpRequiredError(stepUp);
-      preReadForbidden = { consumed: true, validJson: true, value: parsed };
-    } catch (error) {
-      if (error instanceof StepUpRequiredError) throw error;
-    }
-  }
+  const preReadForbidden = await readForbiddenStepUp(method, response);
   const totpResource = isTotpResource(path);
   const address = addressResponse(path, response);
   if (address) return address;
@@ -339,14 +349,7 @@ async function requestJson(
   if (noContent) return noContent;
   validateSessionResourceResponse(path, response, totpResource);
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return invalidResponse();
-  let value: unknown;
-  if (preReadForbidden.consumed) {
-    if (!preReadForbidden.validJson) return invalidResponse();
-    value = preReadForbidden.value;
-  } else {
-    const text = await boundedResponseText(response);
-    try { value = JSON.parse(text) as unknown; } catch { return invalidResponse(); }
-  }
+  const value = await readJsonPayload(response, preReadForbidden);
   if (!response.ok) return throwResponseError(path, response, totpResource, value);
   return { status: response.status, value };
 }

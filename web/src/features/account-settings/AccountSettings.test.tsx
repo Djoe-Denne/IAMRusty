@@ -254,4 +254,63 @@ describe("PasswordChangeSettings", () => {
       container.remove();
     }
   });
+
+  it("preserves password inputs on step-up cancel and ignores duplicate submits or aborted completions", async () => {
+    let resolveInFlight: (() => void) | undefined;
+    let rejectInFlight: ((error: Error) => void) | undefined;
+    const onChangePassword = vi.fn()
+      .mockRejectedValueOnce(new Error("step_up_cancelled"))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveInFlight = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectInFlight = reject; }));
+    const showError = (err: unknown): { message: string; field?: "current" | "next"; preserveInputs?: boolean } => {
+      if (err instanceof Error && err.message === "step_up_cancelled") {
+        return { message: "Vérification annulée. Tes champs ont été conservés.", preserveInputs: true };
+      }
+      return { message: "Indisponible" };
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    let root: Root | null = null;
+    const unmount = async () => {
+      const current = root;
+      root = null;
+      if (current) await flush(() => { current.unmount(); });
+    };
+    try {
+      await flush(() => {
+        root = createRoot(container);
+        root.render(<PasswordChangeSettings onChangePassword={onChangePassword} showError={showError} />);
+      });
+      await flush(() => { findButton(container, "Changer le mot de passe").click(); });
+      await flush(() => {
+        setInputValue(getInput(container, "current-password"), "OldPass1!");
+        setInputValue(getInput(container, "new-password"), "NewPass123!");
+      });
+      await flush(() => { getForm(container).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(container.textContent).toContain("Vérification annulée");
+      expect(getInput(container, "current-password").value).toBe("OldPass1!");
+      expect(getInput(container, "new-password").value).toBe("NewPass123!");
+
+      // Double submit while pending is ignored; unmounting aborts and ignores late resolution.
+      await flush(() => { getForm(container).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      await flush(() => { getForm(container).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(onChangePassword).toHaveBeenCalledTimes(2);
+      await unmount();
+      await flush(() => { resolveInFlight?.(); });
+
+      // Unmounting while a second submission rejects also ignores late error handling.
+      await flush(() => {
+        root = createRoot(container);
+        root.render(<PasswordChangeSettings onChangePassword={onChangePassword} showError={showError} />);
+      });
+      await flush(() => { findButton(container, "Changer le mot de passe").click(); });
+      await flush(() => { getForm(container).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      await unmount();
+      await flush(() => { rejectInFlight?.(new Error("late_failure")); });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

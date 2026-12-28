@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   browserAccount, browserBeginTotp, browserCancelTotp, browserChangePassword, browserConfirmTotp,
-  browserLogout, browserPatchProfile, browserProtectionRequest, browserRenew, browserSignup, browserTotpStatus, browserWorkConnections,
+  browserLogout, browserPatchProfile, browserProtectionRequest, browserRenew, browserSignup, browserStepUp,
+  browserTotpStatus, browserWorkConnections,
   browserWorkRequest, browserWorkTest, cancelApp, cancelWorkLink, cancelWorkSignup, confirmAddressLink,
   confirmApp, confirmGithubLink, confirmProviderSignup, confirmWorkLink, consumeRecommendation,
   hasReplacementSessionHint, hasRecommendation, hasSessionHint, passwordChangeError, prepareApp,
@@ -11,6 +12,8 @@ import {
   startWorkLink, startWorkSignup, BrowserSignInError,
 } from "./browserClient";
 import * as browserKey from "./browserKey";
+import { STEP_UP_REQUIRED_CODE } from "./dpopPayload";
+import { registerStepUpHandler } from "./stepUpCoordinator";
 
 const KEY_ID = "K".repeat(43);
 const OTHER_KEY = "O".repeat(43);
@@ -73,6 +76,8 @@ describe("browserClient session hints and error mappers", () => {
     expect(passwordChangeError(new BrowserSignInError("incorrect_current_password")).field).toBe("current");
     expect(passwordChangeError(new BrowserSignInError("empty_string")).field).toBe("current");
     expect(passwordChangeError(new BrowserSignInError("validation_failed")).field).toBe("next");
+    expect(passwordChangeError(new BrowserSignInError("step_up_cancelled")).preserveInputs).toBe(true);
+    expect(passwordChangeError(new BrowserSignInError("step_up_required")).preserveInputs).toBe(true);
     expect(passwordChangeError(new BrowserSignInError("session_unavailable")).message).toContain("session");
     expect(passwordChangeError(new BrowserSignInError("too_many_attempts")).message).toContain("tentatives");
     expect(passwordChangeError(new Error("other")).message).toContain("confirmée");
@@ -251,5 +256,73 @@ describe("browserClient bound endpoints", () => {
     await browserRenew(KEY_ID, signal);
     mockPair(true, new Response(null, { status: 204 }));
     await browserLogout(KEY_ID, signal);
+  });
+
+  it("handles browserStepUp password/invalid responses, non-step-up 403 mutations, and Hive step-up replay", async () => {
+    vi.spyOn(browserKey, "browserBinding").mockResolvedValue(await testBinding());
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const signal = new AbortController().signal;
+
+    // browserStepUp with password factor and invalid response rejection.
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(jsonResp(200, { step_up_verified_at: "2026-12-28T00:00:00Z", max_age_secs: 300 }));
+    await expect(browserStepUp(KEY_ID, { kind: "password", email: "a@example.test", password: "Pass1!" }, signal))
+      .resolves.toEqual({ verifiedAt: "2026-12-28T00:00:00Z", maxAgeSecs: 300 });
+    fetch.mockResolvedValueOnce(challengeResp(true)).mockResolvedValueOnce(jsonResp(200, { ok: true }));
+    await expect(browserStepUp(KEY_ID, { kind: "totp", code: "123456" }, signal))
+      .rejects.toMatchObject({ code: "invalid_response" });
+
+    // Non-step-up 403 JSON and malformed 403 JSON on mutating IAM endpoints fall through cleanly.
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(jsonResp(403, { error: { error_code: "forbidden", message: "denied" } }));
+    await expect(browserPatchProfile(
+      { id: USER_ID, username: "alice", email: "a@example.test", avatar_url: null, github_linked: false, bindingKeyId: KEY_ID },
+      { username: "alice2" },
+      signal,
+    )).rejects.toMatchObject({ code: "profile_forbidden" });
+
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(new Response("{not-json", { status: 403, headers: { "content-type": "application/json" } }));
+    await expect(browserChangePassword(KEY_ID, "Old12345!", "New12345!", signal))
+      .rejects.toMatchObject({ code: "session_unavailable" });
+
+    // Non-step-up 403 malformed JSON on a non-session-validated mutating endpoint returns invalid_response.
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(new Response("{not-json", { status: 403, headers: { "content-type": "application/json" } }));
+    await expect(browserWorkTest(KEY_ID, ATTEMPT_ID, signal))
+      .rejects.toMatchObject({ code: "invalid_response" });
+
+    // Valid non-step-up 403 JSON on a non-session-validated mutating endpoint surfaces parsed error.
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(jsonResp(403, { error: { code: "csrf_rejected", message: "denied" } }));
+    await expect(browserWorkTest(KEY_ID, ATTEMPT_ID, signal))
+      .rejects.toMatchObject({ code: "csrf_rejected" });
+
+    // Repeated 403 step_up_required after replay fails closed with step_up_required (no loop).
+    const unregisterAlways = registerStepUpHandler(() => Promise.resolve(true));
+    try {
+      fetch.mockResolvedValueOnce(challengeResp(true))
+        .mockResolvedValueOnce(jsonResp(403, { error_code: STEP_UP_REQUIRED_CODE, action: "change_primary_email_or_password", max_age_secs: 300 }))
+        .mockResolvedValueOnce(challengeResp(true))
+        .mockResolvedValueOnce(jsonResp(403, { error_code: STEP_UP_REQUIRED_CODE, action: "change_primary_email_or_password", max_age_secs: 300 }));
+      await expect(browserChangePassword(KEY_ID, "Old12345!", "New12345!", signal))
+        .rejects.toMatchObject({ code: "step_up_required" });
+
+      // Hive POST 403 step_up_required triggers step-up handler and transparently replays once.
+      fetch.mockResolvedValueOnce(challengeResp(true))
+        .mockResolvedValueOnce(jsonResp(403, { error_code: STEP_UP_REQUIRED_CODE, action: "organization_custody_change", max_age_secs: 300 }))
+        .mockResolvedValueOnce(challengeResp(true))
+        .mockResolvedValueOnce(jsonResp(200, { mode: "customer_managed" }));
+      await expect(browserProtectionRequest(KEY_ID, ORG_ID, signal, { action: "rotate" }))
+        .resolves.toMatchObject({ status: 200, value: { mode: "customer_managed" } });
+    } finally {
+      unregisterAlways();
+    }
+
+    // Hive POST 403 with malformed JSON falls through cleanly without throwing.
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(new Response("{bad-json", { status: 403, headers: { "content-type": "application/json" } }));
+    await expect(browserProtectionRequest(KEY_ID, ORG_ID, signal, { action: "rotate" }))
+      .resolves.toMatchObject({ status: 403, value: undefined });
   });
 });

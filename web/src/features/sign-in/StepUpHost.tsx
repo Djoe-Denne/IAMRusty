@@ -64,7 +64,6 @@ export function StepUpHost() {
     <StepUpModal
       challenge={active.request.challenge}
       passkeyAvailable={false}
-      onVerifyPasskey={() => Promise.reject(new Error("passkey_unavailable"))}
       onVerifyTotp={async (code) => {
         await browserStepUp(active.request.keyId, { kind: "totp", code }, active.request.signal);
         settle(active, true);
