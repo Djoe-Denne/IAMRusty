@@ -2,11 +2,15 @@
 
 use crate::{challenge::VerifiedChallenge, BrowserProofError};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
-use sqlx::{pool::PoolConnection, Connection as _, Postgres};
+use sqlx::{pool::PoolConnection, Postgres};
 use std::time::Duration;
 
 const REPLAY_CHECKOUT_BUDGET: Duration = Duration::from_millis(600);
 const REPLAY_TRANSACTION_BUDGET: Duration = Duration::from_millis(200);
+/// Default replay ledger pool size per worker instance.
+pub const DEFAULT_MAX_CONNECTIONS: u32 = 16;
+/// Upper safety bound for the replay ledger pool per worker instance.
+pub const MAX_ALLOWED_CONNECTIONS: u32 = 64;
 
 /// An interrupted checkout must never enter `SQLx`'s unbounded return/ping path.
 ///
@@ -33,12 +37,29 @@ pub struct ReplayLedger {
 }
 
 impl ReplayLedger {
-    /// Validate trusted configuration and create a bounded lazy pool.
+    /// Validate trusted configuration and create a bounded lazy pool with the
+    /// default concurrency cap.
     ///
     /// # Errors
     /// Returns a redacted error if the DSN is invalid, uses the wrong login or
     /// does not require full TLS verification.
     pub fn from_dsn(dsn: &str) -> Result<Self, BrowserProofError> {
+        Self::from_dsn_with_max_connections(dsn, DEFAULT_MAX_CONNECTIONS)
+    }
+
+    /// Validate trusted configuration and create a bounded lazy pool with an
+    /// explicit connection ceiling (`1..=64`).
+    ///
+    /// # Errors
+    /// Returns a redacted error if the DSN is invalid, uses the wrong login,
+    /// does not require full TLS verification, or passes an out-of-range pool cap.
+    pub fn from_dsn_with_max_connections(
+        dsn: &str,
+        max_connections: u32,
+    ) -> Result<Self, BrowserProofError> {
+        if !(1..=MAX_ALLOWED_CONNECTIONS).contains(&max_connections) {
+            return Err(BrowserProofError);
+        }
         let options = dsn
             .parse::<PgConnectOptions>()
             .map_err(|_| BrowserProofError)?;
@@ -48,9 +69,9 @@ impl ReplayLedger {
             return Err(BrowserProofError);
         }
         let pool = PgPoolOptions::new()
-            .max_connections(4)
+            .max_connections(max_connections)
             .acquire_timeout(REPLAY_CHECKOUT_BUDGET)
-            // Startup settings cover BEGIN too, and survive caller cancellation.
+            // Startup settings apply to every statement and survive caller cancellation.
             .connect_lazy_with(options.options([
                 ("statement_timeout", "150ms"),
                 ("lock_timeout", "100ms"),
@@ -89,25 +110,19 @@ impl ReplayLedger {
         session: &[u8; 32],
         challenge: &VerifiedChallenge,
     ) -> Result<bool, BrowserProofError> {
-        // Arm before BEGIN; outer Check/lifecycle cancellation still disposes
-        // of any checkout whose transaction was not confirmed committed.
+        // Arm before dispatch; outer Check/lifecycle cancellation still disposes
+        // of any checkout whose single-statement autocommit did not finish cleanly.
         let mut checkout = ReplayCheckout {
             connection,
             committed: false,
         };
-        let mut transaction = checkout
-            .connection
-            .begin()
-            .await
-            .map_err(|_| BrowserProofError)?;
         let consumed = sqlx::query_scalar("SELECT iam_browser_replay.consume($1, $2, $3)")
             .bind(session.as_slice())
             .bind(challenge.nonce_digest.as_slice())
             .bind(challenge.expires_at)
-            .fetch_one(&mut *transaction)
+            .fetch_one(&mut *checkout.connection)
             .await
             .map_err(|_| BrowserProofError)?;
-        transaction.commit().await.map_err(|_| BrowserProofError)?;
         checkout.committed = true;
         Ok(consumed)
     }
@@ -115,9 +130,32 @@ impl ReplayLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplayLedger, VerifiedChallenge};
+    use super::{ReplayLedger, VerifiedChallenge, MAX_ALLOWED_CONNECTIONS};
     use chrono::{TimeDelta, Utc};
     use std::{net::TcpListener, time::Duration};
+
+    #[tokio::test]
+    async fn max_connections_and_dsn_bounds_fail_closed() {
+        let valid = "postgres://iam_session_replay@127.0.0.1/ledger?sslmode=verify-full";
+        assert!(ReplayLedger::from_dsn(valid).is_ok());
+        assert!(ReplayLedger::from_dsn_with_max_connections(valid, 1).is_ok());
+        assert!(
+            ReplayLedger::from_dsn_with_max_connections(valid, MAX_ALLOWED_CONNECTIONS).is_ok()
+        );
+        assert!(ReplayLedger::from_dsn_with_max_connections(valid, 0).is_err());
+        assert!(
+            ReplayLedger::from_dsn_with_max_connections(valid, MAX_ALLOWED_CONNECTIONS + 1)
+                .is_err()
+        );
+        assert!(
+            ReplayLedger::from_dsn("postgres://wrong@127.0.0.1/ledger?sslmode=verify-full")
+                .is_err()
+        );
+        assert!(ReplayLedger::from_dsn(
+            "postgres://iam_session_replay@127.0.0.1/ledger?sslmode=require"
+        )
+        .is_err());
+    }
 
     #[tokio::test]
     async fn tls_checkout_has_its_own_deadline_before_the_replay_transaction() {

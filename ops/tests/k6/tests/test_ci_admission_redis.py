@@ -28,7 +28,7 @@ class AdmissionRedisTests(unittest.TestCase):
             self.assertEqual(len(matching), 1)
             rule = matching[0]
             self.assertIn(f"~admission:v1:{{{service}}}:*", rule)
-            self.assertIn("-@all +hello +ping +eval +get +pttl +set", rule)
+            self.assertIn("-@all +hello +ping +eval +evalsha +get +pttl +set", rule)
             self.assertNotIn("flush", rule.lower())
         hive_authz, = [line for line in lines if line.startswith("user authz-hive ")]
         self.assertIn("&authz:v1:wake:hive -@all +hello +ping +publish +subscribe +unsubscribe", hive_authz)

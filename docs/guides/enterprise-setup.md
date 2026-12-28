@@ -345,7 +345,7 @@ non-exportable **`iam-password`** HMAC key (64 bytes, generated in Transit,
 `derived = false`). Use a distinct, stable `key_id`, role and token file.
 Grant only the [metadata, HMAC and verification permissions](../contracts/password-verifier.md#installed-boundary).
 
-IAM uses Argon2id v19, 524,288 KiB (512 MiB) per operation, three passes,
+IAM uses Argon2id v19, 131,072 KiB (128 MiB) per operation, three passes,
 four lanes and a fresh 16-byte salt. The 32-byte result is transient.
 The authority computes or verifies HMAC-SHA-512 over the versioned header,
 separator, writer's account UUID and derivation. The database holds the

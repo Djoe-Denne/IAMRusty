@@ -6,7 +6,7 @@ use crate::browser::{self, BrowserEdge};
 use crate::clock::{boot_time, within_boot_budget};
 use crate::config::{reserved_fallback_from_env, ExtAuthzConfig};
 use crate::iam_fallback::BrowserFallback;
-use crate::jwks_cache::{JwksCache, KeyStatus};
+use crate::jwks_cache::{AuthorizedJwks, JwksCache, KeyStatus};
 use crate::postgres_replica::ReplicaRuntime;
 use crate::replica_proof::ReplicaAdmission;
 use axum::body::Bytes;
@@ -18,8 +18,6 @@ use axum::Router;
 use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
 use jsonwebtoken::decode_header;
 use rate_admission::{Admission, Service};
-use rustycog::http::UserIdExtractor;
-use rustycog::permission::PrincipalPolicy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -63,7 +61,6 @@ impl DecisionCounts {
 pub struct AuthzState {
     admission: Admission,
     cache: Arc<JwksCache>,
-    audience: String,
     registry: HashMap<String, KeyStatus>,
     platform_issuer: String,
     replica: Option<Arc<ReplicaAdmission>>,
@@ -149,15 +146,16 @@ impl AuthzState {
         {
             return Err("EXT_AUTHZ_PLATFORM_ISSUER is required (fail-closed)".into());
         }
-        let cache = JwksCache::new(
+        let cache = JwksCache::with_verifier_policy(
             config.jwks_url,
             config.poll_interval,
             config.negative_cache_ttl,
+            config.audience.clone(),
+            config.platform_issuer.clone(),
         )?;
         Ok(Self {
             admission,
             cache,
-            audience: config.audience,
             platform_issuer: config.platform_issuer,
             replica: None,
             browser: None,
@@ -362,17 +360,13 @@ async fn decide(
         return deny("JWT header without kid");
     };
 
-    let doc = match authorized_key_document(state, &kid).await {
-        Ok(d) => d,
-        Err(err) => return deny(&err),
-    };
-    let extractor = match verifier(state, &doc) {
-        Ok(extractor) => extractor,
+    let snapshot = match authorized_snapshot(state, &kid).await {
+        Ok(snapshot) => snapshot,
         Err(err) => return deny(&err),
     };
 
-    let verified = match extractor.extract_verified_principal(&token).await {
-        Ok(verified) if state.cache.still_authorizes(&kid, &doc) => verified,
+    let verified = match snapshot.extractor.extract_verified_principal(&token).await {
+        Ok(verified) if state.cache.still_authorizes_version(&kid, snapshot.version) => verified,
         Ok(_) => return deny("JWKS authorization snapshot expired or replaced"),
         Err(err) => return deny(&format!("JWT rejected: {err}")),
     };
@@ -386,7 +380,7 @@ async fn decide(
     {
         return budget_refusal(refusal);
     }
-    if !state.cache.still_authorizes(&kid, &doc) {
+    if !state.cache.still_authorizes_version(&kid, snapshot.version) {
         return deny("JWKS authorization changed during admission");
     }
     let (status, mut headers) = allow(&principal.iss, &principal.sub.to_string());
@@ -399,29 +393,11 @@ async fn decide(
     (status, headers)
 }
 
-async fn authorized_key_document(state: &AuthzState, kid: &str) -> Result<String, String> {
+async fn authorized_snapshot(state: &AuthzState, kid: &str) -> Result<AuthorizedJwks, String> {
     if state.status_override(kid).is_some_and(KeyStatus::is_denied) {
         return Err(format!("kid {kid} denied by registry"));
     }
-    let doc = state.cache.document_for_kid(kid).await?;
-    if state
-        .cache
-        .status_for_kid(kid)
-        .is_some_and(KeyStatus::is_denied)
-    {
-        return Err(format!("kid {kid} is not admitted for bearer requests"));
-    }
-    Ok(doc)
-}
-
-fn verifier(state: &AuthzState, doc: &str) -> Result<UserIdExtractor, String> {
-    let extractor = UserIdExtractor::from_inline_jwks(doc, Some(state.audience.as_str()))
-        .map_err(|error| format!("JWKS rejected: {error}"))?;
-    let policy = PrincipalPolicy::new(state.platform_issuer.clone(), false)
-        .map_err(|error| format!("platform policy rejected: {error}"))?;
-    extractor
-        .with_principal_policy(policy)
-        .map_err(|error| format!("platform policy rejected: {error}"))
+    state.cache.authorized_snapshot_for_kid(kid).await
 }
 
 fn deny(reason: &str) -> (StatusCode, HeaderMap) {
@@ -482,6 +458,7 @@ mod tests {
     use super::*;
     use crate::jwks_fixtures::JwksFixtures;
     use base64::Engine;
+    use rustycog::http::UserIdExtractor;
     use rustycog::testing::http::jwt::{
         test_rs256_jwks_json as legacy_test_jwks, Rs256TokenOptions, TEST_JWT_AUDIENCE,
         TEST_PLATFORM_ISSUER, TEST_RS256_KID,

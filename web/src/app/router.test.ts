@@ -23,6 +23,7 @@ describe("Web routes", () => {
     await import("./router");
 
     const routes = createBrowserRouter.mock.calls[0]?.[0];
+    expect(routes?.find((route) => route.path === "/account/settings")?.lazy).toBeTypeOf("function");
     expect(routes?.find((route) => route.path === "/ui-reference")?.lazy).toBeTypeOf("function");
     expect(routes?.find((route) => route.path === "/ui-security")?.lazy).toBeTypeOf("function");
   });

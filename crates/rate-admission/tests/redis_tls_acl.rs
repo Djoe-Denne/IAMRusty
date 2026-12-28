@@ -146,7 +146,7 @@ fn acl_contents() -> String {
         let _ = writeln!(
             out,
             "user admission-{role} on >{pass} resetkeys ~admission:v1:{{{role}}}:* \
-             resetchannels -@all +hello +ping +eval +get +pttl +set"
+             resetchannels -@all +hello +ping +eval +evalsha +get +pttl +set"
         );
     }
     out

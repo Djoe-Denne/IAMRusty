@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const PROBE_BUDGET: Duration = Duration::from_millis(900);
+const DEFAULT_REPLICA_MAX_CONNECTIONS: u32 = 16;
+const MAX_REPLICA_CONNECTIONS: u32 = 64;
 const SNAPSHOT_SQL: &str = "
     SELECT r.generation,
            EXISTS (SELECT 1 FROM public.iam_session_liveness_checkpoints WHERE challenge = $2),
@@ -30,9 +32,9 @@ struct PostgresReplica {
 }
 
 impl PostgresReplica {
-    fn new(options: PgConnectOptions, configured_generation: Uuid) -> Self {
+    fn new(options: PgConnectOptions, configured_generation: Uuid, max_connections: u32) -> Self {
         let pool = PgPoolOptions::new()
-            .max_connections(4)
+            .max_connections(max_connections)
             .acquire_timeout(Duration::from_millis(150))
             .connect_lazy_with(rustycog::db::runtime_postgres_options(options));
         Self {
@@ -176,9 +178,18 @@ impl ReplicaRuntime {
             .ok()
             .and_then(|value| Uuid::parse_str(&value).ok())
             .ok_or("missing or invalid replica generation")?;
+        let max_connections = parse_replica_max_connections(
+            std::env::var("EXT_AUTHZ_REPLICA_MAX_CONNECTIONS")
+                .ok()
+                .as_deref(),
+        )?;
         let checkpoint = CheckpointClient::from_env()?;
         Ok(Some(Self {
-            replica: Arc::new(PostgresReplica::new(options, configured_generation)),
+            replica: Arc::new(PostgresReplica::new(
+                options,
+                configured_generation,
+                max_connections,
+            )),
             checkpoint,
         }))
     }
@@ -299,6 +310,17 @@ fn build_iam_https_client(
         .map_err(|_| "IAM workload HTTP client setup failed".into())
 }
 
+fn parse_replica_max_connections(raw: Option<&str>) -> Result<u32, String> {
+    raw.map_or(Ok(DEFAULT_REPLICA_MAX_CONNECTIONS), |value| {
+        value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|count| (1..=MAX_REPLICA_CONNECTIONS).contains(count))
+            .ok_or_else(|| "invalid EXT_AUTHZ_REPLICA_MAX_CONNECTIONS".into())
+    })
+}
+
 fn tls_file(variable: &str) -> Result<Option<Vec<u8>>, String> {
     std::env::var_os(variable)
         .map(|path| std::fs::read(path).map_err(|_| format!("cannot read {variable}")))
@@ -307,14 +329,25 @@ fn tls_file(variable: &str) -> Result<Option<Vec<u8>>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_iam_https_client, PgSslMode, PostgresReplica, Uuid};
+    use super::{
+        build_iam_https_client, parse_replica_max_connections, PgSslMode, PostgresReplica, Uuid,
+    };
+
+    #[test]
+    fn replica_pool_cap_parser_uses_default_and_rejects_out_of_range_values() {
+        assert_eq!(parse_replica_max_connections(None).unwrap(), 16);
+        assert_eq!(parse_replica_max_connections(Some("24")).unwrap(), 24);
+        assert!(parse_replica_max_connections(Some("0")).is_err());
+        assert!(parse_replica_max_connections(Some("65")).is_err());
+        assert!(parse_replica_max_connections(Some("bad")).is_err());
+    }
 
     #[tokio::test]
     async fn admission_replica_preserves_tls_and_bounds_postgres_work() {
         let options = "postgres://localhost/fixture?sslmode=verify-full&application_name=admission"
             .parse()
             .unwrap();
-        let replica = PostgresReplica::new(options, Uuid::new_v4());
+        let replica = PostgresReplica::new(options, Uuid::new_v4(), 16);
         let startup = replica.pool.connect_options();
         assert_eq!(startup.get_application_name(), Some("admission"));
         assert!(matches!(startup.get_ssl_mode(), PgSslMode::VerifyFull));

@@ -6,6 +6,7 @@ mod m20261020_000002_apparatus_runtime_admission;
 mod m20261221_000002_authorization_journal;
 mod m20261226_000001_tenant_rls_policies;
 mod m20261228_000001_harden_project_owner_scope;
+mod m20261228_000002_projects_name_trgm_index;
 
 pub struct Migrator;
 
@@ -19,6 +20,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261221_000002_authorization_journal::Migration),
             Box::new(m20261226_000001_tenant_rls_policies::Migration),
             Box::new(m20261228_000001_harden_project_owner_scope::Migration),
+            Box::new(m20261228_000002_projects_name_trgm_index::Migration),
         ]
     }
 }

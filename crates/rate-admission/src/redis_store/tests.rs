@@ -86,4 +86,59 @@ fn command_sends_one_bounded_eval_with_all_keys_before_arguments() {
         "$1\r\n3\r\n$5\r\nkey-a\r\n$5\r\nkey-b\r\n$5\r\nkey-c\r\n",
         "$5\r\n60000\r\n$2\r\n30\r\n$3\r\n300\r\n$2\r\n10\r\n"
     )));
+
+    let script = Script::new(SCRIPT);
+    let sha_bytes = evalsha_command(script.get_hash(), &keys, 60).get_packed_command();
+    let sha_body = std::str::from_utf8(&sha_bytes).unwrap();
+    assert!(sha_body.starts_with("*10\r\n$7\r\nEVALSHA\r\n$40\r\n"));
+    assert!(sha_body.contains(script.get_hash()));
+    assert!(sha_body.ends_with(concat!(
+        "$1\r\n3\r\n$5\r\nkey-a\r\n$5\r\nkey-b\r\n$5\r\nkey-c\r\n",
+        "$5\r\n60000\r\n$2\r\n30\r\n$3\r\n300\r\n$2\r\n10\r\n"
+    )));
+    assert_eq!(parse_max_in_flight(None), Ok(DEFAULT_MAX_IN_FLIGHT));
+    assert_eq!(parse_max_in_flight(Some("256")), Ok(256));
+    assert!(parse_max_in_flight(Some("0")).is_err());
+    assert!(parse_max_in_flight(Some("2049")).is_err());
+    assert!(parse_max_in_flight(Some("nan")).is_err());
+
+    let now = Instant::now();
+    let future = now + Duration::from_millis(50);
+    let noscript = redis::RedisError::from((ErrorKind::NoScriptError, "NOSCRIPT"));
+    let other = redis::RedisError::from((ErrorKind::ResponseError, "ERR"));
+    assert!(should_fallback_to_eval(&noscript, now, future));
+    assert!(!should_fallback_to_eval(&noscript, future, now));
+    assert!(!should_fallback_to_eval(&other, now, future));
+}
+
+#[tokio::test]
+async fn charge_fails_closed_when_slots_are_exhausted_or_redis_is_unreachable() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    let info = connection_info(
+        &format!("rediss://127.0.0.1:{port}"),
+        Service::Iam,
+        "fixture".into(),
+    )
+    .expect("connection info");
+    let client = Client::open(info).expect("client");
+    let store = RedisStore {
+        client,
+        script: Script::new(SCRIPT),
+        connection: RwLock::new(None),
+        reconnect: Mutex::new(()),
+        slots: Semaphore::new(1),
+    };
+    let counters = [Counter {
+        key: "k".into(),
+        limit: 10,
+    }];
+    let held = store.slots.try_acquire().expect("take only slot");
+    assert_eq!(store.charge(&counters, 60).await, Err(Refusal::Unavailable));
+    drop(held);
+    assert_eq!(store.charge(&counters, 60).await, Err(Refusal::Unavailable));
 }

@@ -49,7 +49,7 @@ the checkout. Use the same password authority configuration for the monolith.
    `key_id`, current `version`, `tls_group = "X25519MLKEM768"` and two
    workers. See the [operator inputs](../../docs/contracts/password-verifier.md#operator-inputs)
    for the exact files and environment variables for each runtime.
-2. Allocate 512 MiB per concurrent Argon2id operation plus service overhead.
+2. Allocate 128 MiB per concurrent Argon2id operation plus service overhead.
    The two-worker profile has no waiting queue. Keep the `iam-password` HMAC
    key separate from project wrapping, signing, browser and factor credentials.
    Follow the [rotation procedure](../../docs/contracts/password-verifier.md#rotation-and-retirement)

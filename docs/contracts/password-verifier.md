@@ -93,11 +93,13 @@ Never pass the role value or underlying key in an environment variable.
 ## Bytes, limits and failure decisions
 
 Use the shared `password-kdf` implementation: Argon2id version 19,
-524,288 KiB (512 MiB) per operation, three passes, four logical lanes,
+131,072 KiB (128 MiB) per operation, three passes, four logical lanes,
 16 fresh random salt bytes and 32 transient output bytes. The fixed profile
 does not interpret costs from a credential. The per-request workspace,
-owned input copy, derivation and MAC input are cleared on drop. This
-does not claim complete erasure of compiler, HTTP or TLS library buffers.
+owned input copy, derivation and MAC input are cleared on drop; worker
+workspaces are pooled and zeroized before returning to the pool or releasing
+the worker permit. This does not claim complete erasure of compiler, HTTP or
+TLS library buffers.
 
 The stored ASCII record is bounded to 255 bytes. It consists of a header,
 a dollar sign and the provider's versioned HMAC tag. The header starts with
@@ -105,7 +107,7 @@ a literal `$` and uses `$` between all six fields:
 
 1. `oodhive-v1`
 2. `standard`
-3. `argon2id-v19-m524288-t3-p4`
+3. `argon2id-v19-m131072-t3-p4`
 4. The canonical lower-case hyphenated key UUID
 5. The canonical decimal key version
 6. The unpadded base64url salt
@@ -120,14 +122,15 @@ provider state. A database-only disclosure still exposes account metadata
 and protected records. Revoke the relevant roles and require recovery when
 independent control of the protection key is lost.
 
-Each password decision admits at most `workers` requests per instance
-(1–8). Two workers require 1 GiB for workspaces alone; the local and
-hosted IAM fixture budgets are 1536 MiB including overhead. Use the
-two-worker profile there. Admission has no waiting queue. A blocking
-worker holds its permit through erasure even if the request times out
-or is cancelled. The worker deadline is 12 seconds; each provider call
-allows two seconds for connection establishment within four seconds total.
-These are component bounds, not an end-to-end response guarantee.
+Each password decision admits at most `workers` concurrent KDF operations per
+instance (1–8) and releases the KDF permit immediately after derivation and
+workspace zeroization, before the post-KDF Transit MAC/verify HTTP calls.
+Two workers require 256 MiB for workspaces alone; the local and hosted IAM
+fixture budgets stay within 1536 MiB including overhead. Admission has no
+waiting queue. A blocking worker holds its permit through erasure even if the
+request times out or is cancelled. The worker deadline is 12 seconds; each
+provider call allows two seconds for connection establishment within four
+seconds total. These are component bounds, not an end-to-end response guarantee.
 
 Each call rereads the role file. A separate pool with one permit per
 configured worker bounds these blocking reads. There is no waiting queue.

@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { browserStepUp } from "./browserClient";
 import { registerStepUpHandler, type StepUpRequest } from "./stepUpCoordinator";
-import { StepUpModal } from "./StepUpModal";
+
+const LazyStepUpModal = lazy(async () => {
+  const { StepUpModal } = await import("./StepUpModal");
+  return { default: StepUpModal };
+});
 
 interface ActivePrompt {
   readonly id: number;
@@ -61,24 +65,26 @@ export function StepUpHost() {
   if (!active) return null;
 
   return (
-    <StepUpModal
-      challenge={active.request.challenge}
-      passkeyAvailable={false}
-      onVerifyTotp={async (code) => {
-        await browserStepUp(active.request.keyId, { kind: "totp", code }, active.request.signal);
-        settle(active, true);
-      }}
-      onVerifyPassword={async (email, password) => {
-        await browserStepUp(
-          active.request.keyId,
-          { kind: "password", email, password },
-          active.request.signal,
-        );
-        settle(active, true);
-      }}
-      onCancel={() => {
-        settle(active, false);
-      }}
-    />
+    <Suspense fallback={null}>
+      <LazyStepUpModal
+        challenge={active.request.challenge}
+        passkeyAvailable={false}
+        onVerifyTotp={async (code) => {
+          await browserStepUp(active.request.keyId, { kind: "totp", code }, active.request.signal);
+          settle(active, true);
+        }}
+        onVerifyPassword={async (email, password) => {
+          await browserStepUp(
+            active.request.keyId,
+            { kind: "password", email, password },
+            active.request.signal,
+          );
+          settle(active, true);
+        }}
+        onCancel={() => {
+          settle(active, false);
+        }}
+      />
+    </Suspense>
   );
 }

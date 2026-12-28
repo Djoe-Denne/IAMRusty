@@ -512,3 +512,164 @@ async fn durable_projection_orders_gaps_recovers_pending_and_retries_lost_acks()
     server.request_shutdown(budget);
     let _ = server.wait_for_server_exit().await;
 }
+
+async fn seed_manifesto_reconcile_schema(
+    db: &sea_orm::DatabaseConnection,
+    org_id: Uuid,
+    user_ids: &[Uuid; 3],
+    project_ids: &[Uuid; 3],
+    comp_ids: &[Uuid; 3],
+) {
+    use sea_orm::{ConnectionTrait as _, DbBackend, Statement};
+
+    let schema = r"
+CREATE TABLE projects (
+    id UUID PRIMARY KEY, owner_type TEXT NOT NULL, owner_id UUID NOT NULL,
+    visibility TEXT NOT NULL, status TEXT NOT NULL
+);
+CREATE TABLE project_components (id UUID PRIMARY KEY, project_id UUID NOT NULL);
+CREATE TABLE project_members (
+    id UUID PRIMARY KEY, project_id UUID NOT NULL, user_id UUID NOT NULL,
+    is_owner BOOLEAN NOT NULL, removed_at TIMESTAMPTZ NULL
+);
+CREATE TABLE resources (id UUID PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE permissions (id UUID PRIMARY KEY, level TEXT NOT NULL);
+CREATE TABLE role_permissions (id UUID PRIMARY KEY, resource_id UUID NOT NULL, permission_id UUID NOT NULL);
+CREATE TABLE project_member_role_permissions (member_id UUID NOT NULL, role_permission_id UUID NOT NULL);
+    ";
+    db.execute_unprepared(schema).await.expect("create schema");
+    let (res_id, perm_id, rp_id) = (
+        Uuid::from_u128(41),
+        Uuid::from_u128(51),
+        Uuid::from_u128(61),
+    );
+    for (sql, vals) in [
+        (
+            "INSERT INTO resources (id, name) VALUES ($1, 'project')",
+            vec![res_id.into()],
+        ),
+        (
+            "INSERT INTO permissions (id, level) VALUES ($1, 'read')",
+            vec![perm_id.into()],
+        ),
+        (
+            "INSERT INTO role_permissions (id, resource_id, permission_id) VALUES ($1, $2, $3)",
+            vec![rp_id.into(), res_id.into(), perm_id.into()],
+        ),
+    ] {
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            vals,
+        ))
+        .await
+        .unwrap();
+    }
+    let member_ids = [
+        Uuid::from_u128(31),
+        Uuid::from_u128(32),
+        Uuid::from_u128(33),
+    ];
+    for (idx, pid) in project_ids.iter().enumerate() {
+        let (owner_type, visibility) = if idx == 0 {
+            ("personal", "public")
+        } else {
+            ("organization", "internal")
+        };
+        for (sql, vals) in [
+            (
+                "INSERT INTO projects (id, owner_type, owner_id, visibility, status) VALUES ($1, $2, $3, $4, 'active')",
+                vec![(*pid).into(), owner_type.into(), org_id.into(), visibility.into()],
+            ),
+            (
+                "INSERT INTO project_components (id, project_id) VALUES ($1, $2)",
+                vec![comp_ids[idx].into(), (*pid).into()],
+            ),
+            (
+                "INSERT INTO project_members (id, project_id, user_id, is_owner) VALUES ($1, $2, $3, true)",
+                vec![member_ids[idx].into(), (*pid).into(), user_ids[idx].into()],
+            ),
+            (
+                "INSERT INTO project_member_role_permissions (member_id, role_permission_id) VALUES ($1, $2)",
+                vec![member_ids[idx].into(), rp_id.into()],
+            ),
+        ] {
+            db.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres, sql, vals))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn reconcile_keyset_pagination_streams_multiple_pages_from_postgres() {
+    use sea_orm::Database;
+    use sentinel_sync::{fga_client::Tuple, reconcile::load_desired_tuples_with_page_size};
+
+    let container = Postgres::default()
+        .with_tag("16-alpine")
+        .start()
+        .await
+        .expect("start postgres for reconcile keyset test");
+    let port = container.get_host_port_ipv4(5432).await.expect("pg port");
+    let db_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let db = Database::connect(&db_url).await.expect("connect pg");
+
+    let org_id = Uuid::from_u128(100);
+    let user_ids = [Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)];
+    let project_ids = [
+        Uuid::from_u128(11),
+        Uuid::from_u128(12),
+        Uuid::from_u128(13),
+    ];
+    let comp_ids = [
+        Uuid::from_u128(21),
+        Uuid::from_u128(22),
+        Uuid::from_u128(23),
+    ];
+    seed_manifesto_reconcile_schema(&db, org_id, &user_ids, &project_ids, &comp_ids).await;
+
+    // Page size 2 forces multi-page keyset cursors on all 5 queries (3 rows each).
+    let tuples = load_desired_tuples_with_page_size(&db, 2)
+        .await
+        .expect("load desired tuples across multiple keyset pages");
+    assert!(tuples.contains(&Tuple::wildcard_user("project", project_ids[0], "viewer")));
+    assert!(tuples.contains(&Tuple::userset(
+        "project",
+        project_ids[1],
+        "viewer",
+        "organization",
+        org_id,
+        "viewer"
+    )));
+    assert!(tuples.contains(&Tuple::object(
+        "project",
+        project_ids[2],
+        "organization",
+        "organization",
+        org_id
+    )));
+    for idx in 0..3 {
+        assert!(tuples.contains(&Tuple::user(
+            "project",
+            project_ids[idx],
+            "owner",
+            user_ids[idx]
+        )));
+        assert!(tuples.contains(&Tuple::user(
+            "project",
+            project_ids[idx],
+            "viewer",
+            user_ids[idx]
+        )));
+        assert!(tuples.contains(&Tuple::object(
+            "component",
+            comp_ids[idx],
+            "project",
+            "project",
+            project_ids[idx]
+        )));
+    }
+    assert_eq!(tuples.len(), 14);
+}
