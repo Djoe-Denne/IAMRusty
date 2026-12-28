@@ -49,7 +49,8 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
         Err(DbErr::Custom(
-            "Owner-scope SECURITY DEFINER hardening cannot be downgraded automatically".into(),
+            "Owner-scope SECURITY DEFINER hardening requires an explicit retention decision and cannot be downgraded automatically"
+                .into(),
         ))
     }
 }

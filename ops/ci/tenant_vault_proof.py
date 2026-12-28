@@ -94,6 +94,8 @@ def verify_vault_invariants(crate_dir: Path, rls_sql: Path | None = None) -> lis
     # 2. Record AAD tenant binding: must enforce self.organization == id.organization before hashing.
     if "if self.organization != id.organization" not in record_src:
         errors.append("BoundRecord::bind missing mandatory cross-tenant ownership guard")
+    if "self.validate_record(&id)?" not in record_src:
+        errors.append("BoundRecord::bind must invoke validate_record(&id)? before hashing")
     if ".chain_update(self.organization.as_bytes())" not in record_src:
         errors.append("BoundRecord AAD derivation missing organization_id binding")
     if "Aad::from(self.context)" not in record_src:
@@ -231,15 +233,19 @@ def run_verus_prover(crate_dir: Path, *, required: bool, verify_mutations: bool)
         return ["required external prover `verus` not found on PATH"] if required else []
 
     verus_file = crate_dir / VERUS_REL_PATH
-    proc = subprocess.run(
-        [verus_bin, "--crate-type=lib", str(verus_file)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [verus_bin, "--crate-type=lib", str(verus_file)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ["verus SMT verification timed out after 180s"]
     combined = f"{proc.stdout}\n{proc.stderr}"
     match = VERUS_VERIFIED_RE.search(combined)
     if proc.returncode != 0 or not match or int(match.group(1)) < MIN_VERUS_VERIFIED_ITEMS:
@@ -248,7 +254,7 @@ def run_verus_prover(crate_dir: Path, *, required: bool, verify_mutations: bool)
             f"verus SMT verification failed (exit {proc.returncode}, expected >= {MIN_VERUS_VERIFIED_ITEMS} verified, 0 errors):\n{tail}"
         ]
 
-    print(f"[tenant-vault-proof] Verus Z3 verified {match.group(1)} items, 0 errors.")
+    print(f"[tenant-vault-proof] Verus Z3 verified {match.group(1)} items, 0 errors.", flush=True)
 
     if verify_mutations:
         with tempfile.TemporaryDirectory(prefix="tenant-vault-verus-mutant-") as tmp:
@@ -258,15 +264,19 @@ def run_verus_prover(crate_dir: Path, *, required: bool, verify_mutations: bool)
             if mutated == original:
                 return ["verus live mutant setup failed: org guard snippet not found"]
             mutant.write_text(mutated, encoding="utf-8")
-            mproc = subprocess.run(
-                [verus_bin, "--crate-type=lib", str(mutant)],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
+            try:
+                mproc = subprocess.run(
+                    [verus_bin, "--crate-type=lib", str(mutant)],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return ["verus live mutant check timed out after 180s"]
             mcombined = f"{mproc.stdout}\n{mproc.stderr}"
             if mproc.returncode == 0 or not VERUS_ERROR_RE.search(mcombined):
                 tail = "\n".join(mcombined.strip().splitlines()[-20:])
@@ -274,7 +284,10 @@ def run_verus_prover(crate_dir: Path, *, required: bool, verify_mutations: bool)
                     "verus live mutant did not fail with a Z3 verification error "
                     f"(exit {mproc.returncode}):\n{tail}"
                 ]
-            print("[tenant-vault-proof] Verus live negative mutant rejected by Z3 with explicit verification error.")
+            print(
+                "[tenant-vault-proof] Verus live negative mutant rejected by Z3 with explicit verification error.",
+                flush=True,
+            )
     return []
 
 
@@ -284,15 +297,24 @@ def run_kani_prover(crate_dir: Path, *, required: bool) -> list[str]:
     if not kani_bin:
         return ["required external prover `cargo-kani` not found on PATH"] if required else []
 
-    proc = subprocess.run(
-        ["cargo", "kani", "--manifest-path", str(crate_dir / "Cargo.toml")],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    print("[tenant-vault-proof] Running cargo kani CBMC harnesses...", flush=True)
+    try:
+        proc = subprocess.run(
+            ["cargo", "kani", "--manifest-path", str(crate_dir / "Cargo.toml")],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        partial = f"{out_s}\n{err_s}"
+        tail = "\n".join(partial.strip().splitlines()[-40:])
+        return [f"cargo kani timed out after 600s:\n{tail}"]
     combined = f"{proc.stdout}\n{proc.stderr}"
     if proc.returncode != 0:
         tail = "\n".join(combined.strip().splitlines()[-40:])
@@ -305,7 +327,7 @@ def run_kani_prover(crate_dir: Path, *, required: bool) -> list[str]:
         return [
             f"cargo kani verified {success_count}/{len(REQUIRED_KANI_HARNESSES)} expected harnesses cleanly"
         ]
-    print(f"[tenant-vault-proof] Kani CBMC verified all {success_count} harnesses cleanly.")
+    print(f"[tenant-vault-proof] Kani CBMC verified all {success_count} harnesses cleanly.", flush=True)
     return []
 
 

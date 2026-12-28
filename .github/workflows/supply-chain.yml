@@ -229,5 +229,5 @@ jobs:
           cargo kani setup --use-local-bundle "$tool_dir/$kani_bundle"
           cargo kani --version
       - name: Run Verus Z3 theorems, live Z3 mutant rejection, and Kani CBMC harnesses
-        run: python3 -B ops/ci/tenant_vault_proof.py --verify-mutations --require-external-provers
+        run: python3 -u -B ops/ci/tenant_vault_proof.py --verify-mutations --require-external-provers
       - uses: ./.github/actions/compiler-cache-stats

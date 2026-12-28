@@ -69,6 +69,7 @@ mod kani_harnesses {
     }
 
     #[kani::proof]
+    #[kani::unwind(70)]
     fn verify_bound_record_forbids_cross_tenant_aad_binding() {
         let a_bytes: [u8; 16] = kani::any();
         let b_bytes: [u8; 16] = kani::any();
@@ -86,10 +87,14 @@ mod kani_harnesses {
             revision: 1,
             purpose: "connector_secret",
         };
-        assert_eq!(cap.bind(foreign_record).err(), Some(VaultError::Denied));
+        assert_eq!(
+            cap.validate_record(&foreign_record).err(),
+            Some(VaultError::Denied)
+        );
     }
 
     #[kani::proof]
+    #[kani::unwind(70)]
     fn verify_bound_record_rejects_malformed_record_fields() {
         let org_bytes: [u8; 16] = kani::any();
         let org = Uuid::from_bytes(org_bytes);
@@ -147,10 +152,14 @@ mod kani_harnesses {
                 purpose: "BAD\"PURPOSE",
             },
         };
-        assert_eq!(cap.bind(record).err(), Some(VaultError::Integrity));
+        assert_eq!(
+            cap.validate_record(&record).err(),
+            Some(VaultError::Integrity)
+        );
     }
 
     #[kani::proof]
+    #[kani::unwind(32)]
     fn verify_rls_setting_allowlist_rejects_unknown_keys_and_blank_values() {
         let idx: u8 = kani::any();
         kani::assume(idx < 6);
