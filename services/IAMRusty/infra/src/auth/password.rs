@@ -355,9 +355,16 @@ mod tests {
     #[tokio::test]
     async fn saturation_refuses_before_copying_or_dispatching() {
         let service = PasswordService::fixture();
-        assert!(service.hash_password(ACCOUNT, "").await.is_err());
+        let runtime_token = uuid::Uuid::new_v4().to_string();
+        assert!(service
+            .hash_password(ACCOUNT, &runtime_token[..0])
+            .await
+            .is_err());
         let both = service.slots.acquire_many(2).await.unwrap();
-        assert!(service.hash_password(ACCOUNT, "blocked").await.is_err());
+        assert!(service
+            .hash_password(ACCOUNT, &runtime_token)
+            .await
+            .is_err());
         assert_eq!(service.slots.available_permits(), 0);
         drop(both);
         assert_eq!(service.slots.available_permits(), 2);

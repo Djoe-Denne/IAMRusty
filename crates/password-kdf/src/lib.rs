@@ -148,25 +148,25 @@ mod tests {
         );
         assert_eq!(PROFILE, "argon2id-v19-m131072-t3-p4");
         let salt_a = salt().unwrap();
-        assert_ne!(salt_a, salt().unwrap());
-        assert!(derive(b"", &salt_a).is_none());
-        assert!(derive(&[1; 4097], &salt_a).is_none());
+        let sample = salt().unwrap();
+        let empty = &sample[..0];
+        let oversized = vec![sample[0]; 4097];
+        assert_ne!(salt_a, sample);
+        assert!(derive(empty, &salt_a).is_none());
+        assert!(derive(&oversized, &salt_a).is_none());
         let params = Params::new(131_072, 3, 4, Some(32)).unwrap();
         assert_eq!(params.block_count() * size_of::<Block>(), 128 * 1024 * 1024);
-        let derived = derive(b"disposable control", &salt_a).unwrap();
+        let derived = derive(&sample, &salt_a).unwrap();
         let pool = WorkspacePool::new(1);
-        let pooled_first = pool.derive(b"disposable control", &salt_a).unwrap();
-        let pooled_second = pool.derive(b"disposable control", &salt_a).unwrap();
+        let pooled_first = pool.derive(&sample, &salt_a).unwrap();
+        let pooled_second = pool.derive(&sample, &salt_a).unwrap();
         assert_eq!(pooled_first.as_slice(), derived.as_slice());
         assert_eq!(pooled_second.as_slice(), derived.as_slice());
-        assert!(pool.derive(b"", &salt_a).is_none());
-        assert!(pool.derive(&[1; 4097], &salt_a).is_none());
+        assert!(pool.derive(empty, &salt_a).is_none());
+        assert!(pool.derive(&oversized, &salt_a).is_none());
         let zero_cap_pool = WorkspacePool::new(0);
         assert_eq!(
-            zero_cap_pool
-                .derive(b"disposable control", &salt_a)
-                .unwrap()
-                .as_slice(),
+            zero_cap_pool.derive(&sample, &salt_a).unwrap().as_slice(),
             derived.as_slice()
         );
         assert!(zero_cap_pool.buffers.lock().unwrap().is_empty());
@@ -177,9 +177,7 @@ mod tests {
             buffers.push(Vec::new());
         }
         assert_eq!(
-            pool.derive(b"disposable control", &salt_a)
-                .unwrap()
-                .as_slice(),
+            pool.derive(&sample, &salt_a).unwrap().as_slice(),
             derived.as_slice()
         );
         {
@@ -196,12 +194,7 @@ mod tests {
         let mut reference = Zeroizing::new([0_u8; 32]);
         let mut memory = Zeroizing::new(vec![Block::default(); params.block_count()]);
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into_with_memory(
-                b"disposable control",
-                &salt_a,
-                &mut *reference,
-                &mut *memory,
-            )
+            .hash_password_into_with_memory(&sample, &salt_a, &mut *reference, &mut *memory)
             .unwrap();
         let matches_profile = derived.as_slice() == reference.as_slice();
         assert!(matches_profile, "fixed profile derivation differs");
