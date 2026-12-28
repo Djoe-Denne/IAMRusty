@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 
 type Props = {
   onChangePassword: (current: string, next: string, signal: AbortSignal) => Promise<void>;
-  showError: (error: unknown) => { message: string; field?: "current" | "next" };
+  showError: (error: unknown) => { message: string; field?: "current" | "next"; preserveInputs?: boolean };
 };
 
 function PasswordChangeForm({ onChangePassword, showError, onCancel, onChanged }: Props & {
@@ -37,8 +37,10 @@ function PasswordChangeForm({ onChangePassword, showError, onCancel, onChanged }
     } catch (error_) {
       if (!controller.signal.aborted) {
         const detail = showError(error_);
-        if (detail.field !== "next") setCurrent("");
-        if (detail.field !== "current") setNext("");
+        if (!detail.preserveInputs) {
+          if (detail.field !== "next") setCurrent("");
+          if (detail.field !== "current") setNext("");
+        }
         setError(detail);
       }
     } finally {

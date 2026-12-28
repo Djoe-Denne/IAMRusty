@@ -216,6 +216,18 @@ static_resources:
                           match: {prefix: /iam/_internal/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *anonymous_optional_authz
+                        - name: private_hive_underscore_internal_catchall
+                          match: {prefix: /hive/_internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *anonymous_optional_authz
+                        - name: private_manifesto_underscore_internal_catchall
+                          match: {prefix: /manifesto/_internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *anonymous_optional_authz
+                        - name: private_telegraph_underscore_internal_catchall
+                          match: {prefix: /telegraph/_internal/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *anonymous_optional_authz
                         - name: private_hive_internal_catchall
                           match: {prefix: /hive/internal/}
                           direct_response: {status: 404}

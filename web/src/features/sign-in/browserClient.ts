@@ -3,8 +3,12 @@ import {
   BindingUnavailable, browserBinding, clearWorkLogin, forgetBrowserBinding, newBrowserBinding,
   selectedWorkLogin, selectWorkLogin,
 } from "./browserKey";
-import { computePayloadHash, isMutatingMethod } from "./dpopPayload";
+import {
+  computePayloadHash, executeWithStepUpReplay, isMutatingMethod, parseStepUpRequired,
+  type StepUpChallengeInfo,
+} from "./dpopPayload";
 import { invalidNewPasswordCodes } from "./passwordRecoveryClient";
+import { requestRegisteredStepUp } from "./stepUpCoordinator";
 import type { SignInState } from "./SignInView";
 
 type SignInOperation = "password" | "github_start" | "enterprise_start" | "complete" | "mfa";
@@ -14,7 +18,7 @@ type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | 
 type WorkSignupOperation = "enterprise_signup_start" | "enterprise_signup_complete" | "enterprise_signup_confirm" | "enterprise_signup_cancel";
 type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
 type WorkLinkOperation = "enterprise_link_start" | "enterprise_link_complete" | "enterprise_link_confirm" | "enterprise_link_cancel";
-type Operation = SignInOperation | SignupOperation | GithubSignupOperation | WorkSignupOperation | GithubLinkOperation | WorkLinkOperation | "account" | "renew" | "logout" | "authenticator";
+type Operation = SignInOperation | SignupOperation | GithubSignupOperation | WorkSignupOperation | GithubLinkOperation | WorkLinkOperation | "account" | "renew" | "logout" | "step_up" | "authenticator";
 type RequestMethod = "GET" | "POST" | "PATCH" | "DELETE";
 export interface BrowserAccount {
   id: string;
@@ -46,6 +50,7 @@ const paths: Record<Operation, string> = {
   account: "/iam/api/browser/account",
   renew: "/iam/api/browser/renew",
   logout: "/iam/api/browser/logout",
+  step_up: "/iam/api/browser/step-up",
   signup: "/iam/api/browser/signup",
   signup_complete: "/iam/api/browser/signup/complete",
   github_signup_start: "/iam/api/browser/github/signup/start",
@@ -108,6 +113,12 @@ function updateSessionHint(keyId: string, active: boolean) {
 export class BrowserSignInError extends Error {
   constructor(readonly code: string) {
     super("Browser sign-in failed");
+  }
+}
+
+class StepUpRequiredError extends Error {
+  constructor(readonly challenge: StepUpChallengeInfo) {
+    super("Step-up verification required");
   }
 }
 
@@ -302,6 +313,25 @@ async function requestJson(
     ...(payload !== undefined ? { body: payload } : {}),
     signal,
   });
+  let preReadForbidden: { consumed: boolean; validJson: boolean; value: unknown } = {
+    consumed: false, validJson: false, value: undefined,
+  };
+  if (
+    isMutatingMethod(method)
+    && response.status === 403
+    && response.headers.get("content-type")?.toLowerCase().includes("application/json")
+  ) {
+    const forbiddenText = await boundedResponseText(response, 4_096);
+    preReadForbidden.consumed = true;
+    try {
+      const parsed = JSON.parse(forbiddenText) as unknown;
+      const stepUp = parseStepUpRequired(403, parsed);
+      if (stepUp) throw new StepUpRequiredError(stepUp);
+      preReadForbidden = { consumed: true, validJson: true, value: parsed };
+    } catch (error) {
+      if (error instanceof StepUpRequiredError) throw error;
+    }
+  }
   const totpResource = isTotpResource(path);
   const address = addressResponse(path, response);
   if (address) return address;
@@ -309,9 +339,14 @@ async function requestJson(
   if (noContent) return noContent;
   validateSessionResourceResponse(path, response, totpResource);
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return invalidResponse();
-  const text = await boundedResponseText(response);
   let value: unknown;
-  try { value = JSON.parse(text) as unknown; } catch { return invalidResponse(); }
+  if (preReadForbidden.consumed) {
+    if (!preReadForbidden.validJson) return invalidResponse();
+    value = preReadForbidden.value;
+  } else {
+    const text = await boundedResponseText(response);
+    try { value = JSON.parse(text) as unknown; } catch { return invalidResponse(); }
+  }
   if (!response.ok) return throwResponseError(path, response, totpResource, value);
   return { status: response.status, value };
 }
@@ -345,13 +380,42 @@ async function boundedResponseText(response: Response, limit = 16_384): Promise<
 type BoundOperationResult = { status: number; value: unknown; keyId: string };
 
 function operationFlags(operation: Operation, body: Record<string, string>) {
-  const established = operation === "account" || operation === "renew" || operation === "logout" || operation === "authenticator"
+  const established = operation === "account" || operation === "renew" || operation === "logout"
+    || operation === "step_up" || operation === "authenticator"
     || operation.startsWith("github_link_") || operation.startsWith("enterprise_link_");
   const waitsForRevocation = operation === "logout" || ((operation === "mfa" || operation === "authenticator")
     && body.action === "confirm");
   const starting = operation === "password" || operation === "github_start" || operation === "enterprise_start" || operation === "signup"
     || operation === "github_signup_start" || operation === "enterprise_signup_start";
   return { established, waitsForRevocation, starting };
+}
+
+async function withStepUpReplay<T>(
+  keyId: string,
+  signal: AbortSignal,
+  run: () => Promise<T>,
+): Promise<T> {
+  const outcome = await executeWithStepUpReplay<T>(
+    async () => {
+      try {
+        const value = await run();
+        return { status: 200, body: undefined, value };
+      } catch (error) {
+        if (error instanceof StepUpRequiredError) {
+          return { status: 403, body: error.challenge };
+        }
+        throw error;
+      }
+    },
+    (info) => requestRegisteredStepUp({ challenge: info, keyId, signal }),
+  );
+  if (parseStepUpRequired(outcome.status, outcome.body)) {
+    throw new BrowserSignInError(outcome.replayed ? "step_up_required" : "step_up_cancelled");
+  }
+  if (outcome.value === undefined) {
+    return invalidResponse();
+  }
+  return outcome.value;
 }
 
 async function bootstrapBoundOperation<T>(operation: Operation, deadline: AbortSignal, bootstrap: () => Promise<T>): Promise<T> {
@@ -392,7 +456,7 @@ async function boundOperation(
   guidedExisting = false,
 ): Promise<BoundOperationResult> {
   const { established, waitsForRevocation, starting } = operationFlags(operation, body);
-  return withDeadline(signal, waitsForRevocation ? 10_000 : 5_000, async (deadline) => {
+  const runOnce = () => withDeadline(signal, waitsForRevocation ? 10_000 : 5_000, async (deadline) => {
     const challengePath = established ? sessionChallengePath : "/iam/api/browser/challenge";
     const loginKey = operation === "complete" || operation === "mfa" ? expectedKeyId : undefined;
     const bootstrap = () => requestChallenge(operation, challengePath, starting, guidedExisting, deadline, loginKey);
@@ -429,6 +493,10 @@ async function boundOperation(
     deadline.throwIfAborted();
     return { ...result, keyId: binding.keyId };
   });
+  if (established && operation !== "account" && operation !== "step_up" && expectedKeyId !== undefined) {
+    return withStepUpReplay(expectedKeyId, signal, runOnce);
+  }
+  return runOnce();
 }
 
 async function requestChallenge(
@@ -727,13 +795,42 @@ async function boundResourceRequest(
   body: unknown,
   signal: AbortSignal,
 ) {
-  return withDeadline(signal, 5_000, async (deadline) => {
+  const runOnce = () => withDeadline(signal, 5_000, async (deadline) => {
     const serializedBody = method !== "GET" ? JSON.stringify(body) : undefined;
     const proof = await resourceProof(keyId, path, method, deadline, serializedBody);
     const result = await requestJson(path, method, body, deadline, proof, undefined, serializedBody);
     deadline.throwIfAborted();
     return result;
   });
+  if (isMutatingMethod(method)) {
+    return withStepUpReplay(keyId, signal, runOnce);
+  }
+  return runOnce();
+}
+
+export type StepUpFactor =
+  | { kind: "totp"; code: string }
+  | { kind: "password"; email: string; password: string };
+
+/** Establish a fresh `< 300 s` step-up timestamp on the active bound browser session. */
+export async function browserStepUp(
+  keyId: string,
+  factor: StepUpFactor,
+  signal: AbortSignal,
+): Promise<{ verifiedAt: string; maxAgeSecs: number }> {
+  const body = factor.kind === "totp"
+    ? { code: factor.code }
+    : { email: factor.email, password: factor.password };
+  const result = await boundOperation("step_up", body, signal, keyId);
+  const data = object(result.value);
+  if (
+    result.status !== 200
+    || typeof data.step_up_verified_at !== "string"
+    || typeof data.max_age_secs !== "number"
+  ) {
+    return invalidResponse();
+  }
+  return { verifiedAt: data.step_up_verified_at, maxAgeSecs: data.max_age_secs };
 }
 
 export async function browserWorkTest(keyId: string, testId: string, signal: AbortSignal) {
@@ -777,7 +874,7 @@ async function hiveRequest(
   keyId: string, path: string, signal: AbortSignal, body: unknown, timeoutMs: number, limit: number,
   change?: { id: string; version: number },
 ) {
-  return withDeadline(signal, timeoutMs, async (deadline) => {
+  const runOnce = () => withDeadline(signal, timeoutMs, async (deadline) => {
     const method = body === undefined ? "GET" : "POST";
     const serializedBody = body === undefined ? undefined : JSON.stringify(body);
     const proof = await resourceProof(keyId, path, method, deadline, serializedBody);
@@ -797,10 +894,36 @@ async function hiveRequest(
       if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")
         || !/\bno-store\b/i.test(response.headers.get("cache-control") ?? "")) return invalidResponse();
       value = JSON.parse(await boundedResponseText(response, limit)) as unknown;
+    } else if (
+      method === "POST"
+      && response.status === 403
+      && response.headers.get("content-type")?.toLowerCase().includes("application/json")
+    ) {
+      try {
+        const parsed = JSON.parse(await boundedResponseText(response, 4_096)) as unknown;
+        const stepUp = parseStepUpRequired(403, parsed);
+        if (stepUp) {
+          deadline.throwIfAborted();
+          return { status: 403, etag: null, value: stepUp };
+        }
+      } catch {
+        // Non-JSON or unrelated 403 falls through to the standard Hive status handling.
+      }
     }
     deadline.throwIfAborted();
     return { status: response.status, etag: response.headers.get("etag"), value };
   });
+  if (body === undefined) {
+    return runOnce();
+  }
+  const outcome = await executeWithStepUpReplay(
+    async () => {
+      const result = await runOnce();
+      return { status: result.status, body: result.value, value: result };
+    },
+    (info) => requestRegisteredStepUp({ challenge: info, keyId, signal }),
+  );
+  return outcome.value ?? { status: outcome.status, etag: null, value: outcome.body };
 }
 
 /** Fresh exact resource admission, pinned to the displayed account's proof key. */
@@ -962,7 +1085,11 @@ export async function browserCancelTotp(keyId: string, enrollmentId: string, sig
   if (result.status !== 204) return invalidResponse();
 }
 
-export function passwordChangeError(error: unknown): { message: string; field?: "current" | "next" } {
+export function passwordChangeError(error: unknown): {
+  message: string;
+  field?: "current" | "next";
+  preserveInputs?: boolean;
+} {
   if (error instanceof BrowserSignInError) {
     if (invalidNewPasswordCodes.has(error.code)) {
       return { message: "Le nouveau mot de passe ne respecte pas les critères indiqués.", field: "next" };
@@ -972,6 +1099,14 @@ export function passwordChangeError(error: unknown): { message: string; field?: 
       case "empty_string": return { message: "Saisis ton mot de passe actuel.", field: "current" };
       case "validation_failed":
       case "validation_error": return { message: "Le nouveau mot de passe ne respecte pas les critères indiqués.", field: "next" };
+      case "step_up_cancelled": return {
+        message: "Vérification annulée. Tes champs ont été conservés.",
+        preserveInputs: true,
+      };
+      case "step_up_required": return {
+        message: "Une vérification récente est requise pour enregistrer ce changement.",
+        preserveInputs: true,
+      };
       case "session_changed":
       case "session_unavailable": return { message: "La session n’est plus disponible. Reconnecte-toi puis réessaie." };
       case "too_many_attempts": return { message: "Trop de tentatives. Patiente un instant avant de réessayer." };

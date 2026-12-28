@@ -7,9 +7,10 @@ use manifesto_domain::port::{
 use manifesto_domain::value_objects::{DataClassification, OwnerType, ProjectStatus, Visibility};
 use rustycog::core::error::DomainError;
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseConnection, DbBackend, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, QueryTrait, Statement, TransactionTrait,
+    sea_query::{Expr, LikeExpr},
+    ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection,
+    DbBackend, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    QueryTrait, Statement, TransactionTrait,
 };
 use std::str::FromStr;
 use std::sync::Arc;
@@ -142,7 +143,7 @@ impl ProjectReadRepositoryImpl {
 
     async fn organization_owners_scoped(
         &self,
-        filters: &ProjectListFilters,
+        _filters: &ProjectListFilters,
         after: Option<Uuid>,
     ) -> Result<Vec<Uuid>, DomainError> {
         let limit = i32::try_from(OWNER_BATCH)
@@ -151,14 +152,8 @@ impl ProjectReadRepositoryImpl {
             .db
             .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "SELECT owner_id FROM public.list_organization_project_owners($1, $2, $3, $4, $5)",
-                [
-                    after.into(),
-                    limit.into(),
-                    filters.owner_id.into(),
-                    filters.status.map(|s| s.as_str().to_owned()).into(),
-                    filters.search.clone().into(),
-                ],
+                "SELECT owner_id FROM public.list_organization_project_owners($1, $2)",
+                [after.into(), limit.into()],
             ))
             .await
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
@@ -270,6 +265,19 @@ fn independent_access(filters: &ProjectListFilters) -> Condition {
         })
 }
 
+fn escape_like_pattern(term: &str) -> String {
+    let mut escaped = String::with_capacity(term.len().saturating_add(2));
+    escaped.push('%');
+    for ch in term.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped.push('%');
+    escaped
+}
+
 fn project_conditions(filters: &ProjectListFilters) -> Condition {
     let mut conditions = Condition::all();
     if let Some(ot) = filters.owner_type {
@@ -282,7 +290,9 @@ fn project_conditions(filters: &ProjectListFilters) -> Condition {
         conditions = conditions.add(projects::Column::Status.eq(s.as_str()));
     }
     if let Some(term) = &filters.search {
-        conditions = conditions.add(projects::Column::Name.like(format!("%{term}%")));
+        conditions = conditions.add(
+            projects::Column::Name.like(LikeExpr::new(escape_like_pattern(term)).escape('\\')),
+        );
     }
     conditions
 }
@@ -1022,5 +1032,33 @@ mod scoped_read_tests {
         for _ in 0..4 {
             assert!(repo.count_with_filters(filters.clone()).await.is_err());
         }
+    }
+
+    #[test]
+    fn search_filter_escapes_sql_like_wildcards_and_backslashes() {
+        use super::{escape_like_pattern, visible_projects};
+        use manifesto_domain::port::ProjectListFilters;
+        use sea_orm::QueryTrait as _;
+
+        assert_eq!(
+            escape_like_pattern(r"100%_real\name"),
+            r"%100\%\_real\\name%"
+        );
+        let filters = ProjectListFilters {
+            search: Some(r"100%_real\name".to_owned()),
+            ..ProjectListFilters::default()
+        };
+        let sql = visible_projects(&filters)
+            .expect("query")
+            .build(DbBackend::Postgres)
+            .to_string();
+        assert!(
+            sql.contains(r"ESCAPE E'\\'") || sql.contains(r"ESCAPE '\'"),
+            "expected LIKE ESCAPE clause in {sql}"
+        );
+        assert!(
+            sql.contains(r"%100\\%\\_real\\\\name%"),
+            "expected escaped LIKE pattern in {sql}"
+        );
     }
 }

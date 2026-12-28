@@ -61,11 +61,26 @@ K6_PROTOCOL_TRIGGER_PREFIXES = (
     "crates/browser-session-proof/",
     "services/IAMRusty/",
 )
+TENANT_VAULT_PROOF_TRIGGER_PREFIXES = (
+    "crates/tenant-vault/",
+    "ops/ci/tenant_vault_proof.py",
+    "ops/deploy/security/postgres-rls-roles.sql",
+)
 
 
 def should_run_k6_protocol_guards(changed: Sequence[str]) -> bool:
     """True when browser-session, DPoP, IAM auth, or k6 harness files changed."""
     return any(p.startswith(K6_PROTOCOL_TRIGGER_PREFIXES) for p in changed)
+
+
+def should_run_tenant_vault_proof(changed: Sequence[str]) -> bool:
+    """True when tenant-vault, RLS policy SQL, or tenant-RLS migrations changed."""
+    return any(
+        p.startswith(TENANT_VAULT_PROOF_TRIGGER_PREFIXES)
+        or p.endswith("_tenant_rls_policies.rs")
+        or p.endswith("_harden_project_owner_scope.rs")
+        for p in changed
+    )
 
 
 def discover_k6_node_tests(root: Path) -> list[str]:
@@ -551,6 +566,15 @@ def _run_stage1_static(
         if err:
             failures.append(err)
 
+    if should_run_tenant_vault_proof(changed):
+        err = _run_step(
+            "tenant-vault-proof",
+            [sys.executable, "-B", "ops/ci/tenant_vault_proof.py", "--verify-mutations"],
+            cwd=root,
+        )
+        if err:
+            failures.append(err)
+
     if any(p.endswith((".rs", "Cargo.toml", "Cargo.lock", ".fga", ".yml", ".yaml"))
            or p == "deny.toml"
            or p.startswith(("ops/architecture-check/", "ops/deploy/security/", "ops/deploy/openbao/"))
@@ -595,6 +619,12 @@ def _select_ops_test_files(root: Path, changed: Sequence[str], *, run_all: bool 
             selected.add("ops/tests/test_production_images.py")
         elif rel == "ops/tests/infra-static.sh":
             selected.add("ops/tests/test_infra_static.py")
+        elif (
+            rel == "ops/ci/tenant_vault_proof.py"
+            or rel.startswith(("crates/tenant-vault/", "ops/deploy/"))
+            or rel == ".github/workflows/supply-chain.yml"
+        ):
+            selected.add("ops/tests/test_fortress_policies.py")
     return sorted(p for p in selected if (root / p).is_file())
 
 

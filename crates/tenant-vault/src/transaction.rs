@@ -289,6 +289,12 @@ const ALLOWED_RLS_KEYS: &[&str] = &[
     "app.current_record_id",
 ];
 
+/// Return `true` when `key` is an allowlisted transaction-local RLS GUC and `value` is non-blank.
+#[must_use]
+pub fn is_allowed_rls_setting(key: &str, value: &str) -> bool {
+    ALLOWED_RLS_KEYS.contains(&key) && !value.trim().is_empty()
+}
+
 /// Install an allowlisted transaction-local `app.current_*` RLS setting with
 /// readback verification on an active `PostgreSQL` transaction.
 ///
@@ -300,7 +306,7 @@ pub async fn set_rls_setting(
     key: &str,
     value: &str,
 ) -> Result<(), VaultError> {
-    if !ALLOWED_RLS_KEYS.contains(&key) || value.trim().is_empty() {
+    if !is_allowed_rls_setting(key, value) {
         return Err(VaultError::Denied);
     }
     let row = transaction

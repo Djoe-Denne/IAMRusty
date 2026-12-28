@@ -173,3 +173,61 @@ jobs:
             ops.tests.test_fortress_policies \
             ops.tests.test_client_integrity \
             ops.tests.test_envoy_upstream_server_identity
+
+  formal-verification:
+    name: Formal verification of tenant-vault (Verus Z3 + Kani CBMC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-compiler-cache
+      - name: Install pinned Verus SMT verifier (SHA-256 verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          verus_tag="release/0.2026.12.20.7c69201"
+          verus_zip="verus-0.2026.12.20.7c69201-x86-linux.zip"
+          tool_dir="$RUNNER_TEMP/aiforall-verus"
+          mkdir -p "$tool_dir" "$tool_dir/bin"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            "https://github.com/verus-lang/verus/releases/download/${verus_tag}/${verus_zip}" \
+            --output "$tool_dir/$verus_zip"
+          printf '%s  %s\n' \
+            eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365 \
+            "$tool_dir/$verus_zip" | sha256sum --check --status
+          unzip -q "$tool_dir/$verus_zip" -d "$tool_dir"
+          rustup toolchain install 1.100.1 --profile minimal --component rustc-dev
+          verus_bin_dir="$(dirname "$(find "$tool_dir" -maxdepth 3 -name verus -type f | head -n 1)")"
+          chmod +x "$verus_bin_dir/verus" "$verus_bin_dir/rust_verify" "$verus_bin_dir/z3"
+          ln -s "$verus_bin_dir/verus" "$tool_dir/bin/verus"
+          "$tool_dir/bin/verus" --version
+          printf '%s\n' "$tool_dir/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Kani bounded model checker (SHA-256 verified bundle)
+        shell: bash
+        run: |
+          set -euo pipefail
+          kani_version="0.69.0"
+          kani_bundle="kani-${kani_version}-x86_64-unknown-linux-gnu.tar.gz"
+          tool_dir="$RUNNER_TEMP/aiforall-kani"
+          mkdir -p "$tool_dir"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            "https://github.com/model-checking/kani/releases/download/kani-${kani_version}/${kani_bundle}" \
+            --output "$tool_dir/$kani_bundle"
+          printf '%s  %s\n' \
+            1e1085ea784c153027bc0160b37fc530efbebad31751158f2a8063684de23e35 \
+            "$tool_dir/$kani_bundle" | sha256sum --check --status
+          cargo install --locked kani-verifier --version "${kani_version}"
+          cargo kani setup --use-local-bundle "$tool_dir/$kani_bundle"
+          cargo kani --version
+      - name: Run Verus Z3 theorems, live Z3 mutant rejection, and Kani CBMC harnesses
+        run: python3 -B ops/ci/tenant_vault_proof.py --verify-mutations --require-external-provers
+      - uses: ./.github/actions/compiler-cache-stats

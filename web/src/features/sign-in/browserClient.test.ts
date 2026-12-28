@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserAccount, browserBeginTotp, browserChangePassword, browserLogout, browserRenew, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
-import { computePayloadHash } from "./dpopPayload";
+import { browserAccount, browserBeginTotp, browserChangePassword, browserLogout, browserRenew, browserSignIn, browserStepUp, normalizeReturnTo, parseChallenge, parseProviderUrl, parseSignInResult, passwordChangeError } from "./browserClient";
+import { computePayloadHash, STEP_UP_REQUIRED_CODE } from "./dpopPayload";
+import { registerStepUpHandler } from "./stepUpCoordinator";
 
 const mocks = vi.hoisted(() => ({ binding: vi.fn(), create: vi.fn(), discard: vi.fn(), proof: vi.fn() }));
 vi.mock("./browserKey", () => ({
@@ -350,4 +351,54 @@ describe("browser proof operation wiring (synthetic binding)", () => {
       await expect(browserAccount(new AbortController().signal)).rejects.toThrow();
     },
   );
+
+  it("replays a mutating request once after 403 step_up_required and preserves inputs on cancel", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(Response.json(
+        { error_code: STEP_UP_REQUIRED_CODE, action: "change_primary_email_or_password", max_age_secs: 300 },
+        { status: 403 },
+      ))
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(Response.json({ step_up_verified_at: "2026-12-28T00:00:00Z", max_age_secs: 300 }))
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(Response.json({ message: "Password has been successfully changed" }));
+
+    const unregister = registerStepUpHandler(async (req) => {
+      expect(req.challenge.action).toBe("change_primary_email_or_password");
+      const verified = await browserStepUp(req.keyId, { kind: "totp", code: "123456" }, req.signal);
+      expect(verified.maxAgeSecs).toBe(300);
+      return true;
+    });
+    try {
+      await expect(browserChangePassword(keyId, "old-pass", "New-Pass-42!", new AbortController().signal))
+        .resolves.toBeUndefined();
+    } finally {
+      unregister();
+    }
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual([
+      "/iam/api/browser/session-challenge",
+      "/iam/api/auth/password/reset-authenticated",
+      "/iam/api/browser/session-challenge",
+      "/iam/api/browser/step-up",
+      "/iam/api/browser/session-challenge",
+      "/iam/api/auth/password/reset-authenticated",
+    ]);
+
+    const cancelFetch = setup()
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(Response.json(
+        { error_code: STEP_UP_REQUIRED_CODE, action: "change_primary_email_or_password", max_age_secs: 300 },
+        { status: 403 },
+      ));
+    const unregisterCancel = registerStepUpHandler(() => Promise.resolve(false));
+    try {
+      await expect(browserChangePassword(keyId, "old-pass", "New-Pass-42!", new AbortController().signal))
+        .rejects.toMatchObject({ code: "step_up_cancelled" });
+    } finally {
+      unregisterCancel();
+    }
+    expect(cancelFetch).toHaveBeenCalledTimes(2);
+    expect(passwordChangeError({ code: "unknown" })).not.toHaveProperty("preserveInputs");
+  });
 });

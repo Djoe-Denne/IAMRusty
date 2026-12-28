@@ -342,8 +342,11 @@ export async function verifyCompactDpopProof(options: {
   expectedNonce: string;
   expectedMethod: string;
   expectedUrl: string;
+  expectedPayloadHash?: string;
 }): Promise<void> {
-  const { proofHeader, expectedKey, expectedNonce, expectedMethod, expectedUrl } = options;
+  const {
+    proofHeader, expectedKey, expectedNonce, expectedMethod, expectedUrl, expectedPayloadHash,
+  } = options;
   if (!proofHeader) throw new Error("Missing DPoP header");
   const parts = proofHeader.split(".");
   const [headerPart, claimsPart, signaturePart] = parts;
@@ -373,6 +376,9 @@ export async function verifyCompactDpopProof(options: {
   }
   if (claims.htm !== expectedMethod || claims.htu !== expectedUrl || "ath" in claims) {
     throw new Error("DPoP htm/htu/ath claim violation");
+  }
+  if (expectedPayloadHash !== undefined && claims.payload_hash !== expectedPayloadHash) {
+    throw new Error("DPoP payload_hash mismatch");
   }
   const verified = await crypto.subtle.verify(
     { name: "ECDSA", hash: "SHA-256" },

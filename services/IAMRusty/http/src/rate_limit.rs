@@ -267,6 +267,16 @@ impl AuthRateLimiter {
         self
     }
 
+    pub(crate) const fn has_shared_admission(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_shared_for_test(config: AuthRateLimitConfig, admission: Admission) -> Self {
+        Self::with_shared(config, SecurityMode::Verified, || Ok(admission))
+            .expect("valid test rate-limit config")
+    }
+
     pub(crate) const fn browser_challenge_limit(&self) -> u32 {
         self.config.browser_challenge_limit
     }
@@ -365,7 +375,7 @@ impl AuthRateLimiter {
             return Ok(());
         }
         if let Some(shared) = &self.shared {
-            shared
+            return shared
                 .account(
                     issuer,
                     user_id,
@@ -373,7 +383,7 @@ impl AuthRateLimiter {
                     self.config.window_seconds,
                 )
                 .await
-                .map_err(refusal_status)?;
+                .map_err(refusal_status);
         }
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.account_key)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -469,10 +479,10 @@ impl AuthRateLimiter {
     ) -> Result<(), StatusCode> {
         if let Some(shared) = &self.shared {
             let policy = self.source_policy(self.config.source_limit, self.config.subnet_limit);
-            shared
+            return shared
                 .anonymous(source, policy, account)
                 .await
-                .map_err(refusal_status)?;
+                .map_err(refusal_status);
         }
         if !self.take_slot(
             BucketKey::Source(source.to_canonical()),

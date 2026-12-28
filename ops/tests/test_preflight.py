@@ -184,6 +184,25 @@ class PreflightUnitTests(unittest.TestCase):
         self.assertTrue(any(p.endswith("browser-link.test.mjs") for p in node_tests))
         self.assertTrue(any(p.endswith("browser-oauth.test.mjs") for p in node_tests))
 
+    def test_tenant_vault_proof_triggers_on_vault_rls_and_migration_changes(self):
+        for triggering in (
+            ["crates/tenant-vault/src/lib.rs"],
+            ["crates/tenant-vault/verus/non_interference.rs"],
+            ["ops/ci/tenant_vault_proof.py"],
+            ["ops/deploy/security/postgres-rls-roles.sql"],
+            ["services/Manifesto/migration/src/m20261226_000001_tenant_rls_policies.rs"],
+            ["services/Manifesto/migration/src/m20261228_000001_harden_project_owner_scope.rs"],
+        ):
+            with self.subTest(paths=triggering):
+                self.assertTrue(preflight.should_run_tenant_vault_proof(triggering))
+        for unrelated in (
+            ["web/src/main.tsx"],
+            ["docs/README.md"],
+            ["services/IAMRusty/http/src/rate_limit.rs"],
+        ):
+            with self.subTest(paths=unrelated):
+                self.assertFalse(preflight.should_run_tenant_vault_proof(unrelated))
+
 
 if __name__ == "__main__":
     unittest.main()
