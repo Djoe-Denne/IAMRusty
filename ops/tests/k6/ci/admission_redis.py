@@ -102,7 +102,7 @@ class AdmissionRedis:
             lines.append(
                 f"user admission-{service} on >{password} resetkeys "
                 f"~admission:v1:{{{service}}}:* resetchannels "
-                "-@all +hello +ping +eval +get +pttl +set"
+                "-@all +hello +ping +eval +evalsha +get +pttl +set"
             )
         lines.append(
             f"user authz-hive on >{self.authz_passwords['hive']} resetkeys resetchannels "
