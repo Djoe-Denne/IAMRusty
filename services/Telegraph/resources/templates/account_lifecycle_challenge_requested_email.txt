@@ -1,0 +1,5 @@
+Use this single-use verification code to continue your oodhive account lifecycle request:
+
+{{ code }}
+
+This code expires at {{ expires_at }}. If you did not request this code, you can ignore this message.

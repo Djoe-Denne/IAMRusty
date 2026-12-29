@@ -6,8 +6,13 @@ pub use hive_application::command::directory::{
     ProjectAccess, ProjectDecision, ProjectReadBatchQuery, ProjectReadQuery,
 };
 use hive_application::command::work_connection::WorkAdministrationHandler;
+pub use hive_application::usecase::account_lifecycle::OrganizationLifecycleUseCase;
 use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
 use hive_application::usecase::directory_policy::{DirectoryChecker, DirectoryPolicy, Peers};
+pub use hive_domain::port::account_lifecycle::{
+    ManifestoOrgArchiveClient, OrgLifecycleError, OrgPendingTransfer, OrgResponsibilityItem,
+    OrgSuccessionCandidate, OrgTransferRole,
+};
 pub use hive_domain::port::custody::{MaterialPart, Purpose as MaterialPurpose};
 use hive_domain::port::directory::DirectoryClient;
 use hive_domain::port::invitation::VerifiedAddress;
@@ -125,6 +130,8 @@ pub struct HiveOutboundOverrides {
     pub iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>>,
     /// IAM organization-signer client. `None` → HTTP (ADR-0306).
     pub iam_organization_signer: Option<IamSignerClient>,
+    /// Manifesto organization-project archive cascade port (ADR-0104 / ADR-0425).
+    pub manifesto_archive: Option<Arc<dyn ManifestoOrgArchiveClient>>,
 }
 
 /// Application context for dependency injection
@@ -134,6 +141,7 @@ pub struct Application {
     pub state: AppState,
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub readiness: Arc<ReadinessProbe>,
+    organization_lifecycle: Arc<OrganizationLifecycleUseCase>,
     directory_enrollment: Option<Arc<DirectoryEnrollmentCoordinator>>,
     private_routes: Option<Router>,
     wake_publisher: Option<authorization_journal::wake::WakePublisher>,
@@ -192,19 +200,8 @@ impl Application {
             )
             .await?;
 
-        // Setup event publisher for Telegraph + sentinel-sync communication
-        let signaled = hive_publisher(&config).await?;
-        let route_live = matches!(&signaled.status, readiness::ComponentStatus::Live { .. })
-            && invitation_route(&config);
-        let event_publisher = signaled.publisher;
-        let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
-            db.clone(),
-            Arc::new(HiveOutboxPublisher::new(
-                event_publisher.clone(),
-                route_live,
-            )),
-            OutboxConfig::default(),
-        ));
+        let (event_publisher, outbox_dispatcher, route_live, signaled_status, signaled_transport) =
+            setup_hive_outbox(&config, &db).await?;
 
         let custody = setup_custody(&db, &config, directory_policy.clone()).await?;
         let invitations = invitation_setup(
@@ -214,6 +211,13 @@ impl Application {
         )?;
         let authz_runtime =
             setup_authorization(&config, db_write.clone(), raw_checker, &principal_policy)?;
+        let (organization_lifecycle, private_routes) = setup_account_lifecycle(
+            &config,
+            db_write.clone(),
+            overrides.manifesto_archive,
+            authz_runtime.wake.clone(),
+            authz_runtime.private_routes,
+        )?;
         let use_cases = setup_application(
             &db,
             &config,
@@ -225,20 +229,23 @@ impl Application {
             authz_runtime.wake.clone(),
         )?;
 
-        let command_service = setup_commands(&config, use_cases, work_administration, custody);
+        let command_service = setup_commands(
+            &config,
+            use_cases,
+            work_administration,
+            custody,
+            organization_lifecycle.clone(),
+        );
 
-        // A current withdrawal must override even a previously cached allow.
         let permission_checker = Arc::new(DirectoryChecker {
             policy: directory_policy,
             independent: authz_runtime.checker,
         });
-
-        // Create application state
         let state = AppState::new(command_service, user_id_extractor, permission_checker);
         let readiness = Arc::new(
             ReadinessProbe::new("hive")
                 .with_database(db_write)
-                .with_publisher(signaled.status, Some(signaled.transport)),
+                .with_publisher(signaled_status, Some(signaled_transport)),
         );
 
         tracing::info!("Hive application initialized successfully");
@@ -249,12 +256,19 @@ impl Application {
             state,
             outbox_dispatcher,
             readiness,
+            organization_lifecycle,
             directory_enrollment,
-            private_routes: authz_runtime.private_routes,
+            private_routes,
             wake_publisher: authz_runtime.wake,
             wake_subscriber: authz_runtime.subscriber,
             wake_shutdown: authz_runtime.shutdown,
         })
+    }
+
+    /// Authoritative account-lifecycle capability for the monolith's IAM/Manifesto bridges.
+    #[must_use]
+    pub fn account_lifecycle(&self) -> Arc<OrganizationLifecycleUseCase> {
+        self.organization_lifecycle.clone()
     }
 
     /// Internal resume capability shared with the directory administration command.
@@ -731,11 +745,108 @@ async fn setup_custody(
     }))
 }
 
+async fn setup_hive_outbox(
+    config: &AppConfig,
+    db: &DbConnectionPool,
+) -> Result<
+    (
+        Arc<dyn EventPublisher<DomainError>>,
+        Arc<OutboxDispatcher<DomainError>>,
+        bool,
+        readiness::ComponentStatus,
+        Arc<rustycog::events::ConcreteEventPublisher>,
+    ),
+    Error,
+> {
+    let signaled = hive_publisher(config).await?;
+    let route_live = matches!(&signaled.status, readiness::ComponentStatus::Live { .. })
+        && invitation_route(config);
+    let event_publisher = signaled.publisher;
+    let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
+        db.clone(),
+        Arc::new(HiveOutboxPublisher::new(
+            event_publisher.clone(),
+            route_live,
+        )),
+        OutboxConfig::default(),
+    ));
+    Ok((
+        event_publisher,
+        outbox_dispatcher,
+        route_live,
+        signaled.status,
+        signaled.transport,
+    ))
+}
+
+fn setup_account_lifecycle(
+    config: &AppConfig,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    injected_manifesto: Option<Arc<dyn ManifestoOrgArchiveClient>>,
+    wake: Option<authorization_journal::wake::WakePublisher>,
+    mut private_routes: Option<Router>,
+) -> Result<(Arc<OrganizationLifecycleUseCase>, Option<Router>), Error> {
+    let manifesto_archive = resolve_manifesto_archive(config, injected_manifesto)?;
+    let lifecycle_repo = Arc::new(
+        hive_infra::repository::account_lifecycle::PostgresOrganizationLifecycleRepository::new(
+            db_write, wake,
+        ),
+    );
+    let organization_lifecycle = Arc::new(OrganizationLifecycleUseCase::new(
+        lifecycle_repo,
+        manifesto_archive,
+    ));
+    if let Some(ref iam_san) = config.account_lifecycle.iam_peer_san {
+        let lifecycle_routes =
+            hive_http::handlers::account_lifecycle::internal_account_lifecycle_routes(
+                organization_lifecycle.clone(),
+                iam_san,
+            );
+        private_routes = Some(match private_routes {
+            Some(existing) => existing.merge(lifecycle_routes),
+            None => lifecycle_routes,
+        });
+    }
+    Ok((organization_lifecycle, private_routes))
+}
+
+fn resolve_manifesto_archive(
+    config: &AppConfig,
+    injected: Option<Arc<dyn ManifestoOrgArchiveClient>>,
+) -> Result<Arc<dyn ManifestoOrgArchiveClient>, Error> {
+    if let Some(client) = injected {
+        return Ok(client);
+    }
+    if let Some(ref base_url) = config.account_lifecycle.manifesto_base_url {
+        if !base_url.trim().is_empty() {
+            let http =
+                hive_infra::repository::account_lifecycle::HttpManifestoOrgArchiveClient::new(
+                    base_url,
+                    config.account_lifecycle.timeout_seconds,
+                    config.account_lifecycle.manifesto_ca_file.as_deref(),
+                    config
+                        .account_lifecycle
+                        .manifesto_client_cert_file
+                        .as_deref(),
+                    config
+                        .account_lifecycle
+                        .manifesto_client_key_file
+                        .as_deref(),
+                )?;
+            return Ok(Arc::new(http));
+        }
+    }
+    Ok(Arc::new(
+        hive_infra::repository::account_lifecycle::UnavailableManifestoOrgArchiveClient,
+    ))
+}
+
 fn setup_commands(
     config: &AppConfig,
     use_cases: ApplicationUseCases,
     work_administration: WorkAdministrationHandler,
     custody: Arc<CustodyHandler>,
+    organization_lifecycle: Arc<OrganizationLifecycleUseCase>,
 ) -> Arc<GenericCommandService> {
     let (
         organization_usecase,
@@ -760,6 +871,7 @@ fn setup_commands(
             role_usecase,
             iam_signer_client,
             organization_repo,
+            organization_lifecycle,
         },
         &config.command,
     );
@@ -1126,6 +1238,7 @@ impl AppBuilder {
                 iam_organization_signer: None,
                 iam_work_connections: None,
                 iam_enrollment_fence: None,
+                manifesto_archive: None,
             },
         }
     }

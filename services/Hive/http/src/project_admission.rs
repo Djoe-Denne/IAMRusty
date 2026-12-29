@@ -29,6 +29,14 @@ pub fn routes(state: AppState, peer: ProjectPeer) -> Router {
             "/hive/internal/directory/v1/project-reads-batch",
             post(reads_batch),
         )
+        .route(
+            "/hive/internal/directory/v1/organization-status",
+            post(organization_status),
+        )
+        .route(
+            "/hive/internal/directory/v1/organization-admins",
+            post(organization_admins),
+        )
         .with_state((
             ProjectAccess::new(state.command_service.clone()),
             peer.clone(),
@@ -134,6 +142,44 @@ async fn access(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(verdict)).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrgScopeRequest {
+    organization: uuid::Uuid,
+}
+
+async fn organization_status(
+    State((decisions, peer)): State<(ProjectAccess, ProjectPeer)>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let req: OrgScopeRequest = input(&peer, request).await?;
+    let archived = decisions
+        .is_organization_archived(req.organization)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "archived": archived })),
+    )
+        .into_response())
+}
+
+async fn organization_admins(
+    State((decisions, peer)): State<(ProjectAccess, ProjectPeer)>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let req: OrgScopeRequest = input(&peer, request).await?;
+    let admins = decisions
+        .list_active_admins(req.organization)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "admins": admins })),
+    )
+        .into_response())
 }
 
 async fn content(

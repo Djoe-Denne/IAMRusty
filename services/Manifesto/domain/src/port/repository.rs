@@ -1,3 +1,5 @@
+pub mod account_lifecycle;
+
 use async_trait::async_trait;
 use rustycog::core::error::DomainError;
 use uuid::Uuid;

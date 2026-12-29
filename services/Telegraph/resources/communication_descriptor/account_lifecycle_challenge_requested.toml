@@ -1,0 +1,4 @@
+[email]
+subject = "Your oodhive account lifecycle verification code"
+template = "account_lifecycle_challenge_requested"
+mode = "html"

@@ -1,0 +1,1 @@
+You have been nominated to take over ownership of project "{{ project_name }}" (expires {{ expires_at }}).

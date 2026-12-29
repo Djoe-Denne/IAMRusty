@@ -330,6 +330,36 @@ fn ownership_transferred_delta(
     d
 }
 
+fn project_unarchived_delta(evt: &manifesto_events::ProjectUnarchivedEvent) -> TupleDelta {
+    let mut d = TupleDelta::default();
+    if is_public_visibility(&evt.visibility) {
+        d = d.write(Tuple::wildcard_user("project", evt.project_id, "viewer"));
+    }
+    if is_internal_visibility(&evt.visibility) {
+        if let Some(userset) = org_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id) {
+            d = d.write(userset);
+        }
+    }
+    d
+}
+
+fn project_succession_accepted_delta(
+    evt: &manifesto_events::ProjectSuccessionTransferAcceptedEvent,
+) -> TupleDelta {
+    let mut d = TupleDelta::default().write(Tuple::user(
+        "project",
+        evt.project_id,
+        "owner",
+        evt.new_owner_user_id,
+    ));
+    if let Some(prev) = evt.previous_owner_user_id {
+        if prev != evt.new_owner_user_id {
+            d = d.delete(Tuple::user("project", evt.project_id, "owner", prev));
+        }
+    }
+    d
+}
+
 fn translate_event(event: &ManifestoDomainEvent) -> TupleDelta {
     let delta = match event {
         ManifestoDomainEvent::ProjectCreated(evt) => project_created_delta(evt),
@@ -360,9 +390,16 @@ fn translate_event(event: &ManifestoDomainEvent) -> TupleDelta {
         }
         ManifestoDomainEvent::ProjectSuspended(evt) => project_suspended_delta(evt),
         ManifestoDomainEvent::ProjectResumed(evt) => project_resumed_delta(evt),
+        ManifestoDomainEvent::ProjectUnarchived(evt) => project_unarchived_delta(evt),
         ManifestoDomainEvent::ProjectOwnershipTransferred(evt) => ownership_transferred_delta(evt),
+        ManifestoDomainEvent::ProjectSuccessionTransferAccepted(evt) => {
+            project_succession_accepted_delta(evt)
+        }
         ManifestoDomainEvent::ProjectPublished(_)
         | ManifestoDomainEvent::ProjectUpdated(_)
+        | ManifestoDomainEvent::ProjectSuccessionTransferInvited(_)
+        | ManifestoDomainEvent::ProjectSuccessionTransferCancelled(_)
+        | ManifestoDomainEvent::ProjectSuccessionTransferDeclined(_)
         | ManifestoDomainEvent::ComponentStatusChanged(_) => TupleDelta::default(),
     };
     delta.normalize()
@@ -913,5 +950,87 @@ mod tests {
         assert_eq!(tuple.object_type, "component");
         assert_eq!(tuple.object_id, component_id.to_string());
         assert_eq!(tuple.relation, "editor");
+    }
+
+    #[test]
+    fn project_unarchived_and_succession_accepted_project_exact_tuples() {
+        let project_id = Uuid::new_v4();
+        let org_id = Uuid::new_v4();
+        let actor = Uuid::new_v4();
+        let prev = Uuid::new_v4();
+        let next = Uuid::new_v4();
+
+        let pub_delta = translate_event(&ManifestoDomainEvent::ProjectUnarchived(
+            manifesto_events::ProjectUnarchivedEvent::new(
+                manifesto_events::ProjectUnarchivedInput {
+                    project_id,
+                    project_name: "Pub".into(),
+                    owner_type: "organization".into(),
+                    owner_id: org_id,
+                    visibility: "public".into(),
+                    unarchived_by: actor,
+                    unarchived_at: Utc::now(),
+                    lifecycle_revision: 2,
+                },
+            ),
+        ));
+        assert!(pub_delta.writes.iter().any(|t| t.user_id == "*"));
+
+        let int_delta = translate_event(&ManifestoDomainEvent::ProjectUnarchived(
+            manifesto_events::ProjectUnarchivedEvent::new(
+                manifesto_events::ProjectUnarchivedInput {
+                    project_id,
+                    project_name: "Int".into(),
+                    owner_type: "organization".into(),
+                    owner_id: org_id,
+                    visibility: "internal".into(),
+                    unarchived_by: actor,
+                    unarchived_at: Utc::now(),
+                    lifecycle_revision: 3,
+                },
+            ),
+        ));
+        assert!(int_delta
+            .writes
+            .iter()
+            .any(|t| t.user_id == format!("{org_id}#viewer")));
+
+        let priv_delta = translate_event(&ManifestoDomainEvent::ProjectUnarchived(
+            manifesto_events::ProjectUnarchivedEvent::new(
+                manifesto_events::ProjectUnarchivedInput {
+                    project_id,
+                    project_name: "Priv".into(),
+                    owner_type: "organization".into(),
+                    owner_id: org_id,
+                    visibility: "private".into(),
+                    unarchived_by: actor,
+                    unarchived_at: Utc::now(),
+                    lifecycle_revision: 4,
+                },
+            ),
+        ));
+        assert_eq!(priv_delta.writes, []);
+
+        let acc_delta = translate_event(&ManifestoDomainEvent::ProjectSuccessionTransferAccepted(
+            manifesto_events::ProjectSuccessionTransferAcceptedEvent::new(
+                manifesto_events::ProjectSuccessionTransferAcceptedInput {
+                    transfer_id: Uuid::new_v4(),
+                    project_id,
+                    new_owner_user_id: next,
+                    new_owner_issuer: "https://iam.test".into(),
+                    previous_owner_user_id: Some(prev),
+                    previous_owner_issuer: Some("https://iam.test".into()),
+                    accepted_at: Utc::now(),
+                },
+            ),
+        ));
+        assert!(acc_delta
+            .writes
+            .iter()
+            .any(|t| t.relation == "owner" && t.user_id == next.to_string()));
+        assert!(acc_delta
+            .deletes
+            .iter()
+            .any(|t| t.relation == "owner" && t.user_id == prev.to_string()));
     }
 }

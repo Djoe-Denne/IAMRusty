@@ -9,6 +9,9 @@ use telegraph_setup::runtime::{
 use tokio::task::JoinHandle;
 
 use crate::config::{load_monolith_config, MonolithConfig};
+use crate::in_process_account_lifecycle::{
+    InProcessHiveToManifestoArchive, InProcessIamToHiveLifecycle, InProcessIamToManifestoLifecycle,
+};
 use crate::in_process_binding_grant::InProcessBindingGrantClient;
 use crate::in_process_directory_enrollment::{InProcessDirectory, InProcessEnrollmentFence};
 use crate::in_process_iam_signer::InProcessIamOrganizationSignerClient;
@@ -23,8 +26,18 @@ use crate::routes::{compose_routes, MonolithRouters};
 /// Returns an error if configuration loading, nested application setup, or
 /// server bind fails, or if the in-process `IAM` signer or `Manifesto` grant
 /// reader is unavailable.
-pub async fn run() -> anyhow::Result<()> {
-    setup_logging_once();
+struct MonolithApps {
+    iam: iam_setup::app::IAMRustyApp,
+    telegraph: telegraph_setup::TelegraphApp,
+    hive: hive_setup::Application,
+    manifesto: manifesto_setup::Application,
+    lazaret: lazaret_setup::Application,
+    work_connect: Option<work_connect_setup::Application>,
+}
+
+async fn boot_monolith_apps(
+    cfg: MonolithConfig,
+) -> anyhow::Result<(rustycog::config::ServerConfig, MonolithApps)> {
     let MonolithConfig {
         server,
         iam,
@@ -32,13 +45,27 @@ pub async fn run() -> anyhow::Result<()> {
         hive,
         manifesto,
         lazaret,
-    } = load_monolith_config()?;
+    } = cfg;
     let work_connect = setup_work_connect(&server).await?;
+    let iam_to_hive = InProcessIamToHiveLifecycle::new();
+    let iam_to_manifesto = InProcessIamToManifestoLifecycle::new();
+    let hive_to_manifesto = InProcessHiveToManifestoArchive::new();
 
-    // IAM first — InProcess signer requires the application façade (ADR-0306).
-    let iam_app = Box::pin(iam_setup::app::build_app_state(iam, None)).await?;
-    let hive_outbound = hive_outbound(&iam_app, work_connect.as_ref(), &hive.directory_enrollment)?;
-
+    let iam_app = Box::pin(iam_setup::app::build_app_state_with_outbound(
+        iam,
+        None,
+        iam_setup::app::IamOutboundOverrides {
+            hive_lifecycle: Some(Arc::new(iam_to_hive.clone())),
+            manifesto_lifecycle: Some(Arc::new(iam_to_manifesto.clone())),
+        },
+    ))
+    .await?;
+    let hive_outbound = hive_outbound(
+        &iam_app,
+        work_connect.as_ref(),
+        &hive.directory_enrollment,
+        Arc::new(hive_to_manifesto.clone()),
+    )?;
     let telegraph_app = setup_telegraph(telegraph, &iam_app).await?;
     let hive_app = Box::pin(
         hive_setup::AppBuilder::new(hive)
@@ -46,39 +73,71 @@ pub async fn run() -> anyhow::Result<()> {
             .build(),
     )
     .await?;
+    iam_to_hive.bind(&hive_app.account_lifecycle())?;
     let manifesto_app = Box::pin(setup_manifesto(manifesto, &hive_app)).await?;
+    iam_to_manifesto.bind(&manifesto_app.project_lifecycle())?;
+    hive_to_manifesto.bind(&manifesto_app.project_lifecycle())?;
+    anyhow::ensure!(
+        iam_to_hive.is_bound() && iam_to_manifesto.is_bound() && hive_to_manifesto.is_bound(),
+        "All monolith account-lifecycle bridges must be bound before starting background tasks"
+    );
     let grants = grant_overrides(&manifesto_app)?;
-    let lazaret = lazaret_setup::AppBuilder::new(lazaret).with_outbound(grants);
-    let lazaret_app = Box::pin(lazaret.build()).await?;
+    let lazaret_app = Box::pin(
+        lazaret_setup::AppBuilder::new(lazaret)
+            .with_outbound(grants)
+            .build(),
+    )
+    .await?;
+    Ok((
+        server,
+        MonolithApps {
+            iam: iam_app,
+            telegraph: telegraph_app,
+            hive: hive_app,
+            manifesto: manifesto_app,
+            lazaret: lazaret_app,
+            work_connect,
+        },
+    ))
+}
 
-    let mut iam_tasks = iam_app.start_background_tasks();
+/// Boot and serve the monolith runtime with all enabled hexagonal services.
+///
+/// # Errors
+/// Returns an error if configuration loading, service initialization, or HTTP serving fails.
+pub async fn run() -> anyhow::Result<()> {
+    setup_logging_once();
+    let (server, apps) = Box::pin(boot_monolith_apps(load_monolith_config()?)).await?;
+
+    let mut iam_tasks = apps.iam.start_background_tasks();
     let mut background_tasks = Vec::new();
-    background_tasks.extend(telegraph_app.start_background_tasks());
-    background_tasks.extend(hive_app.start_background_tasks());
-    background_tasks.extend(manifesto_app.start_background_tasks());
-    background_tasks.extend(lazaret_app.start_background_tasks());
+    background_tasks.extend(apps.telegraph.start_background_tasks());
+    background_tasks.extend(apps.hive.start_background_tasks());
+    background_tasks.extend(apps.manifesto.start_background_tasks());
+    background_tasks.extend(apps.lazaret.start_background_tasks());
 
     let mut children = vec![
-        ("iam", iam_app.readiness()),
-        ("telegraph", telegraph_app.readiness()),
-        ("hive", hive_app.readiness()),
-        ("manifesto", manifesto_app.readiness()),
-        ("lazaret", lazaret_app.readiness()),
+        ("iam", apps.iam.readiness()),
+        ("telegraph", apps.telegraph.readiness()),
+        ("hive", apps.hive.readiness()),
+        ("manifesto", apps.manifesto.readiness()),
+        ("lazaret", apps.lazaret.readiness()),
     ];
-    if let Some(app) = &work_connect {
+    if let Some(app) = &apps.work_connect {
         children.push(("work-connect", app.readiness()));
     }
     let readiness = std::sync::Arc::new(readiness::ReadinessProbe::aggregate("monolith", children));
 
-    let manifesto_router = manifesto_app.router_for_server(&server)?;
+    let manifesto_router = apps.manifesto.router_for_server(&server)?;
     let router = compose_routes(
         MonolithRouters {
-            iam: iam_app.router(),
-            telegraph: telegraph_app.router(),
-            hive: hive_app.router(),
+            iam: apps.iam.router(),
+            telegraph: apps.telegraph.router(),
+            hive: apps.hive.router(),
             manifesto: manifesto_router,
-            lazaret: lazaret_app.router(),
-            work_connect: work_connect
+            lazaret: apps.lazaret.router(),
+            work_connect: apps
+                .work_connect
                 .as_ref()
                 .map(work_connect_setup::Application::router),
         },
@@ -92,19 +151,17 @@ pub async fn run() -> anyhow::Result<()> {
         server,
         &mut iam_tasks,
         &mut background_tasks,
-        work_connect.as_ref(),
+        apps.work_connect.as_ref(),
     )
     .await;
     background_tasks.append(&mut iam_tasks);
-    // The shared absolute deadline begins BEFORE any stop is polled. Stops run
-    // concurrently, so another nested service cannot postpone Telegraph's stop.
     let stop = async {
         let (iam, telegraph, (), (), ()) = tokio::join!(
-            iam_app.stop_background_tasks(),
-            telegraph_app.stop_background_tasks(),
-            hive_app.stop_background_tasks(),
-            manifesto_app.stop_background_tasks(),
-            lazaret_app.stop_background_tasks(),
+            apps.iam.stop_background_tasks(),
+            apps.telegraph.stop_background_tasks(),
+            apps.hive.stop_background_tasks(),
+            apps.manifesto.stop_background_tasks(),
+            apps.lazaret.stop_background_tasks(),
         );
         combine_results(iam, telegraph)
     };
@@ -172,6 +229,7 @@ fn hive_outbound(
     iam: &iam_setup::app::IAMRustyApp,
     work: Option<&work_connect_setup::Application>,
     enrollment: &hive_configuration::directory_enrollment::DirectoryEnrollmentConfig,
+    manifesto_archive: Arc<dyn hive_setup::ManifestoOrgArchiveClient>,
 ) -> anyhow::Result<hive_setup::HiveOutboundOverrides> {
     let iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>> = if enrollment.enabled {
         let fence = iam.directory_enrollment_fence().ok_or_else(|| {
@@ -200,6 +258,7 @@ fn hive_outbound(
             iam.work_administration(),
         ))),
         iam_enrollment_fence,
+        manifesto_archive: Some(manifesto_archive),
     })
 }
 

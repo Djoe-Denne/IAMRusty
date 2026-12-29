@@ -24,7 +24,13 @@ use iam_infra::{
     repository::{
         SeaOrmAuthenticationSessionWriter, SeaOrmIdentityRepository,
         SeaOrmOAuthTransactionWriteRepository, SeaOrmSessionCheckpointWriter,
-        SeaOrmSigningKeyRegistry, SeaOrmWorkConnectionRepository, bootstrap_platform_signing_key,
+        SeaOrmSigningKeyRegistry, SeaOrmWorkConnectionRepository,
+        account_lifecycle::PostgresAccountLifecycleStore,
+        account_lifecycle_peers::{
+            HttpHiveLifecycleClient, HttpManifestoLifecycleClient, UnavailableHiveLifecycleClient,
+            UnavailableManifestoLifecycleClient,
+        },
+        bootstrap_platform_signing_key,
         browser_session::PostgresBrowserSessionStore,
         combined_email_verification_repository::CombinedEmailVerificationRepository,
         combined_password_reset_token_repository::CombinedPasswordResetTokenRepository,
@@ -61,6 +67,7 @@ use iam_configuration::{AppConfig, IdpConfig, SecretStorage, SecurityMode};
 use iam_domain::entity::provider::Provider;
 use iam_domain::entity::signing_key::{JWKS_RETIRE_SKEW_SECONDS, SigningProviderType};
 use iam_domain::error::DomainError;
+use iam_domain::port::account_lifecycle::{HiveLifecycleClient, ManifestoLifecycleClient};
 use iam_domain::port::repository::{
     AuthenticationSessionWriter, OAuthTransactionWriteRepository, SigningKeyRegistry,
 };
@@ -79,6 +86,7 @@ use iam_application::{
     background::{OAuthTransactionCleanup, OAuthTransactionCleanupPolicy},
     command::{CommandRegistryFactory, GenericCommandService, IamRegistryUseCases},
     usecase::{
+        account_lifecycle::AccountLifecycleUseCase,
         login::{LoginUseCase, LoginUseCaseImpl},
         oauth::{OAuthUseCase, OAuthUseCaseImpl},
         password_reset::{PasswordResetUseCase, PasswordResetUseCaseImpl},
@@ -93,8 +101,19 @@ use iam_application::{
 
 use crate::config::ServerConfig;
 
+/// Outbound dependencies injected by a host (`oodhive-monolith`, ADR 0104).
+#[derive(Default)]
+pub struct IamOutboundOverrides {
+    /// Hive account-lifecycle client (`None` -> standalone HTTP or fail-closed default).
+    pub hive_lifecycle: Option<Arc<dyn HiveLifecycleClient>>,
+    /// Manifesto account-lifecycle client (`None` -> standalone HTTP or fail-closed default).
+    pub manifesto_lifecycle: Option<Arc<dyn ManifestoLifecycleClient>>,
+}
+
 pub struct IAMRustyApp {
     reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
+    account_lifecycle: Arc<AccountLifecycleUseCase>,
+    erasure_sweep_interval: StdDuration,
     app_state: AppState,
     outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     readiness: Arc<ReadinessProbe>,
@@ -110,6 +129,8 @@ pub struct IAMRustyApp {
 
 pub struct IAMRustyAppParts {
     pub reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
+    pub account_lifecycle: Arc<AccountLifecycleUseCase>,
+    pub erasure_sweep_interval: StdDuration,
     pub app_state: AppState,
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub readiness: Arc<ReadinessProbe>,
@@ -127,6 +148,8 @@ impl IAMRustyApp {
     pub fn new(parts: IAMRustyAppParts) -> Self {
         let IAMRustyAppParts {
             reset_delivery_authority,
+            account_lifecycle,
+            erasure_sweep_interval,
             app_state,
             outbox_dispatcher,
             readiness,
@@ -141,6 +164,8 @@ impl IAMRustyApp {
         let (oauth_cleanup_stop, _) = watch::channel(false);
         Self {
             reset_delivery_authority,
+            account_lifecycle,
+            erasure_sweep_interval,
             app_state,
             outbox_dispatcher,
             readiness,
@@ -231,11 +256,20 @@ impl IAMRustyApp {
         self.signer.as_ref().map(|ctx| ctx.facade.clone())
     }
 
+    /// Account lifecycle use case façade for monolith/operator/test coordination.
+    #[must_use]
+    pub fn account_lifecycle(&self) -> Arc<AccountLifecycleUseCase> {
+        self.account_lifecycle.clone()
+    }
+
     #[must_use]
     pub fn start_background_tasks(&self) -> Vec<tokio::task::JoinHandle<anyhow::Result<()>>> {
         let dispatcher = self.outbox_dispatcher.clone();
         let cleanup = self.oauth_cleanup.clone();
         let stop = self.oauth_cleanup_stop.subscribe();
+        let lifecycle = self.account_lifecycle.clone();
+        let erasure_stop = self.oauth_cleanup_stop.subscribe();
+        let erasure_interval = self.erasure_sweep_interval.max(StdDuration::from_secs(5));
         vec![
             tokio::spawn(async move {
                 dispatcher
@@ -249,6 +283,11 @@ impl IAMRustyApp {
                     .await
                     .map_err(|_| anyhow::anyhow!("IAM OAuth transaction cleanup failed"))
             }),
+            tokio::spawn(run_erasure_sweep_loop(
+                lifecycle,
+                erasure_stop,
+                erasure_interval,
+            )),
         ]
     }
 
@@ -336,6 +375,24 @@ pub async fn build_app_state(
     config: AppConfig,
     maybe_event_publisher: Option<Arc<MultiQueueEventPublisher<DomainError>>>,
 ) -> Result<IAMRustyApp> {
+    Box::pin(build_app_state_with_outbound(
+        config,
+        maybe_event_publisher,
+        IamOutboundOverrides::default(),
+    ))
+    .await
+}
+
+/// Build IAM app state with explicit ADR 0104 outbound overrides (`oodhive-monolith`).
+///
+/// # Errors
+///
+/// Returns an error if the queue publisher or downstream app state cannot be created.
+pub async fn build_app_state_with_outbound(
+    config: AppConfig,
+    maybe_event_publisher: Option<Arc<MultiQueueEventPublisher<DomainError>>>,
+    outbound: IamOutboundOverrides,
+) -> Result<IAMRustyApp> {
     let oauth_state_secret = config
         .security
         .validate(&config.jwt.oauth_state_secret, &config.idp)
@@ -361,11 +418,17 @@ pub async fn build_app_state(
             )
         };
 
-    Box::pin(build_app_state_with_event_publisher(
+    Box::pin(build_iam_app_with_outbound(
         config,
         event_publisher,
         queue_status,
         queue_transport,
+        IamBuildParams {
+            signing_keys: &[],
+            fallback_probe: None,
+            fixture_idp: None,
+            outbound,
+        },
     ))
     .await
 }
@@ -680,8 +743,15 @@ where
     .await
 }
 
+struct IamBuildParams<'a> {
+    signing_keys: &'a [iam_domain::entity::signing_key::SigningKey],
+    fallback_probe: Option<&'a mut Option<(PgPool, PgPool)>>,
+    fixture_idp: Option<(Provider, HttpIdpConnector)>,
+    outbound: IamOutboundOverrides,
+}
+
 async fn build_iam_app<EP>(
-    mut config: AppConfig,
+    config: AppConfig,
     event_publisher: Arc<EP>,
     queue_status: ComponentStatus,
     queue_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
@@ -692,84 +762,370 @@ async fn build_iam_app<EP>(
 where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
-    let available = configure_delivery(&mut config, &queue_status);
-    let work_connections = Arc::new(WorkConnectionCatalogue::from_config(&config)?);
-    seed_isolated_signing_keys(&config, signing_keys)?;
-    install_oauth_state_secret(&config)?;
+    Box::pin(build_iam_app_with_outbound(
+        config,
+        event_publisher,
+        queue_status,
+        queue_transport,
+        IamBuildParams {
+            signing_keys,
+            fallback_probe,
+            fixture_idp,
+            outbound: IamOutboundOverrides::default(),
+        },
+    ))
+    .await
+}
+
+async fn prepare_iam_signing_pool<EP>(
+    config: &mut AppConfig,
+    queue_status: &ComponentStatus,
+    event_publisher: Arc<EP>,
+    signing_keys: &[iam_domain::entity::signing_key::SigningKey],
+) -> Result<(Arc<WorkConnectionCatalogue>, IamSigningPool)>
+where
+    EP: EventPublisher<DomainError> + Send + Sync + 'static,
+{
+    let available = configure_delivery(config, queue_status);
+    let work_connections = Arc::new(WorkConnectionCatalogue::from_config(config)?);
+    seed_isolated_signing_keys(config, signing_keys)?;
+    install_oauth_state_secret(config)?;
     info!("Building IAM service...");
-    let IamSigningPool {
-        platform_issuer,
-        rate_limiter,
-        browser_policy,
-        db_pool,
-        db_write,
-        signing_registry,
-        outbox_dispatcher,
-    } = open_iam_signing_pool(&config, event_publisher.clone(), available, signing_keys).await?;
+    let pool = open_iam_signing_pool(config, event_publisher, available, signing_keys).await?;
+    Ok((work_connections, pool))
+}
 
-    let (repos, idp, oauth_clients, password_service, password_service_adapter) =
-        setup_iam_identity_stack(&config, &db_pool, signing_registry.clone(), fixture_idp).await?;
+struct IamDeliveryParts {
+    outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
+    queue_status: ComponentStatus,
+    queue_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
+}
 
-    let (http_verifier_auth, _inline_jwks, token_service, registration_token_service, signer_ctx) =
-        setup_jwt(&config, db_write.clone(), signing_registry.clone()).await?;
+struct IamFinalizeParts {
+    idp: Arc<IdpConfig>,
+    signer_ctx: Option<Arc<SignerRouteContext>>,
+    signing_registry: Arc<SeaOrmSigningKeyRegistry>,
+    token_service: Arc<JwtTokenService>,
+    oauth_cleanup: Arc<OAuthTransactionCleanup>,
+}
 
-    let outbox_unit_of_work = iam_outbox(&config, &db_pool)?;
-    let (oauth_transaction_writer, oauth_cleanup) = setup_oauth_cleanup(&db_pool)?;
+struct IamLifecycleStores {
+    outbox_unit_of_work: Arc<IamOutboxUnitOfWorkImpl>,
+    oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
+    oauth_cleanup: Arc<OAuthTransactionCleanup>,
+    totp_store: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
+    account_lifecycle: Arc<AccountLifecycleUseCase>,
+}
+
+fn setup_iam_lifecycle_stores(
+    config: &AppConfig,
+    pool: &IamSigningPool,
+    password_service: Arc<PasswordService>,
+    outbound: IamOutboundOverrides,
+) -> Result<IamLifecycleStores> {
+    let outbox_unit_of_work = iam_outbox(config, &pool.db_pool)?;
+    let (oauth_transaction_writer, oauth_cleanup) = setup_oauth_cleanup(&pool.db_pool)?;
     let totp_store = Arc::new(iam_infra::repository::totp::SeaOrmTotpStore::new(
-        db_write.clone(),
+        pool.db_write.clone(),
         config.totp_key_file.as_deref(),
     )?);
+    let account_lifecycle = setup_account_lifecycle(
+        config,
+        &pool.db_write,
+        password_service,
+        totp_store.clone(),
+        pool.platform_issuer.as_str(),
+        outbound,
+    )?;
+    Ok(IamLifecycleStores {
+        outbox_unit_of_work,
+        oauth_transaction_writer,
+        oauth_cleanup,
+        totp_store,
+        account_lifecycle,
+    })
+}
+
+async fn build_iam_app_with_outbound<EP>(
+    mut config: AppConfig,
+    event_publisher: Arc<EP>,
+    queue_status: ComponentStatus,
+    queue_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
+    params: IamBuildParams<'_>,
+) -> Result<IAMRustyApp>
+where
+    EP: EventPublisher<DomainError> + Send + Sync + 'static,
+{
+    let IamBuildParams {
+        signing_keys,
+        fallback_probe,
+        fixture_idp,
+        outbound,
+    } = params;
+    let (work_connections, pool) = prepare_iam_signing_pool(
+        &mut config,
+        &queue_status,
+        event_publisher.clone(),
+        signing_keys,
+    )
+    .await?;
+
+    let (repos, idp, oauth_clients, password_service, password_service_adapter) =
+        setup_iam_identity_stack(
+            &config,
+            &pool.db_pool,
+            pool.signing_registry.clone(),
+            fixture_idp,
+        )
+        .await?;
+
+    let (http_verifier_auth, _inline_jwks, token_service, registration_token_service, signer_ctx) =
+        setup_jwt(
+            &config,
+            pool.db_write.clone(),
+            pool.signing_registry.clone(),
+        )
+        .await?;
+
+    let stores = setup_iam_lifecycle_stores(&config, &pool, password_service.clone(), outbound)?;
     let usecases = setup_iam_usecases(
-        &db_pool,
+        &pool.db_pool,
         IamUsecasesDeps {
             directory_enabled: config.directory_enrollment.enabled,
             work_connections: work_connections.clone(),
-            oauth_transaction_writer,
-            totp_store: totp_store.clone(),
+            oauth_transaction_writer: stores.oauth_transaction_writer,
+            totp_store: stores.totp_store.clone(),
             repos,
-            event_publisher: event_publisher.clone(),
+            event_publisher,
             clients: oauth_clients,
             password_service,
             password_service_adapter,
             token_service: token_service.clone(),
             registration_token_service,
-            outbox_unit_of_work,
+            outbox_unit_of_work: stores.outbox_unit_of_work,
         },
     );
-    let oauth = Arc::new(OAuthRouteContext {
-        use_case: usecases.oauth.clone(),
-        browser: browser_policy,
-    });
-    let http_security = setup_browser_http_security(
-        &config,
-        &db_write,
-        (platform_issuer, rate_limiter, oauth),
-        usecases.login_auth.clone(),
-        usecases.registration.clone(),
-        totp_store,
+    let wiring = IamHttpSecurityWiring {
+        platform_issuer: pool.platform_issuer,
+        rate_limiter: pool.rate_limiter,
+        oauth: Arc::new(OAuthRouteContext {
+            use_case: usecases.oauth.clone(),
+            browser: pool.browser_policy,
+        }),
+        usecases,
+        totp_store: stores.totp_store,
         work_connections,
-    )?;
-    let (http_security, reset_delivery_authority) =
-        attach_writer_capabilities(http_security, &config, &db_write, fallback_probe).await?;
-    let app_state = setup_iam_http_app_state(&config, usecases, http_verifier_auth).await?;
-    let http_security = http_security
-        .with_directory_enrollment(&config, app_state.command_service.clone())
-        .map_err(anyhow::Error::msg)?;
+        account_lifecycle: stores.account_lifecycle.clone(),
+        fallback_probe,
+        http_verifier_auth,
+    };
+    let delivery = IamDeliveryParts {
+        outbox_dispatcher: pool.outbox_dispatcher,
+        queue_status,
+        queue_transport,
+    };
+    let parts = IamFinalizeParts {
+        idp,
+        signer_ctx,
+        signing_registry: pool.signing_registry,
+        token_service,
+        oauth_cleanup: stores.oauth_cleanup,
+    };
+    Box::pin(wire_and_finalize_iam_app(
+        &config,
+        pool.db_write,
+        wiring,
+        stores.account_lifecycle,
+        delivery,
+        parts,
+    ))
+    .await
+}
 
-    let readiness = iam_readiness(db_write, queue_status, queue_transport);
+async fn wire_and_finalize_iam_app(
+    config: &AppConfig,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    wiring: IamHttpSecurityWiring<'_>,
+    account_lifecycle: Arc<AccountLifecycleUseCase>,
+    delivery: IamDeliveryParts,
+    parts: IamFinalizeParts,
+) -> Result<IAMRustyApp> {
+    let (http_security, reset_delivery_authority, app_state) =
+        Box::pin(wire_iam_http_security_and_state(config, &db_write, wiring)).await?;
+    let readiness = iam_readiness(db_write, delivery.queue_status, delivery.queue_transport);
     Ok(IAMRustyApp::new(IAMRustyAppParts {
         reset_delivery_authority,
+        account_lifecycle,
+        erasure_sweep_interval: StdDuration::from_secs(
+            config.account_lifecycle.erasure_sweep_interval_secs,
+        ),
         app_state,
-        outbox_dispatcher,
+        outbox_dispatcher: delivery.outbox_dispatcher,
         readiness,
-        idp,
-        signer: signer_ctx,
-        signing_registry,
+        idp: parts.idp,
+        signer: parts.signer_ctx,
+        signing_registry: parts.signing_registry,
         access_token_ttl: config.jwt.expiration_seconds,
-        jwt_codec: token_service,
+        jwt_codec: parts.token_service,
         security: Arc::new(http_security),
-        oauth_cleanup,
+        oauth_cleanup: parts.oauth_cleanup,
     }))
+}
+
+struct IamHttpSecurityWiring<'a> {
+    platform_issuer: PlatformIssuer,
+    rate_limiter: Arc<AuthRateLimiter>,
+    oauth: Arc<OAuthRouteContext>,
+    usecases: IamRegistryUseCases,
+    totp_store: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
+    work_connections: Arc<WorkConnectionCatalogue>,
+    account_lifecycle: Arc<AccountLifecycleUseCase>,
+    fallback_probe: Option<&'a mut Option<(PgPool, PgPool)>>,
+    http_verifier_auth: iam_configuration::AuthConfig,
+}
+
+async fn wire_iam_http_security_and_state(
+    config: &AppConfig,
+    db_write: &Arc<sea_orm::DatabaseConnection>,
+    wiring: IamHttpSecurityWiring<'_>,
+) -> Result<(
+    IamHttpSecurityContext,
+    Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
+    AppState,
+)> {
+    let http_security = setup_browser_http_security(
+        config,
+        db_write,
+        (wiring.platform_issuer, wiring.rate_limiter, wiring.oauth),
+        wiring.usecases.login_auth.clone(),
+        wiring.usecases.registration.clone(),
+        wiring.totp_store,
+        wiring.work_connections,
+    )?
+    .with_account_lifecycle(wiring.account_lifecycle);
+    let (http_security, reset_delivery_authority) =
+        attach_writer_capabilities(http_security, config, db_write, wiring.fallback_probe).await?;
+    let app_state =
+        setup_iam_http_app_state(config, wiring.usecases, wiring.http_verifier_auth).await?;
+    let http_security = http_security
+        .with_directory_enrollment(config, app_state.command_service.clone())
+        .map_err(anyhow::Error::msg)?;
+    Ok((http_security, reset_delivery_authority, app_state))
+}
+
+fn setup_account_lifecycle(
+    config: &AppConfig,
+    writer: &Arc<sea_orm::DatabaseConnection>,
+    password_service: Arc<PasswordService>,
+    totp_store: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
+    platform_issuer: &str,
+    outbound: IamOutboundOverrides,
+) -> Result<Arc<AccountLifecycleUseCase>> {
+    let store = Arc::new(PostgresAccountLifecycleStore::new(
+        writer.clone(),
+        password_service,
+        totp_store,
+        delivery_key(config)?,
+    ));
+    let hive: Arc<dyn HiveLifecycleClient> = match outbound.hive_lifecycle {
+        Some(client) => client,
+        None if config
+            .account_lifecycle
+            .hive
+            .url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty()) =>
+        {
+            Arc::new(
+                HttpHiveLifecycleClient::from_config(&config.account_lifecycle.hive).map_err(
+                    |err| {
+                        tracing::error!(error = %err, "Failed to initialize configured Hive lifecycle peer");
+                        anyhow::anyhow!("invalid Hive lifecycle peer configuration: {err}")
+                    },
+                )?,
+            )
+        }
+        None => Arc::new(UnavailableHiveLifecycleClient),
+    };
+    let manifesto: Arc<dyn ManifestoLifecycleClient> = match outbound.manifesto_lifecycle {
+        Some(client) => client,
+        None if config
+            .account_lifecycle
+            .manifesto
+            .url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty()) =>
+        {
+            Arc::new(
+                HttpManifestoLifecycleClient::from_config(&config.account_lifecycle.manifesto)
+                    .map_err(|err| {
+                        tracing::error!(error = %err, "Failed to initialize configured Manifesto lifecycle peer");
+                        anyhow::anyhow!("invalid Manifesto lifecycle peer configuration: {err}")
+                    })?,
+            )
+        }
+        None => Arc::new(UnavailableManifestoLifecycleClient),
+    };
+    Ok(Arc::new(AccountLifecycleUseCase::new(
+        store,
+        hive,
+        manifesto,
+        platform_issuer.to_owned(),
+        config.account_lifecycle.effective_grace_days(),
+    )))
+}
+
+async fn run_erasure_sweep_loop(
+    lifecycle: Arc<AccountLifecycleUseCase>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    base_interval: StdDuration,
+) -> anyhow::Result<()> {
+    const MAX_BACKOFF: StdDuration = StdDuration::from_mins(15);
+    if *stop.borrow() || stop.has_changed().is_err() {
+        return Ok(());
+    }
+    let mut current_delay = base_interval;
+    loop {
+        let sleep = tokio::time::sleep(current_delay);
+        tokio::pin!(sleep);
+        tokio::select! {
+            biased;
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    break;
+                }
+            }
+            () = &mut sleep => {
+                match lifecycle
+                    .run_due_erasures_with_stop(chrono::Utc::now(), Some(&stop))
+                    .await
+                {
+                    Ok(report) if !report.deferred_users.is_empty() && report.erased_users.is_empty() => {
+                        tracing::warn!(
+                            deferred = report.deferred_users.len(),
+                            "IAM erasure sweep deferred all due accounts; backing off"
+                        );
+                        current_delay = current_delay.saturating_mul(2).min(MAX_BACKOFF);
+                    }
+                    Ok(report) => {
+                        if !report.erased_users.is_empty() || !report.deferred_users.is_empty() {
+                            tracing::info!(
+                                erased = report.erased_users.len(),
+                                deferred = report.deferred_users.len(),
+                                "IAM erasure sweep completed"
+                            );
+                        }
+                        current_delay = base_interval;
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "IAM erasure sweep failed; backing off");
+                        current_delay = current_delay.saturating_mul(2).min(MAX_BACKOFF);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn attach_writer_capabilities(

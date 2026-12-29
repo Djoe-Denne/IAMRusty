@@ -46,6 +46,9 @@ vi.mock("../features/sign-in/TotpSettings", () => ({
 vi.mock("../features/sign-in/ProtectionNotice", () => ({
   ProtectionNotice: () => <div>mock-protection-notice</div>,
 }));
+vi.mock("../features/account-lifecycle/AccountLifecyclePanel", () => ({
+  AccountLifecyclePanel: () => <div>mock-account-lifecycle</div>,
+}));
 vi.mock("../features/sign-in/browserClient", async (importOriginal) => ({
   ...await importOriginal<typeof import("../features/sign-in/browserClient")>(),
   browserChangePassword: mocks.changePassword,
@@ -103,6 +106,7 @@ describe("AccountSettingsRoute", () => {
       });
       expect(container.textContent).toContain("mock-protection-notice");
       expect(container.textContent).toContain("mock-profile-addresses");
+      expect(container.textContent).toContain("mock-account-lifecycle");
 
       const findBtn = (label: string) =>
         Array.from(container.querySelectorAll("button")).find((b) => b.textContent.trim() === label);

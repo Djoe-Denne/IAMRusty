@@ -51,6 +51,7 @@ BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
 BROWSER_BINDING_CASE = "auth-browser-password-binding"
 SHARED_NAT_ADMISSION_CASE = "auth-shared-nat-admission"
 INSTANT_REVOCATION_CASE = "auth-instant-revocation"
+ACCOUNT_LIFECYCLE_CASE = "auth-account-lifecycle"
 WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
@@ -80,6 +81,7 @@ SHARDS = (
     "enterprise-custody",
     "enterprise-ldap",
     "enterprise-ad",
+    "account-lifecycle",
 )
 SHARD_ASSIGNMENTS = {
     "transport-oauth": frozenset((
@@ -113,12 +115,14 @@ SHARD_ASSIGNMENTS = {
         evidence.LDAP_CASE,
     )),
     "enterprise-ad": frozenset((evidence.AD_CASE,)),
+    "account-lifecycle": frozenset((ACCOUNT_LIFECYCLE_CASE,)),
 }
 COMPANION_MESH_CASES = frozenset((
     "auth-browser-logout",
     WORK_ORGANIZATIONS,
     evidence.CUSTODY_CASE,
     INSTANT_REVOCATION_CASE,
+    ACCOUNT_LIFECYCLE_CASE,
     evidence.LDAP_CASE,
     evidence.AD_CASE,
 ))
@@ -953,6 +957,7 @@ class Campaign:
                 if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, SHARED_NAT_ADMISSION_CASE,
                                                              evidence.LINK_EMAIL_CASE, WORK_ORGANIZATIONS,
                                                              evidence.CUSTODY_CASE, INSTANT_REVOCATION_CASE,
+                                                             ACCOUNT_LIFECYCLE_CASE,
                                                              *PROFILE_CASES, *INVITATION_CASES):
                     require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                     fixture = output / "private/browser-account.json"
@@ -1201,6 +1206,16 @@ class Campaign:
         iam_env = {"DATABASE_URL": database_url, **replica.iam_secret()}
         if companion_mesh:
             iam_env["IAM_INTERNAL_TELEGRAPH_SAN"] = pki.mesh_hostname(self.state["run_id"], "telegraph")
+            iam_env.update({
+                "IAM_ACCOUNT_LIFECYCLE__HIVE__URL": f"https://{pki.mesh_hostname(self.state['run_id'], 'hive')}:8443",
+                "IAM_ACCOUNT_LIFECYCLE__HIVE__CA_FILE": "/app/certs/ca.crt",
+                "IAM_ACCOUNT_LIFECYCLE__HIVE__CLIENT_CERT_FILE": "/app/certs/iam-service.crt",
+                "IAM_ACCOUNT_LIFECYCLE__HIVE__CLIENT_KEY_FILE": "/app/certs/iam-service.key",
+                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__URL": f"https://{pki.mesh_hostname(self.state['run_id'], 'manifesto')}:8443",
+                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__CA_FILE": "/app/certs/ca.crt",
+                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__CLIENT_CERT_FILE": "/app/certs/iam-service.crt",
+                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__CLIENT_KEY_FILE": "/app/certs/iam-service.key",
+            })
         self.secret(self.state["name"] + "-iam-env", iam_env)
         browser_identity = (root / "browser-check.crt").read_bytes() + (root / "browser-check.key").read_bytes()
         gateway_fingerprint = sha256(ssl.PEM_cert_to_DER_cert(
@@ -1370,10 +1385,10 @@ class Campaign:
                 require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"],
                         "E2E_CUSTODY_ORDER")
                 correlation["custody"] = self.run_custody(browser_accounts["auth-browser-logout"])
-            elif case == INSTANT_REVOCATION_CASE:
+            elif case in (INSTANT_REVOCATION_CASE, ACCOUNT_LIFECYCLE_CASE):
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 self.scenario(
-                    INSTANT_REVOCATION_CASE,
+                    case,
                     browser_account={
                         "run_id": self.state["run_id"],
                         "owner": browser_accounts["auth-browser-logout"],

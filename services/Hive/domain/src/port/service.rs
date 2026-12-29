@@ -5,6 +5,7 @@ use crate::RolePermission;
 use rustycog::core::error::DomainError;
 use uuid::Uuid;
 
+pub mod account_lifecycle;
 pub mod directory_enrollment;
 
 /// Synchronous Hive → IAM organization-signer configuration (ADR-0306).

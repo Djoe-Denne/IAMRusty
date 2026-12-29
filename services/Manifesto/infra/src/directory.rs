@@ -341,6 +341,43 @@ impl OrganizationDirectory for HttpOrganizationDirectory {
         let input = serde_json::json!({"organization":organization,"actor":actor,"project":project,"action":action});
         self.resolve(self.endpoint.clone(), input, 64).await
     }
+
+    async fn is_organization_archived(&self, organization: Uuid) -> Result<bool, DomainError> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            archived: bool,
+        }
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/hive/internal/directory/v1/organization-status");
+        let resp: Resp = self
+            .resolve(
+                endpoint,
+                serde_json::json!({ "organization": organization }),
+                256,
+            )
+            .await?;
+        Ok(resp.archived)
+    }
+
+    async fn list_active_admins(
+        &self,
+        organization: Uuid,
+    ) -> Result<Vec<manifesto_domain::OrgAdminCandidate>, DomainError> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            admins: Vec<manifesto_domain::OrgAdminCandidate>,
+        }
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/hive/internal/directory/v1/organization-admins");
+        let resp: Resp = self
+            .resolve(
+                endpoint,
+                serde_json::json!({ "organization": organization }),
+                65_536,
+            )
+            .await?;
+        Ok(resp.admins)
+    }
 }
 
 /// Private action capability. No user cookie or principal credential is forwarded.
@@ -371,6 +408,9 @@ enum Operation<'a> {
         record: Uuid,
         purpose: MaterialPurpose,
     },
+    EraseRecords {
+        records: &'a [Uuid],
+    },
 }
 
 #[derive(serde::Serialize)]
@@ -400,6 +440,9 @@ enum Reply {
         record: Uuid,
         purpose: MaterialPurpose,
         payload: String,
+    },
+    Erased {
+        count: usize,
     },
 }
 
@@ -511,6 +554,27 @@ impl ProjectCustody for HttpProjectCustody {
             } if !record.is_nil() && id == record && kind == purpose => Ok(payload),
             _ => Err(unavailable(())),
         }
+    }
+
+    async fn erase_records(
+        &self,
+        scope: ProjectScope<'_>,
+        records: &[Uuid],
+    ) -> Result<usize, DomainError> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let mut total = 0usize;
+        for chunk in records.chunks(64) {
+            match self
+                .execute(scope, Operation::EraseRecords { records: chunk })
+                .await?
+            {
+                Reply::Erased { count } => total = total.saturating_add(count),
+                _ => return Err(unavailable(())),
+            }
+        }
+        Ok(total)
     }
 }
 

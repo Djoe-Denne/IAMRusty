@@ -252,6 +252,7 @@ class ShippedScenarioTests(unittest.TestCase):
                 "auth-organization-custody",
                 "auth-shared-nat-admission",
                 "auth-instant-revocation",
+                "auth-account-lifecycle",
             }:
                 fixture = directory / "work-organizations.json"
                 tenant_input = {
@@ -261,7 +262,7 @@ class ShippedScenarioTests(unittest.TestCase):
                     "other": {"id": "00000000-0000-4000-8000-000000000002",
                               "email": f"{RUN}-owner-attested@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
                 }
-                if case["id"] in {"auth-shared-nat-admission", "auth-instant-revocation"}:
+                if case["id"] in {"auth-shared-nat-admission", "auth-instant-revocation", "auth-account-lifecycle"}:
                     tenant_input.pop("organization")
                 if case["id"] == "auth-organization-custody":
                     tenant_input.pop("organization")

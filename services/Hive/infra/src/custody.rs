@@ -426,4 +426,34 @@ impl Custody for ProtectedStore {
         }
         result
     }
+
+    async fn erase_records(
+        &self,
+        organization: Uuid,
+        project: Uuid,
+        records: &[Uuid],
+    ) -> Result<usize, Fault> {
+        if organization.is_nil() || project.is_nil() || records.iter().any(Uuid::is_nil) {
+            return Err(Fault::Denied);
+        }
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let state = match self.current(organization).await {
+            Ok(state) => state,
+            Err(Fault::Denied) => return Ok(0),
+            Err(err) => return Err(err),
+        };
+        let tx = self.fence(&state, None).await?;
+        let erased = self.purge_project_records(&tx, project, records).await?;
+        tx.commit().await.map_err(storage)?;
+        if erased > 0 {
+            self.emit_eviction(
+                organization,
+                InvalidationReason::Withdrawal,
+                state.generation,
+            );
+        }
+        Ok(erased)
+    }
 }

@@ -153,6 +153,10 @@ impl NotificationWriteRepository for CombinedNotificationRepositoryImpl {
             .increment_delivery_attempt(delivery_id)
             .await
     }
+
+    async fn erase_user_notifications(&self, user_id: Uuid) -> Result<Vec<Uuid>, DomainError> {
+        self.write_repo.erase_user_notifications(user_id).await
+    }
 }
 
 impl NotificationRepository for CombinedNotificationRepositoryImpl {}

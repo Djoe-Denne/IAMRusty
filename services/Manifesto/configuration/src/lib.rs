@@ -68,6 +68,18 @@ pub struct ManifestoConfig {
     /// Private authorization journal routes and Redis Pub/Sub cache invalidation.
     #[serde(default)]
     pub authorization: Option<AuthorizationJournalConfig>,
+
+    /// Standalone peer DNS SAN allowlist for internal account-lifecycle routes (ADR 0425).
+    #[serde(default)]
+    pub account_lifecycle: AccountLifecycleConfig,
+}
+
+/// Internal peer DNS SAN allowlist for standalone IAM/Hive -> Manifesto account-lifecycle calls.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountLifecycleConfig {
+    #[serde(default)]
+    pub allowed_peer_sans: Vec<String>,
 }
 
 /// Private Hive authorization reader endpoint for cross-service revalidation.

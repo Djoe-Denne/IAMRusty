@@ -263,6 +263,11 @@ function SignInPanel({
             {verification ? "Vérifier le code" : "Se connecter"}
           </ActionButton>
           {!verification && <Link component={RouterLink} to="/reset-password">Mot de passe oublié ?</Link>}
+          {!verification && (
+            <Link component={RouterLink} to="/account/lifecycle-followup">
+              Compte suspendu ou suppression en cours ?
+            </Link>
+          )}
           {verification && onRecoverApp && <ActionButton emphasis="quiet" type="button" disabled={busy}
             onClick={onRecoverApp}>Je n’ai plus accès à mon application</ActionButton>}
         </Stack>

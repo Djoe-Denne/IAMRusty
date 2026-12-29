@@ -1,3 +1,10 @@
+use super::account_lifecycle::{
+    AcceptOrgSuccessionTransferCommand, ArchiveOrganizationCommand,
+    AssessOrgResponsibilitiesCommand, CancelOrgSuccessionTransferCommand,
+    CreateOrgSuccessionTransferCommand, DeclineOrgSuccessionTransferCommand,
+    ListIncomingOrgTransfersCommand, ListOrgActiveAdminsCommand, OrgLifecycleCommandHandler,
+    OrgLifecycleErrorMapper, QueryOrgArchivedCommand, UnarchiveOrganizationCommand,
+};
 use super::custody::{Administration, CustodyHandler, CustodyMapper, ProjectCommand};
 use super::directory::{
     DirectoryCommand, DirectoryHandler, DirectoryMapper, ResolveDirectoryAccess,
@@ -40,8 +47,8 @@ use super::{
     sync_job::{StartSyncJobCommand, StartSyncJobCommandHandler, SyncJobErrorMapper},
 };
 use crate::usecase::{
-    ExternalLinkUseCase, InvitationUseCase, MemberUseCase, OrganizationUseCase, RoleUseCase,
-    SyncJobUseCase,
+    account_lifecycle::OrganizationLifecycleUseCase, ExternalLinkUseCase, InvitationUseCase,
+    MemberUseCase, OrganizationUseCase, RoleUseCase, SyncJobUseCase,
 };
 use hive_domain::port::service::IamOrganizationSignerClient;
 use hive_domain::OrganizationRepository;
@@ -62,6 +69,7 @@ pub struct HiveCommandRegistryParams {
     pub iam_signer_client: Arc<dyn IamOrganizationSignerClient>,
     pub work_administration: WorkAdministrationHandler,
     pub organization_repo: Arc<dyn OrganizationRepository>,
+    pub organization_lifecycle: Arc<OrganizationLifecycleUseCase>,
 }
 
 /// Factory for creating a command registry with all Hive commands registered
@@ -86,6 +94,7 @@ impl HiveCommandRegistryFactory {
             iam_signer_client,
             work_administration,
             organization_repo,
+            organization_lifecycle,
         } = params;
         let builder = CommandRegistryBuilder::with_config(RegistryConfig::from_retry_config(
             &command_config.retry,
@@ -98,6 +107,7 @@ impl HiveCommandRegistryFactory {
         let builder = register_sync_job_commands(builder, sync_job_usecase);
         let builder =
             register_organization_signer_commands(builder, iam_signer_client, organization_repo);
+        let builder = register_account_lifecycle_commands(builder, organization_lifecycle);
         builder
             .register::<Administration, _>(
                 Administration::KEY.to_owned(),
@@ -345,6 +355,65 @@ fn register_organization_signer_commands(
             "disable_organization_signer".to_string(),
             action_handler,
             error_mapper,
+        )
+}
+
+fn register_account_lifecycle_commands(
+    builder: CommandRegistryBuilder,
+    usecase: Arc<OrganizationLifecycleUseCase>,
+) -> CommandRegistryBuilder {
+    let handler = Arc::new(OrgLifecycleCommandHandler::new(usecase));
+    let mapper = Arc::new(OrgLifecycleErrorMapper);
+    builder
+        .register::<AssessOrgResponsibilitiesCommand, _>(
+            AssessOrgResponsibilitiesCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<ListIncomingOrgTransfersCommand, _>(
+            ListIncomingOrgTransfersCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<ArchiveOrganizationCommand, _>(
+            ArchiveOrganizationCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<UnarchiveOrganizationCommand, _>(
+            UnarchiveOrganizationCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<CreateOrgSuccessionTransferCommand, _>(
+            CreateOrgSuccessionTransferCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<CancelOrgSuccessionTransferCommand, _>(
+            CancelOrgSuccessionTransferCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<AcceptOrgSuccessionTransferCommand, _>(
+            AcceptOrgSuccessionTransferCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<DeclineOrgSuccessionTransferCommand, _>(
+            DeclineOrgSuccessionTransferCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<QueryOrgArchivedCommand, _>(
+            QueryOrgArchivedCommand::KEY.to_owned(),
+            handler.clone(),
+            mapper.clone(),
+        )
+        .register::<ListOrgActiveAdminsCommand, _>(
+            ListOrgActiveAdminsCommand::KEY.to_owned(),
+            handler,
+            mapper,
         )
 }
 

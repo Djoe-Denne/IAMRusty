@@ -19,7 +19,7 @@ const account = {
 };
 const created = {
   id: org, name: "Atelier", slug: "atelier", settings: { visibility: "Private", protection: "enterprise" },
-  owner_user_id: account.id, is_owner: true, description: null, avatar_url: null, member_count: 0,
+  owner_user_id: account.id, is_owner: true, archived: false, description: null, avatar_url: null, member_count: 0,
   role_count: 0, user_role: null, created_at: at, updated_at: at,
 };
 const reply = (value: unknown, status = 200) => ({ status, etag: null, value });
@@ -50,6 +50,10 @@ beforeEach(() => {
   request.mockReset();
   vi.spyOn(client, "browserAccount").mockResolvedValue(account);
   vi.spyOn(client, "browserProtectionRequest").mockImplementation(request);
+  vi.spyOn(client, "browserLifecycleRequest").mockResolvedValue({
+    status: 200,
+    value: { service: "hive", status: "ready", blocking_count: 0, organizations: [] },
+  });
 });
 
 afterEach(async () => {

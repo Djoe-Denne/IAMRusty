@@ -263,7 +263,7 @@ where
         let Ok(Some(user)) = self.user_repository.find_by_id(user_email.user_id).await else {
             return Ok(response);
         };
-        if user.password_hash.is_none() {
+        if user.password_hash.is_none() || !user.can_authenticate() {
             return Ok(response);
         }
 
@@ -314,6 +314,16 @@ where
 
         if token.is_expired() {
             return Err(PasswordResetError::ResetTokenExpired);
+        }
+
+        let user = self
+            .user_repository
+            .find_by_id(token.user_id)
+            .await
+            .map_err(|e| PasswordResetError::RepositoryError(e.to_string()))?
+            .ok_or(PasswordResetError::InvalidResetToken)?;
+        if !user.can_authenticate() {
+            return Err(PasswordResetError::InvalidResetToken);
         }
 
         // Get user email for response
@@ -415,13 +425,15 @@ where
             return Err(PasswordResetError::ResetTokenExpired);
         }
 
-        // Find user by the user_id from the token
         let user = self
             .user_repository
             .find_by_id(token.user_id)
             .await
             .map_err(|e| PasswordResetError::RepositoryError(e.to_string()))?
-            .ok_or(PasswordResetError::UserNotFound)?;
+            .ok_or(PasswordResetError::InvalidResetToken)?;
+        if !user.can_authenticate() {
+            return Err(PasswordResetError::InvalidResetToken);
+        }
 
         // Hash new password
         let password_hash = self

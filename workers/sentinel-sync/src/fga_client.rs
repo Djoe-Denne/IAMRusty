@@ -279,14 +279,28 @@ impl OpenFgaWriteClient {
     ///
     /// Returns an error if `OpenFGA` rejects a tuple for a non-idempotent reason.
     pub async fn write_idempotent(&self, writes: &[Tuple], deletes: &[Tuple]) -> Result<()> {
+        const MAX_TUPLES_PER_WRITE: usize = 50;
         let (writes, deletes) = normalize_tuple_delta(writes, deletes);
         if writes.is_empty() && deletes.is_empty() {
             return Ok(());
         }
-        match self.write(&writes, &deletes).await {
+        if writes.len().saturating_add(deletes.len()) <= MAX_TUPLES_PER_WRITE {
+            return self.write_chunk_idempotent(&writes, &deletes).await;
+        }
+        for chunk in deletes.chunks(MAX_TUPLES_PER_WRITE) {
+            self.write_chunk_idempotent(&[], chunk).await?;
+        }
+        for chunk in writes.chunks(MAX_TUPLES_PER_WRITE) {
+            self.write_chunk_idempotent(chunk, &[]).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_chunk_idempotent(&self, writes: &[Tuple], deletes: &[Tuple]) -> Result<()> {
+        match self.write(writes, deletes).await {
             Ok(()) => Ok(()),
-            Err(error) if is_idempotent_tuple_error(&error, &writes, &deletes) => {
-                self.write_per_tuple_idempotent(&writes, &deletes).await
+            Err(error) if is_idempotent_tuple_error(&error, writes, deletes) => {
+                self.write_per_tuple_idempotent(writes, deletes).await
             }
             Err(error) => Err(error),
         }

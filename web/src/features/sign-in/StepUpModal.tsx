@@ -34,6 +34,7 @@ const ACTION_LABELS: ReadonlyMap<string, string> = new Map([
   ["enterprise_directory_mutation", "Modifier le SSO ou l’annuaire d’entreprise"],
   ["change_primary_email_or_password", "Modifier l’adresse e-mail principale ou le mot de passe"],
   ["change_mfa_or_recovery_factors", "Modifier la double authentification ou la récupération"],
+  ["suspend_or_delete_account", "Suspendre ou supprimer le compte"],
 ]);
 
 function StepUpDialogBody({

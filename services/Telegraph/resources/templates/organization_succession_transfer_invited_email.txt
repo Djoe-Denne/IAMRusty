@@ -1,0 +1,3 @@
+You have been nominated to take over {{ target_role }} responsibility for organization "{{ organization_name }}" on oodhive.
+
+Sign in to your account settings to accept or decline this transfer before {{ expires_at }}.

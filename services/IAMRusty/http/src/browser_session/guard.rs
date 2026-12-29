@@ -124,6 +124,43 @@ impl BrowserHttpContext {
         Ok(())
     }
 
+    pub(crate) fn check_lifecycle(&self, request: &Request) -> Result<(), BrowserRejection> {
+        if !self.accepts_transport(request.extensions()) {
+            return Err(unavailable());
+        }
+        let expected = if request
+            .uri()
+            .path()
+            .ends_with("/account-lifecycle/follow-up/status")
+        {
+            "GET"
+        } else {
+            "POST"
+        };
+        if request.method().as_str() != expected {
+            return Err(BrowserRejection(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "invalid_request",
+            ));
+        }
+        let headers = request.headers();
+        check_origin(headers, &self.origin, request.method())?;
+        if request.uri().query().is_some() {
+            return Err(invalid_request());
+        }
+        if request.method() == "POST"
+            && !one_header(headers, "content-type")?.is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+            })
+        {
+            return Err(invalid_request());
+        }
+        Ok(())
+    }
+
     pub(super) fn source(&self, request: &Request) -> Result<IpAddr, BrowserRejection> {
         self.limiter.source(request).map_err(|_| unavailable())
     }

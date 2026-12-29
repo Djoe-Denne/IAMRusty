@@ -86,6 +86,7 @@ pub enum ProjectOperation {
     Recover { record: Uuid },
     Append { parts: Vec<MaterialPart> },
     ReadPart { record: Uuid, purpose: Purpose },
+    EraseRecords { records: Vec<Uuid> },
 }
 
 #[derive(Serialize)]
@@ -108,6 +109,9 @@ pub enum ProjectResult {
         record: Uuid,
         purpose: Purpose,
         payload: String,
+    },
+    Erased {
+        count: usize,
     },
 }
 
@@ -145,6 +149,9 @@ impl Command for ProjectCommand {
             ProjectOperation::Append { parts } => MaterialPart::valid_batch(parts),
             ProjectOperation::ReadPart { record, purpose } => {
                 !record.is_nil() && purpose.project_material()
+            }
+            ProjectOperation::EraseRecords { records } => {
+                (1..=64).contains(&records.len()) && records.iter().all(|id| !id.is_nil())
             }
         };
         if self.1.project.is_nil() || self.1.revision < 0 || !valid {
@@ -305,6 +312,17 @@ impl CommandHandler<ProjectCommand> for CustodyHandler {
                     purpose,
                     payload,
                 })
+            }
+            ProjectOperation::EraseRecords { records } => {
+                // Triggered by Manifesto's authoritative account-erasure hook over
+                // the private mTLS custody surface; never releases plaintext or uses
+                // any wrapping key, even after the user's membership is removed.
+                let count = self
+                    .store
+                    .erase_records(organization, project, &records)
+                    .await
+                    .map_err(failure)?;
+                Ok(ProjectResult::Erased { count })
             }
         }
     }

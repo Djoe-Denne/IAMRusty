@@ -16,6 +16,11 @@ fn user() -> users::Model {
         auth_epoch: "3".into(),
         password_failure_count: 0,
         password_sign_in_disabled: false,
+        lifecycle_status: "active".into(),
+        suspended_at: None,
+        deletion_requested_at: None,
+        erasure_due_at: None,
+        erased_at: None,
         created_at: Utc::now().naive_utc(),
         updated_at: Utc::now().naive_utc(),
     }

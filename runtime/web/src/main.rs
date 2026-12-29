@@ -127,7 +127,8 @@ fn routes(dist: &Path) -> Router {
         .merge(
             Router::new()
                 .route("/reset-password", get_service(index.clone()))
-                .route("/verify-email", get_service(index))
+                .route("/verify-email", get_service(index.clone()))
+                .route("/account/lifecycle-followup", get_service(index))
                 .layer(SetResponseHeaderLayer::overriding(
                     header::CACHE_CONTROL,
                     HeaderValue::from_static("no-store"),
@@ -283,6 +284,16 @@ mod tests {
             ("/login/complete", StatusCode::OK, Some("no-cache")),
             ("/account/settings", StatusCode::OK, Some("no-cache")),
             ("/account/settings/other", StatusCode::NOT_FOUND, None),
+            (
+                "/account/lifecycle-followup",
+                StatusCode::OK,
+                Some("no-store"),
+            ),
+            (
+                "/account/lifecycle-followup/other",
+                StatusCode::NOT_FOUND,
+                None,
+            ),
             ("/organizations", StatusCode::OK, Some("no-cache")),
             (
                 "/organizations/6f31cf47-09e7-4321-9998-f97423cb57bc",

@@ -1,0 +1,8 @@
+[email]
+subject = "Organization responsibility transfer invitation on oodhive"
+template = "organization_succession_transfer_invited"
+mode = "html"
+
+[notification]
+title = "Organization succession transfer invitation"
+template = "organization_succession_transfer_invited"

@@ -350,6 +350,15 @@ pub trait Custody: Send + Sync {
         scope: Scope,
         record: Uuid,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, Fault>;
+    /// Permanently purge specific encrypted material records owned by an erased user
+    /// for `(organization, project)` across live records, preparations, and snapshot copies,
+    /// then evict in-process DEK caches (`STORY-016` / ADR 0425).
+    async fn erase_records(
+        &self,
+        organization: Uuid,
+        project: Uuid,
+        records: &[Uuid],
+    ) -> Result<usize, Fault>;
 }
 
 #[cfg(test)]

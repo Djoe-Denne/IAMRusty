@@ -34,7 +34,15 @@ impl Translator for IamTranslator {
             IamDomainEvent::UserSignedUp(_)
             | IamDomainEvent::UserEmailVerified(_)
             | IamDomainEvent::UserLoggedIn(_)
-            | IamDomainEvent::PasswordResetRequested(_) => Ok(Some(TupleDelta::default())),
+            | IamDomainEvent::PasswordResetRequested(_)
+            | IamDomainEvent::UserSuspended(_)
+            | IamDomainEvent::UserReactivated(_)
+            | IamDomainEvent::UserDeletionPending(_)
+            | IamDomainEvent::UserDeletionCancelled(_)
+            | IamDomainEvent::UserErased(_)
+            | IamDomainEvent::AccountLifecycleChallengeRequested(_) => {
+                Ok(Some(TupleDelta::default()))
+            }
         }
     }
 }

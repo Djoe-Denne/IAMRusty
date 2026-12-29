@@ -213,6 +213,29 @@ impl manifesto_setup::ProjectCustody for ProjectProtection {
             _ => Err(unavailable_content()),
         }
     }
+
+    async fn erase_records(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        records: &[uuid::Uuid],
+    ) -> Result<usize, rustycog::core::error::DomainError> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let mut total = 0usize;
+        for chunk in records.chunks(64) {
+            let action = hive_setup::ProjectOperation::EraseRecords {
+                records: chunk.to_vec(),
+            };
+            match self.execute(scope, action).await? {
+                hive_setup::ProjectResult::Erased { count } => {
+                    total = total.saturating_add(count);
+                }
+                _ => return Err(unavailable_content()),
+            }
+        }
+        Ok(total)
+    }
 }
 
 #[async_trait]
@@ -282,6 +305,40 @@ impl manifesto_setup::OrganizationDirectory for ProjectDirectory {
             Verdict::Mapped => DirectoryVerdict::Mapped,
             Verdict::Independent => DirectoryVerdict::Independent,
         })
+    }
+
+    async fn is_organization_archived(
+        &self,
+        organization: uuid::Uuid,
+    ) -> Result<bool, rustycog::core::error::DomainError> {
+        self.0
+            .is_organization_archived(organization)
+            .await
+            .map_err(|_| {
+                rustycog::core::error::DomainError::internal_error(
+                    "Organization archive status unavailable",
+                )
+            })
+    }
+
+    async fn list_active_admins(
+        &self,
+        organization: uuid::Uuid,
+    ) -> Result<Vec<manifesto_setup::OrgAdminCandidate>, rustycog::core::error::DomainError> {
+        let admins = self.0.list_active_admins(organization).await.map_err(|_| {
+            rustycog::core::error::DomainError::internal_error(
+                "Organization admins lookup unavailable",
+            )
+        })?;
+        Ok(admins
+            .into_iter()
+            .map(|c| manifesto_setup::OrgAdminCandidate {
+                user_id: c.user_id,
+                issuer: c.issuer,
+                display_label: c.display_label,
+                is_organization_admin: c.is_organization_admin,
+            })
+            .collect())
     }
 }
 

@@ -267,6 +267,8 @@ impl OrganizationUseCaseImpl {
             settings: org.settings.clone(),
             created_at: org.created_at,
             updated_at: org.updated_at,
+            archived: org.is_archived(),
+            archived_at: org.archived_at,
             member_count: Some(0),
             role_count: Some(0),
             is_owner: Some(false),

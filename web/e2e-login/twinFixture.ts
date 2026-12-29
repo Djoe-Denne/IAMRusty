@@ -11,11 +11,15 @@ type Seed = {
   requireStepUp?: boolean;
   interruptDirectory?: "enroll" | "check_withdrawal";
   workLogin?: "linked" | "factor" | "cancelled" | "unlinked";
+  lifecycle?: Record<string, unknown>;
 };
 
 // Each Playwright shard owns a separate Twin. Reset before each journey and
 // inspect only contract violations, never dump the authentication transcript.
-export const test = covered.extend<{ seedTwin: (data: Seed) => Promise<void> }>({
+export const test = covered.extend<{
+  seedTwin: (data: Seed) => Promise<void>;
+  eraseTwinAccount: (accountId: string) => Promise<void>;
+}>({
   seedTwin: [async ({ request }, use) => {
     expect((await request.post(`${twin}/__twin/reset`)).status()).toBe(200);
     await use(async data => {
@@ -27,6 +31,11 @@ export const test = covered.extend<{ seedTwin: (data: Seed) => Promise<void> }>(
     if (!isRecord(state)) throw new Error("Missing Twin status");
     expect(state.violations).toEqual([]);
   }, { auto: true }],
+  eraseTwinAccount: async ({ request }, use) => {
+    await use(async accountId => {
+      expect((await request.post(`${twin}/__twin/erase-account`, { data: { accountId } })).status()).toBe(200);
+    });
+  },
 });
 
 export function button(page: Page, name: string) {

@@ -1,0 +1,8 @@
+[email]
+subject = "Project ownership transfer invitation on oodhive"
+template = "project_succession_transfer_invited"
+mode = "html"
+
+[notification]
+title = "Project succession transfer invitation"
+template = "project_succession_transfer_invited"

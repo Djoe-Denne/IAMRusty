@@ -71,10 +71,54 @@ mod processor {
                 .add_handler(
                     "notification".to_string(),
                     Arc::new(DatabaseNotificationProcessor::new(
-                        notification_service,
+                        notification_service.clone(),
                         communication_factory,
                     )),
                 )
+                .add_handler(
+                    "erasure".to_string(),
+                    Arc::new(AccountErasureEventProcessor::new(notification_service)),
+                )
+        }
+    }
+
+    /// Consumes `user_erased` asynchronously to purge notifications/deliveries and emit `NotificationsErased`.
+    pub struct AccountErasureEventProcessor {
+        notification_service: Arc<dyn NotificationService>,
+    }
+
+    impl AccountErasureEventProcessor {
+        #[must_use]
+        pub fn new(notification_service: Arc<dyn NotificationService>) -> Self {
+            Self {
+                notification_service,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl EventHandler for AccountErasureEventProcessor {
+        async fn handle_event(&self, event: &EventContext) -> Result<(), DomainError> {
+            let user_id = event.recipient.user_id.ok_or_else(|| {
+                DomainError::EventProcessingError(
+                    "user_erased event missing target user_id".to_owned(),
+                )
+            })?;
+            let erased = self
+                .notification_service
+                .erase_user_notifications(user_id)
+                .await?;
+            info!(
+                event_id = %event.event_id,
+                user_id = %user_id,
+                erased_count = erased.len(),
+                "Erased Telegraph notifications for deleted account"
+            );
+            Ok(())
+        }
+
+        fn priority(&self) -> u32 {
+            100
         }
     }
 

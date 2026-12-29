@@ -1,3 +1,4 @@
+pub mod account_lifecycle;
 pub mod component;
 pub mod factory;
 pub mod materials;

@@ -507,6 +507,10 @@ impl OrganizationFixtureBuilder {
             settings: Set(self.settings),
             signing_profile_id: Set(None),
             signing_status: Set(None),
+            archived_at: Set(None),
+            archived_by_user_id: Set(None),
+            archived_by_issuer: Set(None),
+            owner_erased: Set(false),
             created_at: Set(now),
             updated_at: Set(now),
         }

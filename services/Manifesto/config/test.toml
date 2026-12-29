@@ -64,6 +64,11 @@ project_deleted = ["test-sentinel-sync-events"]
 project_suspended = ["test-sentinel-sync-events"]
 project_resumed = ["test-sentinel-sync-events"]
 project_ownership_transferred = ["test-sentinel-sync-events"]
+project_unarchived = ["test-sentinel-sync-events"]
+project_succession_transfer_invited = ["test-telegraph-events"]
+project_succession_transfer_accepted = ["test-sentinel-sync-events"]
+project_succession_transfer_declined = ["test-sentinel-sync-events"]
+project_succession_transfer_cancelled = ["test-sentinel-sync-events"]
 
 # Component-catalog HTTP service. Tests inject an ephemeral wiremock
 # catalog via `setup_test_server` (`ComponentServiceMockService`). The

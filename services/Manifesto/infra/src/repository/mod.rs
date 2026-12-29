@@ -1,3 +1,4 @@
+pub mod account_lifecycle;
 pub mod component_repository;
 pub mod entity;
 pub mod member_repository;

@@ -1,10 +1,10 @@
 ---
 id: STORY-015
 title: Resolve my community responsibilities before deleting my account
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-11-22T12:29:25Z'
-updated_date: '2026-12-01T18:37:16Z'
+updated_date: '2026-12-29T17:47:54Z'
 labels: []
 dependencies: []
 references:
@@ -32,10 +32,16 @@ The invitation lifetime, handling of notification delivery failures, and authori
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - When a person starts account deletion, Hive and Manifesto report which organizations or projects would lose a required responsible person and which actions are allowed. IAM displays results as they arrive. No response is not a completed check.
-- [ ] #2 E2 - For each blocking responsibility, the person can nominate an eligible successor or choose archival when authorized. Notify the nominee by email and in-app. Sending the invitation does not itself archive the resource or make the transfer effective.
-- [ ] #3 E3 - Before IAM makes the account inaccessible and hidden, each affected resource must have an effective transfer to a valid successor or be archived. Queuing these actions does not allow the account to be hidden.
-- [ ] #4 E4 - A designated successor can accept a valid pending invitation after the account has been erased. Once the transfer is effective, the authorized successor can explicitly unarchive the project. Nothing unarchives automatically; if the invitation expires or is declined and no responsible person is in place, the resource stays archived.
-- [ ] #5 E5 - Before erasure, the initiator can prove control of the account and cancel a pending transfer without unarchiving the project. If the project is still active during preparation, they can explicitly select archival instead. Limited follow-up does not open an ordinary session for a hidden account, and cancellation cannot undo an effective transfer.
-- [ ] #6 E6 - Explain before accepting deletion that cancellation restores the account state but does not undo completed transfers or archives or automatically cancel a transfer invitation.
+- [x] #1 E1 - When a person starts account deletion, Hive and Manifesto report which organizations or projects would lose a required responsible person and which actions are allowed. IAM displays results as they arrive. No response is not a completed check.
+- [x] #2 E2 - For each blocking responsibility, the person can nominate an eligible successor or choose archival when authorized. Notify the nominee by email and in-app. Sending the invitation does not itself archive the resource or make the transfer effective.
+- [x] #3 E3 - Before IAM makes the account inaccessible and hidden, each affected resource must have an effective transfer to a valid successor or be archived. Queuing these actions does not allow the account to be hidden.
+- [x] #4 E4 - A designated successor can accept a valid pending invitation after the account has been erased. Once the transfer is effective, the authorized successor can explicitly unarchive the project. Nothing unarchives automatically; if the invitation expires or is declined and no responsible person is in place, the resource stays archived.
+- [x] #5 E5 - Before erasure, the initiator can prove control of the account and cancel a pending transfer without unarchiving the project. If the project is still active during preparation, they can explicitly select archival instead. Limited follow-up does not open an ordinary session for a hidden account, and cancellation cannot undo an effective transfer.
+- [x] #6 E6 - Explain before accepting deletion that cancellation restores the account state but does not undo completed transfers or archives or automatically cancel a transfer invitation.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented on branch feat/account-lifecycle-stories-015-019 (ADR 0425, docs/contracts/account-lifecycle.md). Verified via IAM/Hive/Manifesto/Telegraph container-backed ITs (it-native.ps1), preflight.py, contract_proof.py --verify-mutations, Web Vitest (220/220), and 3-theme Playwright E2E (13/13). Pending Draft PR UI review and CI merge.
+<!-- SECTION:NOTES:END -->

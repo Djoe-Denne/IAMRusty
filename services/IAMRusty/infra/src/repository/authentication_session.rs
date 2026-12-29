@@ -65,6 +65,7 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
     async fn find_password_user(&self, user_id: Uuid) -> Result<Option<User>, DomainError> {
         users::Entity::find_by_id(user_id)
             .filter(users::Column::PasswordSignInDisabled.eq(false))
+            .filter(users::Column::LifecycleStatus.eq("active"))
             .filter(users::Column::PasswordHash.is_not_null())
             .one(self.writer.as_ref())
             .await
@@ -86,7 +87,8 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "UPDATE users SET password_hash=$4, updated_at=clock_timestamp()
-             WHERE id=$1 AND auth_epoch=$2 AND password_hash=$3 AND NOT password_sign_in_disabled",
+             WHERE id=$1 AND auth_epoch=$2 AND password_hash=$3
+               AND NOT password_sign_in_disabled AND lifecycle_status='active'",
                 [
                     user_id.into(),
                     expected_epoch.to_string().into(),
@@ -179,6 +181,11 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
             username: updated.username,
             password_hash: updated.password_hash,
             auth_epoch,
+            lifecycle_status: iam_domain::entity::user::AccountLifecycleStatus::Active,
+            suspended_at: None,
+            deletion_requested_at: None,
+            erasure_due_at: None,
+            erased_at: None,
             avatar_url: updated.avatar_url,
             created_at: chrono::DateTime::from_naive_utc_and_offset(
                 updated.created_at,
@@ -228,7 +235,7 @@ impl SeaOrmAuthenticationSessionWriter {
     ) -> Result<(), DomainError> {
         let tx = self.writer.begin().await.map_err(storage_error)?;
         let user = lock_user(&tx, user_id).await.map_err(storage_error)?;
-        if user.password_hash != expected_password_hash {
+        if user.lifecycle_status != "active" || user.password_hash != expected_password_hash {
             return Err(DomainError::InvalidToken);
         }
         let next_epoch = if let Some(hash) = reset_token_hash {
@@ -296,6 +303,11 @@ mod tests {
             auth_epoch: "0".into(),
             password_failure_count: 0,
             password_sign_in_disabled: false,
+            lifecycle_status: "active".into(),
+            suspended_at: None,
+            deletion_requested_at: None,
+            erasure_due_at: None,
+            erased_at: None,
         }
     }
 

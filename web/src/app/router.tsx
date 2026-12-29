@@ -1,8 +1,7 @@
 import { Button, Container, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, type ReactNode } from "react";
-import { createBrowserRouter, Link, Outlet, useLoaderData, useLocation } from "react-router";
+import { createBrowserRouter, Link, Outlet, useLocation } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
-import { PublicProjectPage, publicProjectLoader } from "../features/public-project/PublicProjectPage";
 import { BackendStatusPage, backendStatusLoader } from "../features/status/BackendStatusPage";
 import { UiAppearanceSurface, useUiAppearance } from "../shared/ui/UiAppearanceProvider";
 
@@ -37,20 +36,6 @@ function Layout({ signInPath = "/login?return_to=%2Fstatus", children }: Readonl
         {children ?? <Outlet />}
       </Stack>
     </Container>
-  );
-}
-
-function PublicProjectRoute() {
-  const project = useLoaderData<typeof publicProjectLoader>();
-  let signInPath = "/login";
-  if (project) {
-    const projectPath = `/projects/${project.id}`;
-    signInPath = `/login?return_to=${encodeURIComponent(projectPath)}`;
-  }
-  return (
-    <Layout signInPath={signInPath}>
-      <PublicProjectPage project={project} />
-    </Layout>
   );
 }
 
@@ -152,6 +137,14 @@ export const router = createBrowserRouter([
     HydrateFallback: LoginRouteFallback,
   },
   {
+    path: "/account/lifecycle-followup",
+    lazy: async () => {
+      const { AccountLifecycleFollowUpPage } = await import("../features/account-lifecycle/AccountLifecycleFollowUpPage");
+      return { Component: AccountLifecycleFollowUpPage };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
     path: "/login",
     lazy: () => signInRoute("credentials"),
     HydrateFallback: LoginRouteFallback,
@@ -183,8 +176,10 @@ export const router = createBrowserRouter([
   },
   {
     path: "/projects/:projectId",
-    loader: publicProjectLoader,
-    Component: PublicProjectRoute,
+    lazy: async () => {
+      const { PublicProjectRoute, publicProjectLoader } = await import("./PublicProjectRoute");
+      return { loader: publicProjectLoader, Component: PublicProjectRoute };
+    },
     HydrateFallback: PublicProjectRouteFallback,
   },
   {

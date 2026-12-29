@@ -111,6 +111,7 @@ def shard_public_fixtures(shards_root):
         "enterprise-custody": "4" * 32,
         "enterprise-ldap": "5" * 32,
         "enterprise-ad": "6" * 32,
+        "account-lifecycle": "7" * 32,
     }
     for shard_name, s_run in shard_runs.items():
         s_dir = shards_root / f"k6-e2e-shard-{shard_name}-123-1"

@@ -223,6 +223,39 @@ impl ProjectAccess {
             )
             .await
     }
+
+    /// Return whether `organization_id` is currently archived (used by Manifesto unarchive checks).
+    ///
+    /// # Errors
+    /// Fails if the organization is missing or Hive storage is unavailable.
+    pub async fn is_organization_archived(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<bool, CommandError> {
+        self.0
+            .execute_once(
+                crate::command::account_lifecycle::QueryOrgArchivedCommand::new(organization_id),
+                CommandContext::new(),
+            )
+            .await
+    }
+
+    /// List active admins/owner of `organization_id` for Manifesto project succession planning.
+    ///
+    /// # Errors
+    /// Fails if Hive storage is unavailable.
+    pub async fn list_active_admins(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Vec<hive_domain::port::account_lifecycle::OrgSuccessionCandidate>, CommandError>
+    {
+        self.0
+            .execute_once(
+                crate::command::account_lifecycle::ListOrgActiveAdminsCommand::new(organization_id),
+                CommandContext::new(),
+            )
+            .await
+    }
 }
 
 pub struct ResolveProjectReadsBatch(Uuid, ProjectReadBatchQuery);

@@ -8,6 +8,7 @@ use crate::entity::{
 };
 use rustycog::core::error::DomainError;
 
+pub mod account_lifecycle;
 pub mod directory_enrollment;
 
 /// One current, issuer-qualified decision on the authoritative writer.

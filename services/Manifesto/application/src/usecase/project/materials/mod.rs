@@ -8,6 +8,9 @@ use super::{
 };
 use crate::{Attachment, MaterialAction, MaterialReference, MaterialResponse};
 use extract::{Embedding, Index};
+use manifesto_domain::port::repository::account_lifecycle::{
+    PrivateMaterialAuthorEntry, ProjectLifecycleRepository, DELETED_MESSAGE_LABEL,
+};
 use manifesto_domain::{MaterialPart, MaterialPurpose as Kind, ProjectCustody, ProjectScope};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
@@ -91,6 +94,7 @@ impl Batch {
 
 pub(super) struct Materials<'a> {
     custody: &'a dyn ProjectCustody,
+    lifecycle_repo: Option<&'a dyn ProjectLifecycleRepository>,
     scope: ProjectScope<'a>,
 }
 
@@ -124,6 +128,7 @@ impl ProjectUseCaseImpl {
         }
         Ok(Materials {
             custody: self.custody.as_deref().ok_or_else(unavailable)?,
+            lifecycle_repo: self.lifecycle_repo.as_deref(),
             scope: ProjectScope {
                 organization: project.owner_id,
                 project: project.id,
@@ -157,6 +162,24 @@ impl Materials<'_> {
             .append(self.scope, &parts)
             .await
             .map_err(|_| unavailable())?;
+        if let Some(repo) = self.lifecycle_repo {
+            let entries: Vec<PrivateMaterialAuthorEntry> = parts
+                .iter()
+                .map(|part| PrivateMaterialAuthorEntry {
+                    record_id: part.record,
+                    organization_id: self.scope.organization,
+                    project_id: self.scope.project,
+                    revision: self.scope.revision,
+                    kind: part.purpose.as_str().to_owned(),
+                    parent_record_id: (part.record != record).then_some(record),
+                    author_user_id: self.scope.actor.subject,
+                    author_issuer: self.scope.actor.issuer.clone(),
+                })
+                .collect();
+            repo.record_private_material_authors(&entries)
+                .await
+                .map_err(|_| unavailable())?;
+        }
         Ok(MaterialResponse::Saved {
             reference: MaterialReference {
                 record,
@@ -231,6 +254,18 @@ impl Materials<'_> {
         &self,
         reference: MaterialReference,
     ) -> Result<MaterialResponse, ApplicationError> {
+        if let Some(repo) = self.lifecycle_repo {
+            if repo
+                .is_private_material_erased(self.scope.project, reference.record)
+                .await
+                .map_err(|_| unavailable())?
+            {
+                return Ok(MaterialResponse::Message {
+                    text: DELETED_MESSAGE_LABEL.to_owned(),
+                    attachment: None,
+                });
+            }
+        }
         let mut message: Message = self.read(reference, Kind::Message).await?;
         let attachment = match message.attachment {
             Some(record) => Some(

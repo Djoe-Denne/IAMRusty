@@ -585,6 +585,32 @@
       }
     },
     {
+      "id": "auth-account-lifecycle",
+      "script": "auth/account-lifecycle.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 180,
+      "requests": 76,
+      "checks": {
+        "owner-authenticated": "functional",
+        "other-authenticated": "functional",
+        "internal-lifecycle-routes-blocked": "functional",
+        "org-and-projects-created": "functional",
+        "responsibilities-block-lifecycle": "functional",
+        "cross-tenant-actions-refused": "functional",
+        "org-transfer-and-cancel-race": "functional",
+        "project-contributions-created": "functional",
+        "org-archive-cascades-and-clears-blocker": "functional",
+        "deletion-requires-explicit-ack": "functional",
+        "suspend-and-session-cutoff": "functional",
+        "reactivate-preserves-archives": "functional",
+        "org-unarchive-and-eligible-bulk-reopen": "functional",
+        "pending-deletion-followup-no-session-and-cancel": "functional",
+        "owner-logout": "cleanup",
+        "other-logout": "cleanup"
+      }
+    },
+    {
       "id": "work-connect-browser",
       "script": "pilots/work-connect.js",
       "phase": "Chromium",

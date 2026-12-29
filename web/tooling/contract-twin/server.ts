@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { TwinDirectory } from "./directory.ts";
+import { SYNTHETIC_CHALLENGE_CODE, TwinLifecycle } from "./lifecycle.ts";
 import { TwinProtection } from "./protection.ts";
 import {
   importPublicP256Jwk,
@@ -98,6 +99,7 @@ const WORK_ACCOUNT = "61cf918a-419e-48dd-9b25-2c8321f06e90";
 interface TwinState {
   workLogin?: WorkOutcome;
   directory: TwinDirectory;
+  lifecycle: TwinLifecycle;
   protection: TwinProtection;
   passwordAvailable: boolean;
   requireStepUp: boolean;
@@ -166,6 +168,7 @@ function createDefaultState(): TwinState {
 
   return {
     directory: new TwinDirectory(),
+    lifecycle: new TwinLifecycle(),
     protection: new TwinProtection(),
     passwordAvailable: true,
     requireStepUp: false,
@@ -376,6 +379,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     const sid = cookies.get("oodhive_twin_session") ?? "";
     const session = state.sessions.get(sid);
     if (!session || session.keyId !== challenge.keyId) return null;
+    if (state.lifecycle.getAccountState(session.accountId).status !== "active") return null;
     return { challenge, session };
   }
 
@@ -413,9 +417,30 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       }
       return true;
     }
+    if (pathname === "/__twin/erase-account" && req.method === "POST") {
+      const { value } = await readJsonBody(req);
+      if (isRecord(value) && typeof value.accountId === "string") {
+        state.lifecycle.applyDefinitiveErasure(value.accountId);
+        for (const [sid, sess] of state.sessions.entries()) {
+          if (sess.accountId === value.accountId) state.sessions.delete(sid);
+        }
+        const acc = state.accounts.get(value.accountId);
+        if (acc) {
+          acc.email = "";
+          acc.password = "";
+          acc.avatar_url = null;
+        }
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ erased: true }));
+      return true;
+    }
     if (pathname === "/__twin/seed" && req.method === "POST") {
       const { value } = await readJsonBody(req);
       if (isRecord(value)) {
+        if (isRecord(value.lifecycle)) {
+          state.lifecycle.seed(value.lifecycle);
+        }
         if (value.workLogin === "linked" || value.workLogin === "factor"
           || value.workLogin === "cancelled" || value.workLogin === "unlinked") {
           state.workLogin = value.workLogin;
@@ -792,7 +817,9 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       const submittedEmail = value.email;
       const submittedPassword = value.password;
       const account = [...state.accounts.values()].find(
-        (acc) => acc.email.toLowerCase() === submittedEmail.toLowerCase() && acc.password === submittedPassword,
+        (acc) => acc.email.toLowerCase() === submittedEmail.toLowerCase()
+          && acc.password === submittedPassword
+          && state.lifecycle.getAccountState(acc.id).status === "active",
       );
       if (!account) {
         recordAndSend(res, {
@@ -1573,6 +1600,469 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     return true;
   }
 
+  function verifyLifecycleProof(
+    value: unknown,
+    expectedStatus: "suspended" | "pending_deletion",
+    purpose: "reactivate" | "follow_up",
+  ): TwinAccount | null {
+    if (!isRecord(value) || typeof value.email !== "string") return null;
+    const email = value.email.trim().toLowerCase();
+    const account = [...state.accounts.values()].find((acc) => acc.email.toLowerCase() === email);
+    if (!account) return null;
+    if (state.lifecycle.getAccountState(account.id).status !== expectedStatus) return null;
+    const hasPassword = typeof value.password === "string" && value.password.length > 0;
+    const hasCode = typeof value.verification_code === "string" && /^\d{6}$/.test(value.verification_code);
+    if (hasPassword === hasCode) return null;
+    if (hasPassword && value.password !== account.password) return null;
+    if (hasCode) {
+      const key = `${email}:${purpose}`;
+      const issued = state.lifecycle.challengeCodes.get(key);
+      if (!issued || issued.code !== value.verification_code) return null;
+      state.lifecycle.challengeCodes.delete(key);
+    }
+    if (account.mfaRequired && value.totp_code !== account.totpCode) return null;
+    return account;
+  }
+
+  async function handleLifecycleRoutes(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+  ): Promise<boolean> {
+    const method = req.method ?? "GET";
+    // 1. Dedicated browser lifecycle follow-up & reactivation boundary (no session cookie / auth / dpop)
+    if (pathname.startsWith("/iam/api/browser/account-lifecycle/")) {
+      if ("cookie" in req.headers || "authorization" in req.headers || "dpop" in req.headers) {
+        recordAndSend(res, {
+          method, path: pathname, status: 400,
+          body: { error: { code: "invalid_request", message: "Ordinary session credentials are forbidden." } },
+        });
+        return true;
+      }
+      if (pathname === "/iam/api/browser/account-lifecycle/challenge-code" && method === "POST") {
+        const { value } = await readJsonBody(req);
+        if (!isRecord(value) || typeof value.email !== "string"
+          || (value.purpose !== "reactivate" && value.purpose !== "follow_up")) {
+          recordAndSend(res, { method, path: pathname, status: 400 });
+          return true;
+        }
+        state.lifecycle.challengeCodes.set(`${value.email.trim().toLowerCase()}:${value.purpose}`, {
+          email: value.email.trim().toLowerCase(),
+          purpose: value.purpose,
+          code: SYNTHETIC_CHALLENGE_CODE,
+        });
+        recordAndSend(res, {
+          operationId: "iam.browser.lifecycle.challenge_code",
+          method, path: pathname, requestBody: value, status: 202, body: { accepted: true },
+        });
+        return true;
+      }
+      if (pathname === "/iam/api/browser/account-lifecycle/reactivate" && method === "POST") {
+        const { value } = await readJsonBody(req);
+        const account = verifyLifecycleProof(value, "suspended", "reactivate");
+        if (!account) {
+          recordAndSend(res, {
+            method, path: pathname, status: 401,
+            body: { error: { code: "invalid_credentials", message: "Invalid credentials or state." } },
+          });
+          return true;
+        }
+        const st = state.lifecycle.getAccountState(account.id);
+        st.status = "active";
+        delete st.suspended_at;
+        recordAndSend(res, {
+          operationId: "iam.browser.lifecycle.reactivate",
+          method, path: pathname, requestBody: value, status: 200,
+          body: { status: "active", organizations_unarchived: false, projects_unarchived: false },
+        });
+        return true;
+      }
+      if (pathname === "/iam/api/browser/account-lifecycle/follow-up/authenticate" && method === "POST") {
+        const { value } = await readJsonBody(req);
+        const account = verifyLifecycleProof(value, "pending_deletion", "follow_up");
+        if (!account) {
+          recordAndSend(res, {
+            method, path: pathname, status: 401,
+            body: { error: { code: "invalid_credentials", message: "Invalid credentials or state." } },
+          });
+          return true;
+        }
+        const st = state.lifecycle.getAccountState(account.id);
+        const issued = state.lifecycle.issueFollowUpToken(account.id);
+        const pending = state.lifecycle.pendingTransfersForInitiator(account.id);
+        recordAndSend(res, {
+          operationId: "iam.browser.lifecycle.followup_authenticate",
+          method, path: pathname, requestBody: value, status: 200,
+          body: {
+            followup_token: issued.token,
+            expires_at: issued.expiresAt,
+            status: "pending_deletion",
+            deletion_requested_at: st.deletion_requested_at ?? new Date().toISOString(),
+            erasure_due_at: st.erasure_due_at ?? new Date().toISOString(),
+            pending_transfers: pending.pending_transfers,
+            transfers_complete: pending.transfers_complete,
+          },
+        });
+        return true;
+      }
+      const tokenHeader = typeof req.headers["x-account-followup-token"] === "string"
+        ? req.headers["x-account-followup-token"].trim() : undefined;
+      const accountId = state.lifecycle.verifyFollowUpToken(tokenHeader);
+      if (!accountId) {
+        recordAndSend(res, {
+          method, path: pathname, status: 401,
+          body: { error: { code: "invalid_followup_token", message: "Invalid follow-up token." } },
+        });
+        return true;
+      }
+      if (pathname === "/iam/api/browser/account-lifecycle/follow-up/status" && method === "GET") {
+        const st = state.lifecycle.getAccountState(accountId);
+        const pending = state.lifecycle.pendingTransfersForInitiator(accountId);
+        recordAndSend(res, {
+          operationId: "iam.browser.lifecycle.followup_status",
+          method, path: pathname, status: 200,
+          body: {
+            status: "pending_deletion",
+            deletion_requested_at: st.deletion_requested_at ?? new Date().toISOString(),
+            erasure_due_at: st.erasure_due_at ?? new Date().toISOString(),
+            pending_transfers: pending.pending_transfers,
+            transfers_complete: pending.transfers_complete,
+          },
+        });
+        return true;
+      }
+      if (pathname === "/iam/api/browser/account-lifecycle/follow-up/cancel-deletion" && method === "POST") {
+        const { value } = await readJsonBody(req);
+        const st = state.lifecycle.getAccountState(accountId);
+        st.status = "active";
+        delete st.deletion_requested_at;
+        delete st.erasure_due_at;
+        if (tokenHeader) state.lifecycle.followupTokens.delete(tokenHeader);
+        recordAndSend(res, {
+          operationId: "iam.browser.lifecycle.followup_cancel_deletion",
+          method, path: pathname, requestBody: value, status: 200,
+          body: {
+            status: "active",
+            completed_transfers_undone: false,
+            completed_archives_undone: false,
+            pending_transfers_auto_cancelled: false,
+          },
+        });
+        return true;
+      }
+      if (pathname === "/iam/api/browser/account-lifecycle/follow-up/cancel-transfer" && method === "POST") {
+        const { value } = await readJsonBody(req);
+        if (!isRecord(value) || typeof value.resource_id !== "string" || typeof value.transfer_id !== "string"
+          || (value.scope !== "organization" && value.scope !== "project")) {
+          recordAndSend(res, { method, path: pathname, status: 400 });
+          return true;
+        }
+        const reply = value.scope === "organization"
+          ? state.lifecycle.cancelOrgTransfer(value.resource_id, value.transfer_id, accountId)
+          : state.lifecycle.cancelProjectTransfer(value.resource_id, value.transfer_id, accountId);
+        if (reply.status !== 200) {
+          recordAndSend(res, { method, path: pathname, status: reply.status, body: reply.body });
+          return true;
+        }
+        recordAndSend(res, {
+          operationId: "iam.browser.lifecycle.followup_cancel_transfer",
+          method, path: pathname, requestBody: value, status: 200,
+          body: { cancelled: true, resource_unarchived: false },
+        });
+        return true;
+      }
+      return false;
+    }
+
+    // 2. Authenticated DPoP-bound lifecycle routes across IAM, Hive, and Manifesto
+    const isLifecyclePath = pathname.startsWith("/iam/api/me/lifecycle")
+      || pathname === "/hive/api/me/responsibilities"
+      || pathname === "/hive/api/me/succession-transfers"
+      || /^\/hive\/api\/organizations\/[0-9a-f-]{36}\/(archive|unarchive|succession-transfers(\/[0-9a-f-]{36}\/cancel)?)$/i.test(pathname)
+      || /^\/hive\/api\/succession-transfers\/[0-9a-f-]{36}\/(accept|decline)$/i.test(pathname)
+      || pathname === "/manifesto/api/me/responsibilities"
+      || pathname === "/manifesto/api/me/succession-transfers"
+      || pathname === "/manifesto/api/projects/succession-transfers/bulk"
+      || /^\/manifesto\/api\/projects\/[0-9a-f-]{36}\/(archive|unarchive|succession-transfers(\/[0-9a-f-]{36}\/cancel)?|contributions(\/[0-9a-f-]{36}\/incorporate)?)$/i.test(pathname)
+      || /^\/manifesto\/api\/organizations\/[0-9a-f-]{36}\/(archived-projects|projects\/unarchive)$/i.test(pathname)
+      || /^\/manifesto\/api\/succession-transfers\/[0-9a-f-]{36}\/(accept|decline)$/i.test(pathname);
+    if (!isLifecyclePath) return false;
+
+    const bodyRead = method === "POST" ? await readJsonBody(req) : { empty: true, raw: "", value: undefined };
+    const verified = await verifyOperationProof(
+      req,
+      pathname,
+      true,
+      method === "POST" ? sha256Base64Url(bodyRead.raw) : undefined,
+    );
+    const account = verified?.session ? state.accounts.get(verified.session.accountId) : undefined;
+    if (!account || !verified?.session) {
+      recordAndSend(res, { method, path: pathname, status: 403 });
+      return true;
+    }
+    const actorId = account.id;
+    const stepUpOk = verified.session.stepUpVerified;
+    const requireStepUp = (action: string): boolean => {
+      if (state.requireStepUp && !stepUpOk) {
+        recordAndSend(res, {
+          method, path: pathname, status: 403,
+          body: { error_code: "step_up_required", action, max_age_secs: 300 },
+        });
+        return false;
+      }
+      return true;
+    };
+
+    if (pathname === "/iam/api/me/lifecycle" && method === "GET") {
+      recordAndSend(res, {
+        operationId: "iam.me.lifecycle.get", method, path: pathname, status: 200,
+        body: state.lifecycle.summary(actorId),
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/me/lifecycle/responsibilities" && method === "GET") {
+      recordAndSend(res, {
+        method, path: pathname, status: 200, body: state.lifecycle.combinedResponsibilities(actorId),
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/me/lifecycle/suspend" && method === "POST") {
+      if (!requireStepUp("suspend_or_delete_account")) return true;
+      const report = state.lifecycle.combinedResponsibilities(actorId);
+      if (report.hive.status === "unavailable" || report.manifesto.status === "unavailable") {
+        recordAndSend(res, {
+          method, path: pathname, status: 503,
+          body: { error: { code: "responsibility_check_unavailable", message: "Service unavailable" }, responsibilities: report },
+        });
+        return true;
+      }
+      if (!report.all_clear) {
+        recordAndSend(res, {
+          method, path: pathname, status: 409,
+          body: { error: { code: "unresolved_responsibilities", message: "Resolve blocking responsibilities first" }, responsibilities: report },
+        });
+        return true;
+      }
+      const st = state.lifecycle.getAccountState(actorId);
+      st.status = "suspended";
+      st.suspended_at = new Date().toISOString();
+      for (const [sid, sess] of state.sessions.entries()) {
+        if (sess.accountId === actorId) state.sessions.delete(sid);
+      }
+      recordAndSend(res, {
+        operationId: "iam.me.lifecycle.suspend", method, path: pathname, requestBody: bodyRead.value, status: 200,
+        setCookies: ["oodhive_twin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"],
+        body: state.lifecycle.summary(actorId),
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/me/lifecycle/deletion" && method === "POST") {
+      if (!requireStepUp("suspend_or_delete_account")) return true;
+      if (!isRecord(bodyRead.value) || bodyRead.value.acknowledge_irreversible_effects !== true) {
+        recordAndSend(res, {
+          method, path: pathname, status: 400,
+          body: { error: { code: "acknowledgement_required", message: "Acknowledge irreversible effects" } },
+        });
+        return true;
+      }
+      const report = state.lifecycle.combinedResponsibilities(actorId);
+      if (report.hive.status === "unavailable" || report.manifesto.status === "unavailable") {
+        recordAndSend(res, {
+          method, path: pathname, status: 503,
+          body: { error: { code: "responsibility_check_unavailable", message: "Service unavailable" }, responsibilities: report },
+        });
+        return true;
+      }
+      if (!report.all_clear) {
+        recordAndSend(res, {
+          method, path: pathname, status: 409,
+          body: { error: { code: "unresolved_responsibilities", message: "Resolve blocking responsibilities first" }, responsibilities: report },
+        });
+        return true;
+      }
+      const st = state.lifecycle.getAccountState(actorId);
+      const now = new Date();
+      st.status = "pending_deletion";
+      st.deletion_requested_at = now.toISOString();
+      st.erasure_due_at = new Date(now.getTime() + st.deletion_grace_days * 24 * 60 * 60 * 1000).toISOString();
+      for (const [sid, sess] of state.sessions.entries()) {
+        if (sess.accountId === actorId) state.sessions.delete(sid);
+      }
+      recordAndSend(res, {
+        operationId: "iam.me.lifecycle.deletion", method, path: pathname, requestBody: bodyRead.value, status: 200,
+        setCookies: ["oodhive_twin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"],
+        body: state.lifecycle.summary(actorId),
+      });
+      return true;
+    }
+
+    if (pathname === "/hive/api/me/responsibilities" && method === "GET") {
+      if (!state.lifecycle.hiveAvailable) {
+        recordAndSend(res, { method, path: pathname, status: 503 });
+        return true;
+      }
+      recordAndSend(res, {
+        operationId: "hive.me.responsibilities", method, path: pathname, status: 200,
+        body: state.lifecycle.hiveResponsibilities(actorId),
+      });
+      return true;
+    }
+    if (pathname === "/hive/api/me/succession-transfers" && method === "GET") {
+      const transfers = [...state.lifecycle.orgTransfers.values()]
+        .filter((t) => t.nominee_user_id === actorId && t.status === "pending")
+        .map((t) => state.lifecycle.toOrgTransferDto(t));
+      recordAndSend(res, {
+        operationId: "hive.me.succession_transfers", method, path: pathname, status: 200, body: { transfers },
+      });
+      return true;
+    }
+    const hiveOrgAction = /^\/hive\/api\/organizations\/([0-9a-f-]{36})\/(archive|unarchive|succession-transfers)$/i.exec(pathname);
+    if (hiveOrgAction?.[1] && hiveOrgAction[2] && method === "POST") {
+      const action = hiveOrgAction[2];
+      if (!requireStepUp(action === "succession-transfers" ? "elevate_organization_role" : "delete_or_archive_organization")) return true;
+      const reply = action === "archive"
+        ? state.lifecycle.archiveOrganization(hiveOrgAction[1], actorId)
+        : action === "unarchive"
+          ? state.lifecycle.unarchiveOrganization(hiveOrgAction[1], actorId)
+          : state.lifecycle.createOrgTransfer(hiveOrgAction[1], actorId, bodyRead.value);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const hiveOrgCancel = /^\/hive\/api\/organizations\/([0-9a-f-]{36})\/succession-transfers\/([0-9a-f-]{36})\/cancel$/i.exec(pathname);
+    if (hiveOrgCancel?.[1] && hiveOrgCancel[2] && method === "POST") {
+      const reply = state.lifecycle.cancelOrgTransfer(hiveOrgCancel[1], hiveOrgCancel[2], actorId);
+      recordAndSend(res, { method, path: pathname, status: reply.status, body: reply.body });
+      return true;
+    }
+    const hiveTransferResp = /^\/hive\/api\/succession-transfers\/([0-9a-f-]{36})\/(accept|decline)$/i.exec(pathname);
+    if (hiveTransferResp?.[1] && hiveTransferResp[2] && method === "POST") {
+      const reply = hiveTransferResp[2] === "accept"
+        ? state.lifecycle.acceptOrgTransfer(hiveTransferResp[1], actorId)
+        : state.lifecycle.declineOrgTransfer(hiveTransferResp[1], actorId);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+
+    if (pathname === "/manifesto/api/me/responsibilities" && method === "GET") {
+      if (!state.lifecycle.manifestoAvailable) {
+        recordAndSend(res, { method, path: pathname, status: 503 });
+        return true;
+      }
+      recordAndSend(res, {
+        operationId: "manifesto.me.responsibilities", method, path: pathname, status: 200,
+        body: state.lifecycle.manifestoResponsibilities(actorId),
+      });
+      return true;
+    }
+    if (pathname === "/manifesto/api/me/succession-transfers" && method === "GET") {
+      const transfers = [...state.lifecycle.projectTransfers.values()]
+        .filter((t) => t.nominee_user_id === actorId && t.status === "pending")
+        .map((t) => state.lifecycle.toProjectTransferDto(t));
+      recordAndSend(res, {
+        operationId: "manifesto.me.succession_transfers", method, path: pathname, status: 200, body: { transfers },
+      });
+      return true;
+    }
+    if (pathname === "/manifesto/api/projects/succession-transfers/bulk" && method === "POST") {
+      if (!requireStepUp("transfer_project_ownership")) return true;
+      const reply = state.lifecycle.bulkProjectTransfers(actorId, bodyRead.value);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const manProjTransfer = /^\/manifesto\/api\/projects\/([0-9a-f-]{36})\/succession-transfers$/i.exec(pathname);
+    if (manProjTransfer?.[1] && method === "POST") {
+      if (!requireStepUp("transfer_project_ownership")) return true;
+      const reply = state.lifecycle.createProjectTransfer(manProjTransfer[1], actorId, bodyRead.value);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const manProjCancel = /^\/manifesto\/api\/projects\/([0-9a-f-]{36})\/succession-transfers\/([0-9a-f-]{36})\/cancel$/i.exec(pathname);
+    if (manProjCancel?.[1] && manProjCancel[2] && method === "POST") {
+      const reply = state.lifecycle.cancelProjectTransfer(manProjCancel[1], manProjCancel[2], actorId);
+      recordAndSend(res, { method, path: pathname, status: reply.status, body: reply.body });
+      return true;
+    }
+    const manTransferResp = /^\/manifesto\/api\/succession-transfers\/([0-9a-f-]{36})\/(accept|decline)$/i.exec(pathname);
+    if (manTransferResp?.[1] && manTransferResp[2] && method === "POST") {
+      const reply = manTransferResp[2] === "accept"
+        ? state.lifecycle.acceptProjectTransfer(manTransferResp[1], actorId)
+        : state.lifecycle.declineProjectTransfer(manTransferResp[1], actorId);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const manArchivedOrg = /^\/manifesto\/api\/organizations\/([0-9a-f-]{36})\/archived-projects$/i.exec(pathname);
+    if (manArchivedOrg?.[1] && method === "GET") {
+      const reply = state.lifecycle.listArchivedOrgProjects(manArchivedOrg[1]);
+      recordAndSend(res, {
+        method, path: pathname, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const manArchiveProj = /^\/manifesto\/api\/projects\/([0-9a-f-]{36})\/archive$/i.exec(pathname);
+    if (manArchiveProj?.[1] && method === "POST") {
+      const reply = state.lifecycle.archiveProject(manArchiveProj[1], actorId);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status, body: reply.body,
+      });
+      return true;
+    }
+    const manUnarchiveProj = /^\/manifesto\/api\/projects\/([0-9a-f-]{36})\/unarchive$/i.exec(pathname);
+    if (manUnarchiveProj?.[1] && method === "POST") {
+      const reply = state.lifecycle.unarchiveProject(manUnarchiveProj[1], stepUpOk, state.requireStepUp);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const manBulkUnarchive = /^\/manifesto\/api\/organizations\/([0-9a-f-]{36})\/projects\/unarchive$/i.exec(pathname);
+    if (manBulkUnarchive?.[1] && method === "POST") {
+      const reply = state.lifecycle.bulkUnarchiveOrgProjects(manBulkUnarchive[1], bodyRead.value, stepUpOk, state.requireStepUp);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const manContribIncorp = /^\/manifesto\/api\/projects\/([0-9a-f-]{36})\/contributions\/([0-9a-f-]{36})\/incorporate$/i.exec(pathname);
+    if (manContribIncorp?.[1] && manContribIncorp[2] && method === "POST") {
+      const reply = state.lifecycle.incorporateContribution(manContribIncorp[1], manContribIncorp[2]);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    const manContribs = /^\/manifesto\/api\/projects\/([0-9a-f-]{36})\/contributions$/i.exec(pathname);
+    if (manContribs?.[1]) {
+      const reply = method === "GET"
+        ? state.lifecycle.listContributions(manContribs[1])
+        : state.lifecycle.createContribution(manContribs[1], actorId, account.username, bodyRead.value);
+      recordAndSend(res, {
+        method, path: pathname, requestBody: bodyRead.value, status: reply.status,
+        ...(reply.operationId ? { operationId: reply.operationId } : {}), body: reply.body,
+      });
+      return true;
+    }
+    return false;
+  }
+
   const server = createServer((req, res) => {
     void (async () => {
       try {
@@ -1602,6 +2092,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
           return;
         }
 
+        if (await handleLifecycleRoutes(req, res, pathname)) return;
         if (await handleIamRoutes(req, res, pathname)) return;
         if (await handleHiveRoutes(req, res, pathname)) return;
 

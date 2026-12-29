@@ -12,7 +12,7 @@ const creation: Creation = { name: "Atelier", slug: "atelier", protection: { mod
 const created = {
   id: organization, name: "Atelier", slug: "atelier", settings: { visibility: "Private", protection: "enterprise" },
   owner_user_id: actor, description: null, avatar_url: null, member_count: 0, role_count: 0,
-  user_role: null, is_owner: true, created_at: at, updated_at: at,
+  user_role: null, is_owner: true, archived: false, created_at: at, updated_at: at,
 };
 const dependency = { version: 1, live: 5, historical: 1, backups: 7, destroyed: false };
 const snapshot = { id, created_at: at, records: 6, verified_at: null, remaining: 0, lost: 0 };
@@ -33,6 +33,7 @@ describe("organization and protection receipts", () => {
     expect(createdOrganization(reversed, actor, creation)).toBe(organization);
     for (const mismatch of [
       { id: "" }, { slug: "changed" }, { name: "changed" }, { owner_user_id: id }, { is_owner: false },
+      { archived: true },
       { settings: { ...created.settings, protection: "dedicated" } }, { settings: { ...created.settings, visibility: "Public" } },
       { settings: { protection: "enterprise", visibility_label: "Private" } },
       { avatar_url: "unexpected" }, { role_count: -1 }, { extra: "unexpected" }, { updated_at: "invalid" },

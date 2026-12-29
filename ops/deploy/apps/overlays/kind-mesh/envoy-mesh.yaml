@@ -199,6 +199,24 @@ data:
                               route: {cluster: iam}
                               typed_per_filter_config: *anonymous_optional_authz
                               request_headers_to_remove: [authorization]
+                            - name: iam_browser_account_lifecycle_post
+                              match:
+                                safe_regex:
+                                  google_re2: {}
+                                  regex: '^/iam/api/browser/account-lifecycle/(challenge-code|reactivate|follow-up/(authenticate|cancel-deletion|cancel-transfer))$'
+                                headers:
+                                  - {name: ':method', string_match: {exact: POST}}
+                              route: {cluster: iam}
+                              typed_per_filter_config: *anonymous_optional_authz
+                              request_headers_to_remove: [authorization, cookie, dpop]
+                            - name: iam_browser_account_lifecycle_status
+                              match:
+                                path: /iam/api/browser/account-lifecycle/follow-up/status
+                                headers:
+                                  - {name: ':method', string_match: {exact: GET}}
+                              route: {cluster: iam}
+                              typed_per_filter_config: *anonymous_optional_authz
+                              request_headers_to_remove: [authorization, cookie, dpop]
                             - name: iam_browser_session_challenge
                               match:
                                 path: /iam/api/browser/session-challenge
@@ -308,9 +326,16 @@ data:
                             inline_string: |
                               function envoy_on_request(request_handle)
                                 local headers = request_handle:headers()
+                                local path = headers:get(":path") or ""
+                                local base_path = string.match(path, "^([^?]*)") or path
+                                local allow_followup =
+                                  base_path == "/iam/api/browser/account-lifecycle/follow-up/status"
+                                  or base_path == "/iam/api/browser/account-lifecycle/follow-up/cancel-deletion"
+                                  or base_path == "/iam/api/browser/account-lifecycle/follow-up/cancel-transfer"
                                 local doomed = {}
                                 for key, _ in pairs(headers) do
-                                  if string.sub(string.lower(key), 1, 12) == "x-principal-" then
+                                  local lower = string.lower(key)
+                                  if string.sub(lower, 1, 12) == "x-principal-" or (not allow_followup and lower == "x-account-followup-token") then
                                     table.insert(doomed, key)
                                   end
                                 end

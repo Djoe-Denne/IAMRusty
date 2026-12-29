@@ -40,6 +40,11 @@ pub trait NotificationService: Send + Sync {
     ) -> Result<NotificationCommunication, DomainError>;
 
     async fn user_has_notification(&self, user_id: Uuid, notification_id: Uuid) -> bool;
+
+    async fn erase_user_notifications(&self, user_id: Uuid) -> Result<Vec<Uuid>, DomainError> {
+        let _ = user_id;
+        Ok(Vec::new())
+    }
 }
 
 pub struct NotificationServiceImpl<NR> {
@@ -150,6 +155,12 @@ where
             .user_has_notification(user_id, notification_id)
             .await
             .unwrap_or(false)
+    }
+
+    async fn erase_user_notifications(&self, user_id: Uuid) -> Result<Vec<Uuid>, DomainError> {
+        self.notification_repo
+            .erase_user_notifications(user_id)
+            .await
     }
 }
 

@@ -520,7 +520,7 @@ class RestorationTests(unittest.TestCase):
                 if case == c.PROFILE_CONFIRM_CASE:
                     expected["delivery"] = {"run_id": "a" * 32, "token": "x" * 43}
                 self.assertEqual(kwargs, expected)
-            elif case == c.INSTANT_REVOCATION_CASE:
+            elif case in (c.INSTANT_REVOCATION_CASE, c.ACCOUNT_LIFECYCLE_CASE):
                 self.assertEqual(
                     kwargs,
                     {
@@ -983,6 +983,9 @@ class WorkflowTests(unittest.TestCase):
             ])
             self.assertEqual(owners["enterprise-ldap"], [c.evidence.LDAP_CASE])
             self.assertEqual(owners["enterprise-ad"], [c.evidence.AD_CASE])
+            self.assertEqual(owners["account-lifecycle"], [c.ACCOUNT_LIFECYCLE_CASE])
+            self.assertTrue(c.shard_needs_companions(catalog, "account-lifecycle"))
+            self.assertFalse(c.shard_needs_browser(catalog, "account-lifecycle"))
             self.assertTrue(c.shard_needs_companions(catalog, "enterprise-ad"))
             self.assertTrue(c.shard_needs_browser(catalog, "enterprise-ad"))
             self.assertFalse(c.shard_needs_companions(catalog, "transport-oauth"))

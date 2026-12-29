@@ -1,6 +1,10 @@
+pub use manifesto_application::usecase::account_lifecycle::ProjectLifecycleUseCase;
+pub use manifesto_domain::port::repository::account_lifecycle::{
+    ProjectLifecycleError, ProjectPendingTransfer, ProjectResponsibilityItem,
+};
 pub use manifesto_domain::{
-    DirectoryVerdict, MaterialPart, MaterialPurpose, OrganizationDirectory, ProjectCustody,
-    ProjectScope, PROJECT_CUSTODY_TIMEOUT,
+    DirectoryVerdict, MaterialPart, MaterialPurpose, OrgAdminCandidate, OrganizationDirectory,
+    ProjectCustody, ProjectScope, PROJECT_CUSTODY_TIMEOUT,
 };
 use std::sync::Arc;
 
@@ -127,6 +131,7 @@ pub struct Application {
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub apparatus_runtime: ApparatusRuntimeHandle,
     pub readiness: Arc<ReadinessProbe>,
+    project_lifecycle: Arc<ProjectLifecycleUseCase>,
     /// Dedicated HS256 extractor for the binding grant snapshot GET.
     pub grant_snapshot_extractor: Arc<UserIdExtractor>,
     binding_grant_snapshots: Option<Arc<dyn manifesto_application::BindingGrantSnapshotReader>>,
@@ -216,35 +221,27 @@ impl Application {
         client: BudgetClient,
     ) -> Result<Self, Error> {
         tracing::info!("Initializing Manifesto application...");
-        let peers = organization_clients(&config, overrides).await?;
-        let directory = peers.directory.clone();
-
-        let db = setup_database(&config, directory.is_some()).await?;
-        let db_write = db.get_write_connection();
-        let organization_budget = client.bind(db_write.clone());
-        // Refuse false-config/persistent-fence rollback BEFORE any legacy tick
-        // or consumer is started, not after a background task has escaped.
-        let runtime_maintenance = crate::runtime_maintenance::RuntimeMaintenanceRunner::new(
-            crate::runtime_maintenance::compose(db_write.clone(), &config, maintenance).await?,
-        );
-        let tick_interval = manifesto_infra::apparatus_runtime::APPARATUS_TICK_INTERVAL;
-        let apparatus_runtime = start_apparatus_runtime(
-            db_write.clone(),
-            Arc::new(InProcessApparatusRuntime::new()),
-            format!("manifesto-{}", std::process::id()),
-            tick_interval,
-        );
+        let infra = prepare_manifesto_infra(&config, maintenance, overrides, client).await?;
+        let directory = infra.peers.directory.clone();
 
         let (event_publisher, publisher_status, publisher_transport) =
             setup_publisher(&config, maybe_event_publisher).await?;
-
         let (user_id_extractor, grant_snapshot_extractor, principal_policy) =
             setup_auth_extractors(&config)?;
-        let authz_runtime = setup_authorization(&config, db_write.clone(), &principal_policy)?;
-        let permission_checker = authz_runtime.checker;
+        let authz_runtime =
+            setup_authorization(&config, infra.db_write.clone(), &principal_policy)?;
 
+        let (project_lifecycle, lifecycle_repo, private_routes) = setup_project_lifecycle(
+            &config,
+            infra.db_write.clone(),
+            principal_policy.clone(),
+            directory.clone(),
+            infra.peers.custody.clone(),
+            authz_runtime.wake.clone(),
+            authz_runtime.private_routes,
+        );
         let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
-            db.clone(),
+            infra.db.clone(),
             event_publisher.clone(),
             OutboxConfig::default(),
         ));
@@ -257,55 +254,65 @@ impl Application {
             binding_grant_snapshots,
             publications,
         ) = setup_application(
-            db,
             &config,
-            event_publisher,
-            project_access(&user_id_extractor, permission_checker.clone())?,
-            peers,
-            organization_budget.clone(),
-            authz_runtime.wake.clone(),
+            ApplicationSetupDeps {
+                db: infra.db,
+                event_publisher,
+                access: project_access(&user_id_extractor, authz_runtime.checker.clone())?,
+                peers: infra.peers,
+                organization_budget: infra.organization_budget.clone(),
+                wake: authz_runtime.wake.clone(),
+                lifecycle_repo,
+            },
         )
         .await?;
 
         let command_service = commands(
             &config,
-            db_write.clone(),
+            infra.db_write.clone(),
             project_usecase,
             component_usecase,
             member_usecase,
+            project_lifecycle.clone(),
         );
-
-        let checker = project_checker(db_write.clone(), directory, permission_checker);
-        let state = AppState::new(command_service, user_id_extractor, checker);
-
+        let state = AppState::new(
+            command_service,
+            user_id_extractor,
+            project_checker(infra.db_write.clone(), directory, authz_runtime.checker),
+        );
         let readiness = build_readiness(
-            db_write,
+            infra.db_write,
             publisher_status,
             publisher_transport,
             consumer_status,
             apparatus_event_consumer.as_ref(),
-            &apparatus_runtime,
+            &infra.apparatus_runtime,
         );
-
         tracing::info!("Manifesto application initialized successfully");
-
         Ok(Self {
-            organization_budget,
+            organization_budget: infra.organization_budget,
             config,
             state,
             apparatus_event_consumer,
             outbox_dispatcher,
-            apparatus_runtime,
+            apparatus_runtime: infra.apparatus_runtime,
             readiness,
+            project_lifecycle,
             grant_snapshot_extractor,
             binding_grant_snapshots,
-            runtime_maintenance,
+            runtime_maintenance: infra.runtime_maintenance,
             publications: publications.map(crate::custody_delivery::Dispatcher::new),
-            private_routes: authz_runtime.private_routes,
+            private_routes,
             wake_publisher: authz_runtime.wake,
             wake_subscriber: authz_runtime.subscriber,
             wake_shutdown: authz_runtime.shutdown,
         })
+    }
+
+    /// Authoritative project-lifecycle capability for monolith IAM and Hive bridges (ADR 0425).
+    #[must_use]
+    pub fn project_lifecycle(&self) -> Arc<ProjectLifecycleUseCase> {
+        self.project_lifecycle.clone()
     }
 
     fn spawn_http(
@@ -524,6 +531,37 @@ impl Application {
     }
 }
 
+struct ManifestoInfraParts {
+    peers: ManifestoOutboundOverrides,
+    db: DbConnectionPool,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    organization_budget: SharedBudget,
+    runtime_maintenance: crate::runtime_maintenance::RuntimeMaintenanceRunner,
+    apparatus_runtime: ApparatusRuntimeHandle,
+}
+
+async fn prepare_manifesto_infra(
+    config: &AppConfig,
+    maintenance: crate::runtime_maintenance::RuntimeMaintenanceOverrides,
+    overrides: ManifestoOutboundOverrides,
+    client: BudgetClient,
+) -> Result<ManifestoInfraParts, Error> {
+    let peers = organization_clients(config, overrides).await?;
+    let db = setup_database(config, peers.directory.is_some()).await?;
+    let db_write = db.get_write_connection();
+    let organization_budget = client.bind(db_write.clone());
+    let (runtime_maintenance, apparatus_runtime) =
+        setup_runtime_and_apparatus(config, db_write.clone(), maintenance).await?;
+    Ok(ManifestoInfraParts {
+        peers,
+        db,
+        db_write,
+        organization_budget,
+        runtime_maintenance,
+        apparatus_runtime,
+    })
+}
+
 fn build_readiness(
     db_write: Arc<sea_orm::DatabaseConnection>,
     publisher_status: ComponentStatus,
@@ -640,15 +678,17 @@ fn commands(
     project: Arc<dyn manifesto_application::ProjectUseCase>,
     component: Arc<dyn manifesto_application::ComponentUseCase>,
     member: Arc<dyn manifesto_application::MemberUseCase>,
+    project_lifecycle: Arc<ProjectLifecycleUseCase>,
 ) -> Arc<GenericCommandService> {
     let runtime_control =
         Arc::new(manifesto_infra::apparatus_runtime::runtime_control::SqlRuntimeControl::new(db));
-    let registry = ManifestoCommandRegistryFactory::create_manifesto_registry_with_runtime(
+    let registry = ManifestoCommandRegistryFactory::create_manifesto_registry_full(
         project,
         component,
         member,
         &config.command,
         Some(runtime_control),
+        Some(project_lifecycle),
     );
     Arc::new(GenericCommandService::new(Arc::new(registry)))
 }
@@ -1096,16 +1136,93 @@ async fn setup_database(config: &AppConfig, uses_hive: bool) -> Result<DbConnect
     Ok(db_pool)
 }
 
-/// Setup use cases with their dependencies
-async fn setup_application(
-    db: DbConnectionPool,
+async fn setup_runtime_and_apparatus(
     config: &AppConfig,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    maintenance: crate::runtime_maintenance::RuntimeMaintenanceOverrides,
+) -> Result<
+    (
+        crate::runtime_maintenance::RuntimeMaintenanceRunner,
+        ApparatusRuntimeHandle,
+    ),
+    Error,
+> {
+    let runtime_maintenance = crate::runtime_maintenance::RuntimeMaintenanceRunner::new(
+        crate::runtime_maintenance::compose(db_write.clone(), config, maintenance).await?,
+    );
+    let tick_interval = manifesto_infra::apparatus_runtime::APPARATUS_TICK_INTERVAL;
+    let apparatus_runtime = start_apparatus_runtime(
+        db_write,
+        Arc::new(InProcessApparatusRuntime::new()),
+        format!("manifesto-{}", std::process::id()),
+        tick_interval,
+    );
+    Ok((runtime_maintenance, apparatus_runtime))
+}
+
+fn setup_project_lifecycle(
+    config: &AppConfig,
+    db_write: Arc<sea_orm::DatabaseConnection>,
+    principal_policy: Arc<rustycog::permission::PrincipalPolicy>,
+    directory: Option<Arc<dyn OrganizationDirectory>>,
+    custody: Option<Arc<dyn ProjectCustody>>,
+    wake: Option<authorization_journal::wake::WakePublisher>,
+    mut private_routes: Option<Router>,
+) -> (
+    Arc<ProjectLifecycleUseCase>,
+    Arc<dyn manifesto_domain::port::repository::account_lifecycle::ProjectLifecycleRepository>,
+    Option<Router>,
+) {
+    let lifecycle_repo = Arc::new(
+        manifesto_infra::repository::account_lifecycle::PostgresProjectLifecycleRepository::new(
+            db_write, wake,
+        ),
+    );
+    let project_lifecycle = Arc::new(ProjectLifecycleUseCase::new(
+        lifecycle_repo.clone(),
+        principal_policy,
+        directory,
+        custody,
+    ));
+    if !config.account_lifecycle.allowed_peer_sans.is_empty() {
+        let lifecycle_routes =
+            manifesto_http_server::handlers::account_lifecycle::internal_account_lifecycle_routes(
+                project_lifecycle.clone(),
+                &config.account_lifecycle.allowed_peer_sans,
+            );
+        private_routes = Some(match private_routes {
+            Some(existing) => existing.merge(lifecycle_routes),
+            None => lifecycle_routes,
+        });
+    }
+    (project_lifecycle, lifecycle_repo, private_routes)
+}
+
+struct ApplicationSetupDeps {
+    db: DbConnectionPool,
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     access: ProjectAccess,
     peers: ManifestoOutboundOverrides,
     organization_budget: SharedBudget,
     wake: Option<authorization_journal::wake::WakePublisher>,
+    lifecycle_repo:
+        Arc<dyn manifesto_domain::port::repository::account_lifecycle::ProjectLifecycleRepository>,
+}
+
+/// Setup use cases with their dependencies
+async fn setup_application(
+    config: &AppConfig,
+    deps: ApplicationSetupDeps,
 ) -> Result<ApplicationUseCases, Error> {
+    let ApplicationSetupDeps {
+        db,
+        event_publisher,
+        access,
+        peers,
+        organization_budget,
+        wake,
+        lifecycle_repo,
+    } = deps;
     let ManifestoOutboundOverrides { directory, custody } = peers;
     let publications = custody.map(|peer| {
         let queue = manifesto_infra::repository::project_publication::ProjectPublicationWriter(
@@ -1144,7 +1261,8 @@ async fn setup_application(
         .with_organization_budget(organization_budget.clone())
         .with_directory(directory.clone())
         .with_publications(publications.clone())
-        .with_org_scope(org_scope),
+        .with_org_scope(org_scope)
+        .with_lifecycle_repo(lifecycle_repo),
     );
 
     let component_usecase = Arc::new(

@@ -105,17 +105,104 @@ fn delete_all_org_relations(
     Ok(delta)
 }
 
+impl HiveTranslator {
+    fn translate_member_roles_updated(
+        &self,
+        evt: &hive_events::MemberRolesUpdatedEvent,
+    ) -> Result<TupleDelta> {
+        let subject = self.subject(evt.issuer.as_deref(), evt.user_id)?;
+        let present = role_relation_mask(&evt.roles);
+        let write_count = present.iter().filter(|&&flag| flag).count();
+        let mut d = TupleDelta {
+            writes: Vec::with_capacity(write_count),
+            deletes: Vec::with_capacity(ORG_RELATIONS.len() - write_count),
+        };
+        for (idx, &relation) in ORG_RELATIONS.iter().enumerate() {
+            let tuple =
+                Tuple::for_subject("organization", evt.organization_id, relation, &subject)?;
+            if present[idx] {
+                d.writes.push(tuple);
+            } else {
+                d.deletes.push(tuple);
+            }
+        }
+        Ok(d)
+    }
+
+    fn translate_org_deleted(
+        &self,
+        evt: hive_events::OrganizationDeletedEvent,
+    ) -> Result<TupleDelta> {
+        let owner_issuer = evt.owner_issuer.as_deref();
+        let owner_subject = self.subject(owner_issuer, evt.owner_user_id)?;
+        let principals = evt
+            .member_principals
+            .ok_or_else(|| anyhow!("EVENT_PRINCIPAL_UNRESOLVED"))?;
+        let mut d = TupleDelta {
+            writes: Vec::new(),
+            deletes: Vec::with_capacity((principals.len() + 1) * ORG_RELATIONS.len()),
+        };
+        d = delete_all_org_relations(d, evt.organization_id, &owner_subject)?;
+        for member in principals {
+            if member.user_id == evt.owner_user_id && owner_issuer == Some(member.issuer.as_str()) {
+                continue;
+            }
+            let subject = self.subject(Some(&member.issuer), member.user_id)?;
+            d = delete_all_org_relations(d, evt.organization_id, &subject)?;
+        }
+        Ok(d)
+    }
+
+    fn translate_succession_accepted(
+        &self,
+        evt: &hive_events::OrganizationSuccessionTransferAcceptedEvent,
+    ) -> Result<TupleDelta> {
+        let new_subject = self.subject(Some(&evt.new_owner_issuer), evt.new_owner_user_id)?;
+        let target_relation = match evt.target_role.as_str() {
+            "admin" => "admin",
+            "owner" => "owner",
+            other => anyhow::bail!("Unsupported organization succession target_role: {other}"),
+        };
+        let mut d = TupleDelta::default()
+            .write(Tuple::for_subject(
+                "organization",
+                evt.organization_id,
+                target_relation,
+                &new_subject,
+            )?)
+            .write(Tuple::for_subject(
+                "organization",
+                evt.organization_id,
+                "viewer",
+                &new_subject,
+            )?);
+        if target_relation == "owner" {
+            if let (Some(prev_uid), Some(prev_iss)) = (
+                evt.previous_owner_user_id,
+                evt.previous_owner_issuer.as_deref(),
+            ) {
+                let prev_subject = self.subject(Some(prev_iss), prev_uid)?;
+                d = d.delete(Tuple::for_subject(
+                    "organization",
+                    evt.organization_id,
+                    "owner",
+                    &prev_subject,
+                )?);
+            }
+        }
+        Ok(d)
+    }
+}
+
 impl Translator for HiveTranslator {
     fn name(&self) -> &'static str {
         "hive"
     }
 
     fn translate(&self, raw_event: &serde_json::Value) -> Result<Option<TupleDelta>> {
-        let event: HiveDomainEvent = match serde_json::from_value(raw_event.clone()) {
-            Ok(e) => e,
-            Err(_) => return Ok(None),
+        let Ok(event) = serde_json::from_value::<HiveDomainEvent>(raw_event.clone()) else {
+            return Ok(None);
         };
-
         let delta = match event {
             HiveDomainEvent::OrganizationCreated(evt) => {
                 TupleDelta::default().write(Tuple::for_subject(
@@ -125,7 +212,6 @@ impl Translator for HiveTranslator {
                     &self.subject(evt.owner_issuer.as_deref(), evt.owner_user_id)?,
                 )?)
             }
-
             HiveDomainEvent::MemberJoined(evt) => {
                 let subject = self.subject(evt.issuer.as_deref(), evt.user_id)?;
                 let mut d = TupleDelta::default();
@@ -134,70 +220,23 @@ impl Translator for HiveTranslator {
                 }
                 d
             }
-
             HiveDomainEvent::MemberRemoved(evt) => {
-                // Remove both the base membership and any role tuples. We
-                // cannot know the exact role set at removal time, so we
-                // delete every known organization relation for this user.
                 let subject = self.subject(evt.issuer.as_deref(), evt.user_id)?;
                 delete_all_org_relations(TupleDelta::default(), evt.organization_id, &subject)?
             }
-
             HiveDomainEvent::MemberRolesUpdated(evt) => {
-                let subject = self.subject(evt.issuer.as_deref(), evt.user_id)?;
-                // Previous roles are not on the event. Delete every known
-                // relation outside the desired set so `normalize_tuple_delta`
-                // never cancels a retained or newly promoted relation write.
-                let present = role_relation_mask(&evt.roles);
-                let write_count = present.iter().filter(|&&flag| flag).count();
-                let mut d = TupleDelta {
-                    writes: Vec::with_capacity(write_count),
-                    deletes: Vec::with_capacity(ORG_RELATIONS.len() - write_count),
-                };
-                for (idx, &relation) in ORG_RELATIONS.iter().enumerate() {
-                    let tuple = Tuple::for_subject(
-                        "organization",
-                        evt.organization_id,
-                        relation,
-                        &subject,
-                    )?;
-                    if present[idx] {
-                        d.writes.push(tuple);
-                    } else {
-                        d.deletes.push(tuple);
-                    }
-                }
-                d
+                self.translate_member_roles_updated(&evt)?
             }
-
-            HiveDomainEvent::OrganizationDeleted(evt) => {
-                // Resolve the complete payload before returning any deletion.
-                // UUID-only legacy lists never become grants or cross-authority deletes.
-                let owner_issuer = evt.owner_issuer.as_deref();
-                let owner_subject = self.subject(owner_issuer, evt.owner_user_id)?;
-                let principals = evt
-                    .member_principals
-                    .ok_or_else(|| anyhow!("EVENT_PRINCIPAL_UNRESOLVED"))?;
-                let mut d = TupleDelta {
-                    writes: Vec::new(),
-                    deletes: Vec::with_capacity((principals.len() + 1) * ORG_RELATIONS.len()),
-                };
-                d = delete_all_org_relations(d, evt.organization_id, &owner_subject)?;
-                for member in principals {
-                    if member.user_id == evt.owner_user_id
-                        && owner_issuer == Some(member.issuer.as_str())
-                    {
-                        continue;
-                    }
-                    let subject = self.subject(Some(&member.issuer), member.user_id)?;
-                    d = delete_all_org_relations(d, evt.organization_id, &subject)?;
-                }
-                d
+            HiveDomainEvent::OrganizationDeleted(evt) => self.translate_org_deleted(evt)?,
+            HiveDomainEvent::OrganizationSuccessionTransferAccepted(evt) => {
+                self.translate_succession_accepted(&evt)?
             }
-
-            // Lifecycle and sync events that do not move any authorization
-            // fact in OpenFGA.
             HiveDomainEvent::OrganizationUpdated(_)
+            | HiveDomainEvent::OrganizationArchived(_)
+            | HiveDomainEvent::OrganizationUnarchived(_)
+            | HiveDomainEvent::OrganizationSuccessionTransferInvited(_)
+            | HiveDomainEvent::OrganizationSuccessionTransferCancelled(_)
+            | HiveDomainEvent::OrganizationSuccessionTransferDeclined(_)
             | HiveDomainEvent::MemberInvited(_)
             | HiveDomainEvent::InvitationCreated(_)
             | HiveDomainEvent::InvitationAccepted(_)
@@ -206,7 +245,6 @@ impl Translator for HiveTranslator {
             | HiveDomainEvent::SyncJobStarted(_)
             | HiveDomainEvent::SyncJobCompleted(_) => TupleDelta::default(),
         };
-
         Ok(Some(delta))
     }
 }
@@ -483,5 +521,84 @@ mod tests {
                 .to_string(),
             "EVENT_PRINCIPAL_UNRESOLVED"
         );
+    }
+
+    #[test]
+    fn succession_accepted_projects_owner_admin_and_rejects_unknown_role() {
+        let org_id = Uuid::new_v4();
+        let prev = Uuid::new_v4();
+        let next = Uuid::new_v4();
+        let owner_evt = hive_events::OrganizationSuccessionTransferAcceptedEvent::new(
+            hive_events::SuccessionTransferAcceptedInput {
+                transfer_id: Uuid::new_v4(),
+                organization_id: org_id,
+                new_owner_user_id: next,
+                new_owner_issuer: PLATFORM.into(),
+                previous_owner_user_id: Some(prev),
+                previous_owner_issuer: Some(PLATFORM.into()),
+                target_role: "owner".into(),
+                accepted_at: Utc::now(),
+            },
+        );
+        let delta = translator()
+            .translate(&to_json(
+                HiveDomainEvent::OrganizationSuccessionTransferAccepted(owner_evt),
+            ))
+            .unwrap()
+            .unwrap();
+        assert!(delta
+            .writes
+            .iter()
+            .any(|t| t.relation == "owner" && t.user_id == next.to_string()));
+        assert!(delta
+            .writes
+            .iter()
+            .any(|t| t.relation == "viewer" && t.user_id == next.to_string()));
+        assert!(delta
+            .deletes
+            .iter()
+            .any(|t| t.relation == "owner" && t.user_id == prev.to_string()));
+
+        let admin_evt = hive_events::OrganizationSuccessionTransferAcceptedEvent::new(
+            hive_events::SuccessionTransferAcceptedInput {
+                transfer_id: Uuid::new_v4(),
+                organization_id: org_id,
+                new_owner_user_id: next,
+                new_owner_issuer: PLATFORM.into(),
+                previous_owner_user_id: None,
+                previous_owner_issuer: None,
+                target_role: "admin".into(),
+                accepted_at: Utc::now(),
+            },
+        );
+        let admin_delta = translator()
+            .translate(&to_json(
+                HiveDomainEvent::OrganizationSuccessionTransferAccepted(admin_evt),
+            ))
+            .unwrap()
+            .unwrap();
+        assert!(admin_delta
+            .writes
+            .iter()
+            .any(|t| t.relation == "admin" && t.user_id == next.to_string()));
+        assert_eq!(admin_delta.deletes, []);
+
+        let invalid_evt = hive_events::OrganizationSuccessionTransferAcceptedEvent::new(
+            hive_events::SuccessionTransferAcceptedInput {
+                transfer_id: Uuid::new_v4(),
+                organization_id: org_id,
+                new_owner_user_id: next,
+                new_owner_issuer: PLATFORM.into(),
+                previous_owner_user_id: None,
+                previous_owner_issuer: None,
+                target_role: "superadmin".into(),
+                accepted_at: Utc::now(),
+            },
+        );
+        assert!(translator()
+            .translate(&to_json(
+                HiveDomainEvent::OrganizationSuccessionTransferAccepted(invalid_evt),
+            ))
+            .is_err());
     }
 }

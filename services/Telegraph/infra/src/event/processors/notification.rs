@@ -33,10 +33,30 @@ impl DatabaseNotificationProcessor {
         if telegraph_domain::is_private_delivery(event.event.event_type()) {
             return Err(DomainError::InvalidMessage("Email-only delivery".into()));
         }
-        let notification_communication = self
+        let mut notification_communication = self
             .communication_factory
             .build_notification_communication(event)
             .await?;
+
+        // Key succession transfer in-app notifications idempotently by transfer_id (ADR 0425).
+        if matches!(
+            event.event_type.as_str(),
+            "organization_succession_transfer_invited" | "project_succession_transfer_invited"
+        ) {
+            if let Ok(json_str) = event.event.to_json() {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+                    if let Some(tid) = val
+                        .get("data")
+                        .unwrap_or(&val)
+                        .get("transfer_id")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                    {
+                        notification_communication.id = Some(tid);
+                    }
+                }
+            }
+        }
 
         let user_id = notification_communication
             .recipient
@@ -49,7 +69,7 @@ impl DatabaseNotificationProcessor {
 
         info!(
             event_id = %event.event_id,
-            event_type = event.event_type.clone(),
+            event_type = %event.event_type,
             user_id = %user_id,
             title = %notification_communication.title,
             "Creating database notification"

@@ -2,7 +2,7 @@ use anyhow::Result;
 use chrono::{SubsecRound, Utc};
 use rustycog::{core::error::ServiceError, outbox::OutboxRecorder};
 use sea_orm::sea_query::{Expr, ExprTrait};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -44,13 +44,23 @@ use telegraph_domain::entity::{
 };
 use telegraph_domain::error::DomainError;
 use telegraph_domain::port::repository::NotificationWriteRepository;
-use telegraph_events::{NotificationCreatedEvent, TelegraphDomainEvent};
+use telegraph_events::{NotificationCreatedEvent, NotificationsErasedEvent, TelegraphDomainEvent};
 
 /// Repository for writing notifications
 #[derive(Clone)]
 pub struct NotificationWriteRepositoryImpl {
     db: Arc<DatabaseConnection>,
     recorder: OutboxRecorder,
+}
+
+fn is_unique_violation(err: &sea_orm::DbErr) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("23505") || text.contains("duplicate key")
+}
+
+enum PersistOutcome<T> {
+    Created(T),
+    AlreadyExists,
 }
 
 impl NotificationWriteRepositoryImpl {
@@ -65,16 +75,22 @@ impl NotificationWriteRepositoryImpl {
         model: notifications::ActiveModel,
         meta: NotificationInsertMeta<'_>,
         assemble: F,
-    ) -> Result<T, DomainError>
+    ) -> Result<PersistOutcome<T>, DomainError>
     where
         F: FnOnce(NotificationCommunication, Option<MessageDelivery>) -> Result<T, DomainError>,
     {
-        let notification_row = notifications::Entity::insert(model)
+        let notification_row = match notifications::Entity::insert(model)
             .exec_with_returning(txn)
             .await
-            .map_err(|e| {
-                DomainError::infrastructure_error(format!("Failed to create notification: {e}"))
-            })?;
+        {
+            Ok(row) => row,
+            Err(e) if is_unique_violation(&e) => return Ok(PersistOutcome::AlreadyExists),
+            Err(e) => {
+                return Err(DomainError::infrastructure_error(format!(
+                    "Failed to create notification: {e}"
+                )));
+            }
+        };
 
         let notification = mappers::to_domain_notification(notification_row)?;
         if notification.id != Some(meta.notification_id)
@@ -120,7 +136,37 @@ impl NotificationWriteRepositoryImpl {
                     _ => DomainError::internal_error(context),
                 }
             })?;
-        Ok(created)
+        Ok(PersistOutcome::Created(created))
+    }
+
+    async fn fetch_existing_scoped<T, F>(
+        &self,
+        user_id: Uuid,
+        notification_id: Uuid,
+        delivery_mode: Option<CommunicationMode>,
+        assemble: F,
+    ) -> Result<T, DomainError>
+    where
+        F: FnOnce(NotificationCommunication, Option<MessageDelivery>) -> Result<T, DomainError>,
+    {
+        let scoped = begin_scoped_user_txn(self.db.as_ref(), user_id).await?;
+        let row = notifications::Entity::find_by_id(notification_id)
+            .one(scoped.transaction())
+            .await
+            .map_err(|e| {
+                DomainError::infrastructure_error(format!(
+                    "Failed to fetch existing notification: {e}"
+                ))
+            })?;
+        let _ = scoped.rollback().await;
+        let existing_row = row.ok_or_else(|| {
+            DomainError::infrastructure_error(
+                "Duplicate notification key conflicted but row was not visible in user scope",
+            )
+        })?;
+        let existing = mappers::to_domain_notification(existing_row)?;
+        let delivery = delivery_mode.map(|mode| MessageDelivery::new(notification_id, mode));
+        assemble(existing, delivery)
     }
 
     /// Both public creations share this single writer transaction. Assemble and
@@ -176,21 +222,27 @@ impl NotificationWriteRepositoryImpl {
             notification_id,
             user_id,
             created_at,
-            delivery_mode,
+            delivery_mode: delivery_mode.clone(),
             event: &event,
         };
         let result = self
-            .persist_notification_and_outbox(scoped.transaction(), model, meta, assemble)
+            .persist_notification_and_outbox(scoped.transaction(), model, meta, |n, d| Ok((n, d)))
             .await;
 
         match result {
-            Ok(created) => {
+            Ok(PersistOutcome::Created((notif, delivery))) => {
+                let created = assemble(notif, delivery)?;
                 scoped.commit().await.map_err(|_| {
                     DomainError::infrastructure_error(
                         "Failed to commit scoped notification transaction".to_owned(),
                     )
                 })?;
                 Ok(created)
+            }
+            Ok(PersistOutcome::AlreadyExists) => {
+                let _ = scoped.rollback().await;
+                self.fetch_existing_scoped(user_id, notification_id, delivery_mode, assemble)
+                    .await
             }
             Err(error) => {
                 if let Err(rollback_error) = scoped.rollback().await {
@@ -381,6 +433,82 @@ impl NotificationWriteRepository for NotificationWriteRepositoryImpl {
             })?;
 
         mappers::to_domain_delivery(result)
+    }
+
+    async fn erase_user_notifications(&self, user_id: Uuid) -> Result<Vec<Uuid>, DomainError> {
+        const CHUNK_SIZE: u64 = 50;
+        if user_id.is_nil() {
+            return Ok(Vec::new());
+        }
+        let scoped = begin_scoped_user_txn(self.db.as_ref(), user_id).await?;
+        let outcome = async {
+            let mut all_ids = Vec::new();
+            loop {
+                let rows = notifications::Entity::find()
+                    .filter(notifications::Column::UserId.eq(user_id))
+                    .limit(CHUNK_SIZE)
+                    .all(scoped.transaction())
+                    .await
+                    .map_err(|e| {
+                        DomainError::infrastructure_error(format!(
+                            "Failed to list notifications for erasure: {e}"
+                        ))
+                    })?;
+                let ids: Vec<Uuid> = rows.into_iter().map(|r| r.id).collect();
+                if ids.is_empty() {
+                    break;
+                }
+                notification_deliveries::Entity::delete_many()
+                    .filter(notification_deliveries::Column::NotificationId.is_in(ids.clone()))
+                    .exec(scoped.transaction())
+                    .await
+                    .map_err(|e| {
+                        DomainError::infrastructure_error(format!(
+                            "Failed to delete notification deliveries for erasure: {e}"
+                        ))
+                    })?;
+                notifications::Entity::delete_many()
+                    .filter(notifications::Column::Id.is_in(ids.clone()))
+                    .exec(scoped.transaction())
+                    .await
+                    .map_err(|e| {
+                        DomainError::infrastructure_error(format!(
+                            "Failed to delete notifications for erasure: {e}"
+                        ))
+                    })?;
+                let event =
+                    TelegraphDomainEvent::NotificationsErased(NotificationsErasedEvent::new(
+                        user_id,
+                        ids.clone(),
+                        Utc::now().trunc_subsecs(6),
+                    ));
+                self.recorder
+                    .record(scoped.transaction(), &event)
+                    .await
+                    .map_err(|error| {
+                        DomainError::infrastructure_error(format!(
+                            "Failed to record NotificationsErased outbox event: {error}"
+                        ))
+                    })?;
+                all_ids.extend(ids);
+            }
+            Ok(all_ids)
+        }
+        .await;
+        match outcome {
+            Ok(ids) => {
+                scoped.commit().await.map_err(|_| {
+                    DomainError::infrastructure_error(
+                        "Failed to commit scoped notification erasure".to_owned(),
+                    )
+                })?;
+                Ok(ids)
+            }
+            Err(err) => {
+                let _ = scoped.rollback().await;
+                Err(err)
+            }
+        }
     }
 
     /// Update delivery status

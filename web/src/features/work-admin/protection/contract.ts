@@ -85,9 +85,9 @@ export function publicSlug(value: string) {
 }
 
 export function createdOrganization(value: unknown, actor: string, request: Creation) {
-  fields(value, "avatar_url created_at description id is_owner member_count name owner_user_id role_count settings slug updated_at user_role");
+  fields(value, "archived avatar_url created_at description id is_owner member_count name owner_user_id role_count settings slug updated_at user_role");
   fields(value.settings, "protection visibility");
-  check(uuid(value.id) && value.owner_user_id === actor && value.is_owner === true
+  check(uuid(value.id) && value.owner_user_id === actor && value.is_owner === true && value.archived === false
     && value.settings.visibility === "Private" && value.settings.protection === request.protection.mode
     && value.name === request.name && value.slug === request.slug && value.description === null
     && value.avatar_url === null && value.user_role === null && count(value.member_count) && count(value.role_count)

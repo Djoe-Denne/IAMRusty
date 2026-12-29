@@ -76,6 +76,7 @@ impl PostgresBrowserSessionStore {
         if row.user_id != Some(id)
             || row.auth_epoch.as_deref() != Some(user.auth_epoch.as_str())
             || user.username.is_none()
+            || user.lifecycle_status != "active"
         {
             return Err(BrowserSessionError::FlowUnavailable);
         }

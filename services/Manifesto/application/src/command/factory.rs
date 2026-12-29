@@ -1,5 +1,14 @@
 use std::sync::Arc;
 
+use super::account_lifecycle::{
+    AcceptProjectSuccessionTransferCommand, AssessProjectResponsibilitiesCommand,
+    BulkProjectSuccessionTransferCommand, BulkUnarchiveOrgProjectsCommand,
+    CancelProjectSuccessionTransferCommand, CreateProjectContributionCommand,
+    CreateProjectSuccessionTransferCommand, DeclineProjectSuccessionTransferCommand,
+    IncorporateProjectContributionCommand, ListArchivedOrgProjectsCommand,
+    ListIncomingProjectTransfersCommand, ListProjectContributionsCommand,
+    ProjectLifecycleCommandHandler, ProjectLifecycleErrorMapper, UnarchiveProjectCommand,
+};
 use super::materials::{MaterialCommand, MaterialHandler};
 use rustycog::command::{CommandRegistry, CommandRegistryBuilder, RegistryConfig};
 use rustycog::config::CommandConfig;
@@ -95,6 +104,25 @@ impl ManifestoCommandRegistryFactory {
         command_config: &CommandConfig,
         runtime_control: Option<Arc<dyn apparatus_contracts::runtime::RuntimeControlPort>>,
     ) -> CommandRegistry {
+        Self::create_manifesto_registry_full(
+            project_usecase,
+            component_usecase,
+            member_usecase,
+            command_config,
+            runtime_control,
+            None,
+        )
+    }
+
+    /// Full registry wiring including optional runtime control and project lifecycle use cases.
+    pub fn create_manifesto_registry_full(
+        project_usecase: Arc<dyn ProjectUseCase>,
+        component_usecase: Arc<dyn ComponentUseCase>,
+        member_usecase: Arc<dyn MemberUseCase>,
+        command_config: &CommandConfig,
+        runtime_control: Option<Arc<dyn apparatus_contracts::runtime::RuntimeControlPort>>,
+        project_lifecycle: Option<Arc<crate::usecase::account_lifecycle::ProjectLifecycleUseCase>>,
+    ) -> CommandRegistry {
         let mut builder = CommandRegistryBuilder::with_config(RegistryConfig::from_retry_config(
             &command_config.retry,
         ));
@@ -108,6 +136,10 @@ impl ManifestoCommandRegistryFactory {
         // Register member command handlers
         builder = Self::register_member_handlers(builder, member_usecase);
 
+        if let Some(lifecycle) = project_lifecycle {
+            builder = Self::register_lifecycle_handlers(builder, lifecycle);
+        }
+
         if let Some(control) = runtime_control {
             let usecase = Arc::new(crate::usecase::RuntimeControlUseCase::new(control));
             builder = builder.register::<super::RuntimeControlCommand, _>(
@@ -118,6 +150,80 @@ impl ManifestoCommandRegistryFactory {
         }
 
         builder.build()
+    }
+
+    fn register_lifecycle_handlers(
+        builder: CommandRegistryBuilder,
+        usecase: Arc<crate::usecase::account_lifecycle::ProjectLifecycleUseCase>,
+    ) -> CommandRegistryBuilder {
+        let handler = Arc::new(ProjectLifecycleCommandHandler::new(usecase));
+        let mapper = Arc::new(ProjectLifecycleErrorMapper);
+        builder
+            .register::<AssessProjectResponsibilitiesCommand, _>(
+                AssessProjectResponsibilitiesCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<ListIncomingProjectTransfersCommand, _>(
+                ListIncomingProjectTransfersCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<CreateProjectSuccessionTransferCommand, _>(
+                CreateProjectSuccessionTransferCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<BulkProjectSuccessionTransferCommand, _>(
+                BulkProjectSuccessionTransferCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<CancelProjectSuccessionTransferCommand, _>(
+                CancelProjectSuccessionTransferCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<AcceptProjectSuccessionTransferCommand, _>(
+                AcceptProjectSuccessionTransferCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<DeclineProjectSuccessionTransferCommand, _>(
+                DeclineProjectSuccessionTransferCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<ListArchivedOrgProjectsCommand, _>(
+                ListArchivedOrgProjectsCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<UnarchiveProjectCommand, _>(
+                UnarchiveProjectCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<BulkUnarchiveOrgProjectsCommand, _>(
+                BulkUnarchiveOrgProjectsCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<ListProjectContributionsCommand, _>(
+                ListProjectContributionsCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<CreateProjectContributionCommand, _>(
+                CreateProjectContributionCommand::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<IncorporateProjectContributionCommand, _>(
+                IncorporateProjectContributionCommand::KEY.to_owned(),
+                handler,
+                mapper,
+            )
     }
 
     fn register_project_handlers(

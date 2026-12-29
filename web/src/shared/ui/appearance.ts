@@ -1,5 +1,7 @@
 import { createTheme } from "@mui/material/styles";
 
+type SemanticToken = { main: string; contrastText: string };
+
 type AppearanceDefinition = {
   id: string;
   name: string;
@@ -13,6 +15,9 @@ type AppearanceDefinition = {
   accent: string;
   onAccent: string;
   error: string;
+  warning: SemanticToken;
+  info: SemanticToken;
+  success: SemanticToken;
   focus: string;
   radius: number;
   controlRadius: string;
@@ -32,6 +37,9 @@ const otherAppearances: readonly AppearanceDefinition[] = [
     background: "#101619", surface: "#222c31", ink: "#eff8f5", muted: "#b1c6c1",
     outline: "#708d87", accent: "#83ebc7", onAccent: "#091b15", focus: "#f2cd84",
     error: "#ff9792",
+    warning: { main: "#f2cd84", contrastText: "#101619" },
+    info: { main: "#83d4eb", contrastText: "#101619" },
+    success: { main: "#83ebc7", contrastText: "#091b15" },
     radius: 0, controlRadius: "0", displayFont: mono, controlFont: mono,
   },
   {
@@ -42,6 +50,9 @@ const otherAppearances: readonly AppearanceDefinition[] = [
     background: "#f7effa", surface: "#fff9fc", ink: "#33233d", muted: "#644d6a",
     outline: "#855a7a", accent: "#8b2864", onAccent: "#fff9fc", focus: "#895010",
     error: "#982d53",
+    warning: { main: "#895010", contrastText: "#fff9fc" },
+    info: { main: "#5a3d7a", contrastText: "#fff9fc" },
+    success: { main: "#245c3c", contrastText: "#fff9fc" },
     radius: 12, controlRadius: "14px 5px 14px 5px", displayFont: '"Trebuchet MS", "Segoe UI", sans-serif',
   },
 ];
@@ -56,6 +67,9 @@ function appearanceTheme(look: AppearanceDefinition) {
       text: { primary: look.ink, secondary: look.muted },
       primary: { main: look.accent, contrastText: look.onAccent },
       error: { main: look.error },
+      warning: look.warning,
+      info: look.info,
+      success: look.success,
       divider: look.outline,
     },
     shape: { borderRadius: look.radius },
@@ -73,12 +87,31 @@ function appearanceTheme(look: AppearanceDefinition) {
             borderRadius: look.controlRadius,
             "&.Mui-focusVisible, &:focus-visible": focusRing,
           },
-          outlined: { borderColor: look.outline },
+          outlined: { "&.MuiButton-outlinedPrimary": { borderColor: look.outline } },
+        },
+      },
+      MuiChip: {
+        styleOverrides: {
+          root: {
+            borderRadius: look.controlRadius,
+            fontFamily: controlFont,
+          },
+        },
+      },
+      MuiLink: {
+        styleOverrides: {
+          root: { "&:focus-visible": focusRing },
         },
       },
       MuiOutlinedInput: {
         styleOverrides: {
-          root: { minHeight: 44, borderRadius: look.controlRadius, fontFamily: controlFont, "&.Mui-focused": focusRing },
+          root: {
+            minHeight: 44,
+            borderRadius: look.controlRadius,
+            fontFamily: controlFont,
+            "&.MuiInputBase-multiline": { borderRadius: look.radius },
+            "&.Mui-focused": focusRing,
+          },
           notchedOutline: { borderColor: look.outline },
         },
       },
@@ -114,6 +147,9 @@ export const carnetCommunAppearance = createAppearance({
   background: "#f9f6ec", surface: "#fffdf6", ink: "#1a302c", muted: "#465c52",
   outline: "#647c72", accent: "#185841", onAccent: "#fffdf6", focus: "#775210",
   error: "#8b312d",
+  warning: { main: "#8c4a00", contrastText: "#fffdf6" },
+  info: { main: "#0e5a78", contrastText: "#fffdf6" },
+  success: { main: "#185841", contrastText: "#fffdf6" },
   radius: 16, controlRadius: "999px", displayFont: 'Georgia, "Times New Roman", serif',
 });
 

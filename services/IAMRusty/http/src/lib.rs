@@ -136,7 +136,7 @@ pub fn create_router(
             reset_password_authenticated,
         )
         .authenticated();
-    let builder = provider_token_routes(builder, peers);
+    let builder = provider_token_routes(account_lifecycle_routes(builder), peers);
 
     let builder = if replicated_account {
         replicated_browser_routes(builder)
@@ -163,6 +163,30 @@ pub fn create_router(
     attach_security_context(router, security)
 }
 
+fn account_lifecycle_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
+        .get(
+            "/api/me/lifecycle",
+            handlers::account_lifecycle::get_summary,
+        )
+        .authenticated()
+        .get(
+            "/api/me/lifecycle/responsibilities",
+            handlers::account_lifecycle::assess_responsibilities,
+        )
+        .authenticated()
+        .route(
+            "/api/me/lifecycle/suspend",
+            post(handlers::account_lifecycle::suspend_account).layer(DefaultBodyLimit::max(512)),
+        )
+        .authenticated()
+        .route(
+            "/api/me/lifecycle/deletion",
+            post(handlers::account_lifecycle::request_deletion).layer(DefaultBodyLimit::max(1024)),
+        )
+        .authenticated()
+}
+
 fn replicated_browser_routes(builder: RouteBuilder) -> RouteBuilder {
     builder
         .get("/api/browser/account", browser_session::replicated_account)
@@ -179,6 +203,7 @@ fn attach_security_context(router: Router, security: &IamHttpSecurityContext) ->
         .layer(Extension(security.totp()))
         .layer(Extension(security.session_checkpoint()))
         .layer(Extension(security.reset_delivery()))
+        .layer(Extension(security.account_lifecycle()))
 }
 
 fn auth_routes(builder: RouteBuilder) -> RouteBuilder {
@@ -329,7 +354,9 @@ fn internal_routes(
     let claim = post(handlers::reset_delivery::claim).layer(DefaultBodyLimit::max(512));
     let complete = post(handlers::reset_delivery::complete).layer(DefaultBodyLimit::max(512));
     let checkpoint = post(session_checkpoint).layer(DefaultBodyLimit::max(256));
-    let (claim, complete, checkpoint) = if let Some(peers) = peers {
+    let run_due = post(handlers::account_lifecycle::internal_run_due_erasures)
+        .layer(DefaultBodyLimit::max(256));
+    let (claim, complete, checkpoint, run_due) = if let Some(peers) = peers {
         (
             claim
                 .route_layer(middleware::from_fn(mtls_only_guard))
@@ -340,14 +367,18 @@ fn internal_routes(
             checkpoint
                 .route_layer(middleware::from_fn(mtls_only_guard))
                 .route_layer(peer_guard(&peers.ext_authz)),
+            run_due
+                .route_layer(middleware::from_fn(mtls_only_guard))
+                .route_layer(peer_guard(&peers.erasure)),
         )
     } else {
-        (claim, complete, checkpoint)
+        (claim, complete, checkpoint, run_due)
     };
     let builder = builder
         .route(RESET_DELIVERY_CLAIM_PATH, claim)
         .route(RESET_DELIVERY_COMPLETE_PATH, complete)
-        .route("/internal/auth/session-liveness/checkpoint", checkpoint);
+        .route("/internal/auth/session-liveness/checkpoint", checkpoint)
+        .route("/internal/account-lifecycle/v1/erasure/run-due", run_due);
     match fallback {
         Some(lane) => {
             let route = post(handlers::session_fallback::browser_fallback)
@@ -449,6 +480,7 @@ mod internal_route_guard_tests {
             ext_authz: vec!["ext-authz".into()],
             telegraph: vec!["telegraph-service".into()],
             provider_token: Vec::new(),
+            erasure: Vec::new(),
         };
         let guarded = provider_token_routes(
             internal_routes(

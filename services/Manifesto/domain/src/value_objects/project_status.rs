@@ -42,6 +42,23 @@ impl ProjectStatus {
         }
     }
 
+    /// Explicitly unarchive an archived project (`STORY-018`).
+    ///
+    /// Kept distinct from [`Self::transition_to`] so `/resume` cannot bypass
+    /// parent-organization and `archive_reason` checks.
+    ///
+    /// # Errors
+    /// Returns [`DomainError`] if the project is not currently archived.
+    pub fn unarchive(&self) -> Result<Self, DomainError> {
+        if *self == Self::Archived {
+            Ok(Self::Active)
+        } else {
+            Err(DomainError::business_rule_violation(
+                "Only archived projects can be unarchived",
+            ))
+        }
+    }
+
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -104,5 +121,16 @@ mod tests {
     fn test_same_status_allowed() {
         assert!(ProjectStatus::Draft.can_transition_to(&ProjectStatus::Draft));
         assert!(ProjectStatus::Active.can_transition_to(&ProjectStatus::Active));
+    }
+
+    #[test]
+    fn unarchive_is_distinct_from_resume_transition() {
+        assert!(!ProjectStatus::Archived.can_transition_to(&ProjectStatus::Active));
+        assert_eq!(
+            ProjectStatus::Archived.unarchive().expect("unarchive ok"),
+            ProjectStatus::Active
+        );
+        assert!(ProjectStatus::Suspended.unarchive().is_err());
+        assert!(ProjectStatus::Active.unarchive().is_err());
     }
 }

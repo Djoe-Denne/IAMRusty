@@ -1,9 +1,10 @@
 import { Button } from "@mui/material";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { AccountLifecyclePanel } from "../features/account-lifecycle/AccountLifecyclePanel";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
 import { PasswordChangeSettings } from "../features/account-settings/PasswordChangeSettings";
-import { browserChangePassword, passwordChangeError } from "../features/sign-in/browserClient";
+import { browserChangePassword, browserLifecycleRequest, passwordChangeError } from "../features/sign-in/browserClient";
 import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
 import { AddressConfirmation, ProfileAddresses, useAddressLink } from "../features/sign-in/ProfileAddresses";
 import { ProtectionNotice } from "../features/sign-in/ProtectionNotice";
@@ -18,6 +19,20 @@ export function AccountSettingsRoute() {
   const { link, dismiss } = useAddressLink();
   const [revision, setRevision] = useState(0);
   const { state, retry, saveState, saveProfile, resetSave, logoutState, signOut } = useBrowserAccount();
+  const bindingKeyId = state.kind === "verified" ? state.account.bindingKeyId : null;
+  const lifecycleTransport = useCallback(
+    (path: string, method: "GET" | "POST", signal: AbortSignal, body?: unknown) =>
+      bindingKeyId
+        ? browserLifecycleRequest(bindingKeyId, path, method, signal, body)
+        : Promise.resolve({ status: 0, value: undefined }),
+    [bindingKeyId],
+  );
+  const handleLifecycleSessionEnded = useCallback(
+    (mode: "suspended" | "pending_deletion") => {
+      void navigate(`/account/lifecycle-followup?mode=${mode}`, { replace: true });
+    },
+    [navigate],
+  );
 
   async function endSession() {
     if (await signOut()) await navigate("/", { replace: true, state: "confirmed-settings-logout" });
@@ -55,6 +70,10 @@ export function AccountSettingsRoute() {
               browserChangePassword(state.account.bindingKeyId, current, next, signal)}
           />
           <TotpSettings bindingKeyId={state.account.bindingKeyId} username={state.account.username} owner={state.account.id} />
+          <AccountLifecyclePanel
+            transport={lifecycleTransport}
+            onSessionEnded={handleLifecycleSessionEnded}
+          />
         </> : null}
       />
     </UiAppearanceSurface>

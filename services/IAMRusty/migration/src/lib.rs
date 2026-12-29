@@ -30,6 +30,7 @@ mod m20261218_000005_enterprise_signup;
 mod m20261219_000001_work_administration_closures;
 mod m20261221_000001_email_delivery;
 mod m20261224_000001_browser_step_up;
+mod m20261229_000001_account_lifecycle;
 
 pub struct Migrator;
 
@@ -67,6 +68,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261219_000001_work_administration_closures::Migration),
             Box::new(m20261221_000001_email_delivery::Migration),
             Box::new(m20261224_000001_browser_step_up::Migration),
+            Box::new(m20261229_000001_account_lifecycle::Migration),
         ]
     }
 }

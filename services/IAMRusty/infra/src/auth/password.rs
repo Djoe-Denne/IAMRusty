@@ -178,6 +178,15 @@ impl PasswordService {
         Ok(matches)
     }
 
+    /// Execute one Argon2id derivation to equalize response latency when an account
+    /// is missing, unverified, or not in the expected lifecycle state.
+    pub async fn equalize_missing_password_timing(&self, password: &str) {
+        let Some(salt) = salt() else {
+            return;
+        };
+        let _ = self.work(password, salt, self.policy.current).await;
+    }
+
     pub(super) fn needs_upgrade(&self, raw: &str) -> Result<bool> {
         Ok(self
             .policy

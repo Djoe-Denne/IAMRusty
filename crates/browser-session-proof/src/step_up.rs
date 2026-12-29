@@ -38,11 +38,13 @@ pub enum HighBlastRadiusAction {
     TransferProjectOwnership,
     /// Assigning or elevating an organization `Admin`/`Owner` role (`Hive`).
     ElevateOrganizationRole,
+    /// Suspending or requesting deletion of a user account (`IAMRusty`).
+    SuspendOrDeleteAccount,
 }
 
 impl HighBlastRadiusAction {
     /// Closed list of all protected high-blast-radius operations.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::DeleteOrArchiveOrganization,
         Self::OrganizationCustodyChange,
         Self::MakeProjectPublic,
@@ -52,6 +54,7 @@ impl HighBlastRadiusAction {
         Self::DeleteProject,
         Self::TransferProjectOwnership,
         Self::ElevateOrganizationRole,
+        Self::SuspendOrDeleteAccount,
     ];
 
     /// Stable machine identifier emitted in `403 step_up_required` payloads and telemetry.
@@ -67,6 +70,7 @@ impl HighBlastRadiusAction {
             Self::DeleteProject => "delete_project",
             Self::TransferProjectOwnership => "transfer_project_ownership",
             Self::ElevateOrganizationRole => "elevate_organization_role",
+            Self::SuspendOrDeleteAccount => "suspend_or_delete_account",
         }
     }
 }
@@ -201,7 +205,7 @@ mod tests {
     #[test]
     fn enforces_strict_sub_300s_step_up_across_all_six_high_blast_radius_actions() {
         let now = DateTime::from_timestamp(1_800_000_000, 0).expect("now");
-        assert_eq!(HighBlastRadiusAction::ALL.len(), 9);
+        assert_eq!(HighBlastRadiusAction::ALL.len(), 10);
         for action in HighBlastRadiusAction::ALL {
             assert_ne!(action.as_str(), "");
             // Missing timestamp fails closed.
