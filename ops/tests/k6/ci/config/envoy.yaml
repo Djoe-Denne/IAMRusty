@@ -106,7 +106,37 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/account-lifecycle/(challenge-code|reactivate|follow-up/(authenticate|cancel-deletion|cancel-transfer))$'}
+                            path: /iam/api/browser/account-lifecycle/challenge-code
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/reactivate
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/authenticate
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/cancel-deletion
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/cancel-transfer
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/close
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           request_headers_to_remove: [authorization, cookie, dpop]
@@ -273,6 +303,7 @@ static_resources:
                               base_path == "/iam/api/browser/account-lifecycle/follow-up/status"
                               or base_path == "/iam/api/browser/account-lifecycle/follow-up/cancel-deletion"
                               or base_path == "/iam/api/browser/account-lifecycle/follow-up/cancel-transfer"
+                              or base_path == "/iam/api/browser/account-lifecycle/follow-up/close"
                             local doomed = {}
                             for key, _ in pairs(headers) do
                               local lower = string.lower(key)

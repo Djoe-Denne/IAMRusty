@@ -744,11 +744,35 @@ pub(super) async fn apply_account_erasure(
     {
         project_ids.insert(col::<Uuid>(&row, "project_id")?);
     }
+    for row in txn
+        .query_all_raw(sql(
+            "SELECT project_id FROM public.list_archived_by_project_ids($1, $2)",
+            [user_id.into(), issuer.to_owned().into()],
+        ))
+        .await
+        .map_err(unavailable)?
+    {
+        project_ids.insert(col::<Uuid>(&row, "project_id")?);
+    }
     let now = Utc::now();
     for pid in project_ids {
         erase_project_contributions(&txn, pid, user_id, issuer, now).await?;
         erase_project_membership_and_transfers(&txn, pid, user_id, issuer, now).await?;
     }
+    // S-11.5 / S-13 GDPR retention: scrub published succession invitation outbox payloads
+    // (tagged `{"event_type":..., "data":{"nominee_user_id":...}}` envelope) immediately
+    // for the erased nominee and prune published invite payloads older than 24h.
+    txn.execute_raw(sql(
+        "DELETE FROM public.rustycog_outbox_events
+         WHERE status = 'published'
+           AND event_type = 'project_succession_transfer_invited'
+           AND (payload_json->'data'->>'nominee_user_id' = $1
+                OR payload_json->>'nominee_user_id' = $1
+                OR updated_at <= $2 - INTERVAL '24 hours')",
+        [user_id.to_string().into(), now.into()],
+    ))
+    .await
+    .map_err(unavailable)?;
     txn.commit().await.map_err(unavailable)?;
     Ok(())
 }

@@ -49,7 +49,7 @@ async fn actual_app_root_signals_and_joins_outbox_and_cleanup_during_primary_io(
                 .into_iter()
                 .map(owned_task::OwnedTask::new)
                 .collect();
-            let has_both = handles.len() == 2;
+            let has_all = handles.len() == 3;
             writer_barrier::wait_for_blocked(db.as_ref(), pid, 1).await;
             let signaled =
                 tokio::time::timeout(Duration::from_secs(5), app.stop_background_tasks()).await;
@@ -67,7 +67,10 @@ async fn actual_app_root_signals_and_joins_outbox_and_cleanup_during_primary_io(
             held.rollback()
                 .await
                 .expect("release fixture I/O barrier before assertions");
-            assert!(has_both, "root must retain BOTH outbox and cleanup handles");
+            assert!(
+                has_all,
+                "root must retain outbox, cleanup, and due-erasure sweep handles"
+            );
             assert!(
                 signaled.is_ok(),
                 "root cooperative stop must not block indefinitely"

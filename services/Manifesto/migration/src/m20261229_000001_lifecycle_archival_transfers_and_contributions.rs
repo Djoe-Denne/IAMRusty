@@ -195,6 +195,7 @@ const UP_SQL: &str = r"
     ALTER TABLE public.project_contribution_attachments FORCE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS project_contribution_attachments_select ON public.project_contribution_attachments;
     DROP POLICY IF EXISTS project_contribution_attachments_insert ON public.project_contribution_attachments;
+    DROP POLICY IF EXISTS project_contribution_attachments_update ON public.project_contribution_attachments;
     DROP POLICY IF EXISTS project_contribution_attachments_delete ON public.project_contribution_attachments;
 
     CREATE POLICY project_contribution_attachments_select ON public.project_contribution_attachments FOR SELECT
@@ -207,6 +208,14 @@ const UP_SQL: &str = r"
         );
 
     CREATE POLICY project_contribution_attachments_insert ON public.project_contribution_attachments FOR INSERT
+        WITH CHECK (
+            project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        );
+
+    CREATE POLICY project_contribution_attachments_update ON public.project_contribution_attachments FOR UPDATE
+        USING (
+            project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        )
         WITH CHECK (
             project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
         );
@@ -293,8 +302,30 @@ const UP_SQL: &str = r"
     $$;
     REVOKE ALL ON FUNCTION public.list_creator_project_ids(uuid) FROM PUBLIC;
 
+    CREATE OR REPLACE FUNCTION public.list_archived_by_project_ids(p_user_id uuid, p_issuer text)
+    RETURNS TABLE (project_id uuid)
+    LANGUAGE sql
+    SECURITY DEFINER
+    SET search_path = pg_catalog
+    AS $$
+        SELECT p.id
+        FROM public.projects p
+        WHERE p.archived_by_user_id = p_user_id
+          AND p.archived_by_issuer = p_issuer;
+    $$;
+    REVOKE ALL ON FUNCTION public.list_archived_by_project_ids(uuid, text) FROM PUBLIC;
+
     DO $$
     BEGIN
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manifesto_rls_lookup')
+            AND pg_has_role(current_user, 'manifesto_rls_lookup', 'USAGE')
+        THEN
+            GRANT USAGE ON SCHEMA public TO manifesto_rls_lookup;
+            GRANT SELECT (id, created_by, created_by_erased, archived_by_user_id, archived_by_issuer)
+                ON TABLE public.projects TO manifesto_rls_lookup;
+            ALTER FUNCTION public.list_creator_project_ids(uuid) OWNER TO manifesto_rls_lookup;
+            ALTER FUNCTION public.list_archived_by_project_ids(uuid, text) OWNER TO manifesto_rls_lookup;
+        END IF;
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manifesto_app') THEN
             GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
                 public.project_succession_transfers,
@@ -303,6 +334,7 @@ const UP_SQL: &str = r"
                 public.manifesto_private_material_authors
                 TO manifesto_app;
             GRANT EXECUTE ON FUNCTION public.list_creator_project_ids(uuid) TO manifesto_app;
+            GRANT EXECUTE ON FUNCTION public.list_archived_by_project_ids(uuid, text) TO manifesto_app;
         END IF;
     END
     $$;
@@ -317,7 +349,7 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
         Err(DbErr::Custom(
-            "Lifecycle archival, transfer, and contribution schema cannot be downgraded automatically"
+            "Lifecycle archival, transfer, and contribution schema requires an explicit retention decision and cannot be downgraded automatically"
                 .into(),
         ))
     }

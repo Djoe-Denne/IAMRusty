@@ -120,6 +120,7 @@ for (const profile of profiles) {
     await openSettings(page, profile.id);
     const panel = page.getByTestId("account-lifecycle-panel");
     await expect(panel).toBeVisible();
+    await button(page, "Préparer la suspension ou la suppression du compte").click();
     await expect(panel.getByRole("heading", { name: "Atelier Commun", exact: true })).toBeVisible();
     await expect(panel.getByText("Couvert par l’héritage d’organisation")).toBeVisible();
 

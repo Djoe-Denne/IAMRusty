@@ -652,3 +652,252 @@ async fn story_016_contributions_erasure_matrix_and_private_custody_purge() {
         assert!(row["author_user_id"].is_null());
     }
 }
+
+async fn connect_manifesto_app_rls_db(
+    admin_db: &sea_orm::DatabaseConnection,
+    base_url: &str,
+) -> (
+    rustycog::db::DbConnectionPool,
+    Arc<sea_orm::DatabaseConnection>,
+) {
+    use manifesto_migration::{Migrator, MigratorTrait, SchemaManager};
+
+    let cred = format!("rls_{}", Uuid::new_v4().simple());
+    admin_db
+        .execute_unprepared(&format!(
+            "DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manifesto_app') THEN
+                    CREATE ROLE manifesto_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+                END IF;
+                ALTER ROLE manifesto_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '{cred}';
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manifesto_rls_lookup') THEN
+                    CREATE ROLE manifesto_rls_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+                END IF;
+                ALTER ROLE manifesto_rls_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+            END $$;"
+        ))
+        .await
+        .expect("provision roles");
+    for name in [
+        "m20261226_000001_tenant_rls_policies",
+        "m20261229_000001_lifecycle_archival_transfers_and_contributions",
+    ] {
+        let m = Migrator::migrations()
+            .into_iter()
+            .find(|m| m.name() == name)
+            .expect("migration");
+        m.up(&SchemaManager::new(admin_db))
+            .await
+            .expect("apply RLS grants");
+    }
+    admin_db
+        .execute_unprepared(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.rustycog_outbox_events TO manifesto_app;",
+        )
+        .await
+        .expect("outbox grant");
+    let mut parsed = reqwest::Url::parse(base_url).expect("parse url");
+    parsed.set_username("manifesto_app").expect("user");
+    parsed.set_password(Some(&cred)).expect("pass");
+    let pool = rustycog::db::DbConnectionPool::new_from_url(parsed.as_str(), vec![])
+        .await
+        .expect("connect manifesto_app");
+    let conn = pool.get_write_connection();
+    (pool, conn)
+}
+
+async fn assert_manifesto_outbox_nominee_scrub(
+    db: &sea_orm::DatabaseConnection,
+    repo: &manifesto_infra::repository::account_lifecycle::PostgresProjectLifecycleRepository,
+    pid: Uuid,
+    nominee: Uuid,
+) {
+    use manifesto_domain::port::repository::account_lifecycle::ProjectLifecycleRepository;
+
+    db.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "UPDATE public.rustycog_outbox_events
+         SET status = 'published', updated_at = NOW()
+         WHERE event_type = 'project_succession_transfer_invited'"
+            .to_owned(),
+    ))
+    .await
+    .unwrap();
+    let pending_id = Uuid::new_v4();
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO public.rustycog_outbox_events
+            (id, event_id, event_type, aggregate_id, version, occurred_at,
+             payload_json, metadata_json, status, attempts, next_attempt_at, created_at, updated_at)
+         VALUES ($1, $2, 'project_succession_transfer_invited', $3, 1, NOW(),
+                 jsonb_build_object('event_type', 'project_succession_transfer_invited', 'data', jsonb_build_object('nominee_user_id', $4::text)),
+                 '{}'::jsonb, 'pending', 0, NOW(), NOW(), NOW())",
+        [
+            pending_id.into(),
+            Uuid::new_v4().into(),
+            pid.into(),
+            nominee.to_string().into(),
+        ],
+    ))
+    .await
+    .unwrap();
+    repo.apply_account_erasure(nominee, PLATFORM_ISSUER)
+        .await
+        .expect("manifesto_app erasure");
+    let pub_left: i64 = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT COUNT(*)::BIGINT AS cnt FROM public.rustycog_outbox_events
+             WHERE event_type = 'project_succession_transfer_invited' AND status = 'published'"
+                .to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "cnt")
+        .unwrap();
+    let pend_left: i64 = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT COUNT(*)::BIGINT AS cnt FROM public.rustycog_outbox_events WHERE id = $1",
+            [pending_id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "cnt")
+        .unwrap();
+    assert_eq!((pub_left, pend_left), (0, 1));
+}
+
+async fn assert_manifesto_archiver_erasure(
+    fixture: &common::ManifestoServerFixture,
+    app_repo: &manifesto_infra::repository::account_lifecycle::PostgresProjectLifecycleRepository,
+    org_id: Uuid,
+    pid: Uuid,
+    archiver: Uuid,
+) {
+    use manifesto_domain::port::repository::account_lifecycle::ProjectLifecycleRepository;
+
+    // S-14: private org project archived by non-member/non-creator org admin `archiver`.
+    fixture
+        .app()
+        .project_lifecycle()
+        .archive_organization_projects(org_id, archiver, PLATFORM_ISSUER)
+        .await
+        .unwrap();
+    app_repo
+        .apply_account_erasure(archiver, PLATFORM_ISSUER)
+        .await
+        .expect("erase archiver under manifesto_app NOBYPASSRLS");
+    let archived_by: Option<Uuid> = fixture
+        .db()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT archived_by_user_id FROM projects WHERE id = $1",
+            [pid.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "archived_by_user_id")
+        .unwrap();
+    assert!(
+        archived_by.is_none(),
+        "S-14: manifesto_app NOBYPASSRLS must scrub archived_by_user_id via list_archived_by_project_ids"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn manifesto_app_nobypassrls_erasure_scrubs_attachments_outbox_and_archived_by() {
+    use manifesto_infra::repository::account_lifecycle::PostgresProjectLifecycleRepository;
+
+    let (fixture, base, client, openfga, _) =
+        setup_with_peers(ManifestoOutboundOverrides::default())
+            .await
+            .expect("setup");
+    let db = fixture.db();
+    let database = fixture.database.as_ref().expect("database");
+    let (_pool, app_db) = connect_manifesto_app_rls_db(db.as_ref(), &database.database_url).await;
+    let app_repo = PostgresProjectLifecycleRepository::new(app_db, None);
+    let (alice, bob, archiver, org_id) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let proj = DbFixtures::project()
+        .organization(org_id, bob)
+        .protected(Uuid::new_v4())
+        .private()
+        .commit(db.clone())
+        .await
+        .unwrap();
+    let pid = proj.id();
+    DbFixtures::member()
+        .owner(pid, bob)
+        .commit(db.clone())
+        .await
+        .unwrap();
+    for (uid, perm) in [
+        (alice, Permission::Write),
+        (bob, Permission::Owner),
+        (bob, Permission::Read),
+    ] {
+        openfga
+            .allow(
+                platform_subject(uid),
+                perm,
+                ResourceRef::new("project", pid),
+            )
+            .await
+            .unwrap();
+    }
+    let draft: Value = client
+        .post(format!("{base}/api/projects/{pid}/contributions"))
+        .browser_session(browser_subject(alice))
+        .json(&json!({
+            "kind": "draft",
+            "co_author_user_ids": [bob],
+            "body": "Shared draft with attachment",
+            "attachments": [{
+                "file_name": "notes.txt",
+                "content_type": "text/plain",
+                "content_base64": STANDARD.encode(b"retained notes")
+            }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let att_id = Uuid::parse_str(draft["attachments"][0]["id"].as_str().unwrap()).unwrap();
+    let tr = client
+        .post(format!("{base}/api/projects/{pid}/succession-transfers"))
+        .browser_session(browser_subject(bob))
+        .json(&json!({
+            "nominee_user_id": alice,
+            "nominee_issuer": PLATFORM_ISSUER,
+            "nominee_email": "alice.nominee@example.test"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tr.status(), StatusCode::CREATED);
+    assert_manifesto_outbox_nominee_scrub(db.as_ref(), &app_repo, pid, alice).await;
+    let att_author: Option<Uuid> = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT author_user_id FROM project_contribution_attachments WHERE id = $1",
+            [att_id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "author_user_id")
+        .unwrap();
+    assert!(att_author.is_none(), "S-12: scrub retained attachment");
+    assert_manifesto_archiver_erasure(&fixture, &app_repo, org_id, pid, archiver).await;
+}

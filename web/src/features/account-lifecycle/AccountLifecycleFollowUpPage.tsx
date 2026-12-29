@@ -20,6 +20,7 @@ import {
   authenticateFollowUp,
   cancelFollowUpTransfer,
   cancelPendingDeletion,
+  closeFollowUp,
   fetchFollowUpStatus,
   reactivateSuspendedAccount,
   requestChallengeCode,
@@ -216,6 +217,22 @@ export function AccountLifecycleFollowUpPage() {
     });
   }
 
+  function handleCloseFollowUp() {
+    if (!session || busyRef.current) return;
+    const active = session;
+    setError(null);
+    setNotice(null);
+    void runRequest(async (signal) => {
+      try {
+        await closeFollowUp(active.followup_token, signal);
+      } catch {
+        // Best-effort server-side revocation; always clear local in-memory token.
+      } finally {
+        if (!signal.aborted) setSession(null);
+      }
+    });
+  }
+
   function handleCancelDeletion() {
     if (!session || busyRef.current) return;
     const active = session;
@@ -359,7 +376,7 @@ export function AccountLifecycleFollowUpPage() {
                     <ActionButton disabled={busy} onClick={handleCancelDeletion}>
                       Annuler la suppression
                     </ActionButton>
-                    <ActionButton emphasis="quiet" disabled={busy} onClick={() => { setSession(null); }}>
+                    <ActionButton emphasis="quiet" disabled={busy} onClick={handleCloseFollowUp}>
                       Fermer le suivi
                     </ActionButton>
                   </Stack>

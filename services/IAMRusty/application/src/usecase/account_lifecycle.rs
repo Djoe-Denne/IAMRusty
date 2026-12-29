@@ -263,6 +263,17 @@ impl AccountLifecycleUseCase {
         })
     }
 
+    /// Immediately revoke a follow-up token server-side when the user closes follow-up (`S-11.4`).
+    ///
+    /// # Errors
+    /// Returns [`AccountLifecycleError::Unavailable`] if IAM storage fails.
+    pub async fn close_followup(&self, token: &str) -> Result<(), AccountLifecycleError> {
+        self.store
+            .revoke_followup_token(token)
+            .await
+            .map_err(Into::into)
+    }
+
     /// Cancel pending deletion and restore active account state without undoing completed transfers/archives.
     ///
     /// # Errors
@@ -382,6 +393,7 @@ impl AccountLifecycleUseCase {
                 deferred_users.push(account.user_id);
             }
         }
+        let _ = self.store.purge_published_lifecycle_outbox(now).await;
         Ok(ErasureSweepReport {
             erased_users,
             deferred_users,
@@ -600,6 +612,13 @@ mod tests {
             }
         }
 
+        async fn revoke_followup_token(
+            &self,
+            _token: &str,
+        ) -> Result<(), AccountLifecycleStoreError> {
+            Ok(())
+        }
+
         async fn cancel_pending_deletion(
             &self,
             token: &str,
@@ -642,6 +661,13 @@ mod tests {
         ) -> Result<DateTime<Utc>, AccountLifecycleStoreError> {
             self.erased.lock().unwrap().push(user_id);
             Ok(Utc::now())
+        }
+
+        async fn purge_published_lifecycle_outbox(
+            &self,
+            _now: DateTime<Utc>,
+        ) -> Result<u64, AccountLifecycleStoreError> {
+            Ok(0)
         }
     }
 

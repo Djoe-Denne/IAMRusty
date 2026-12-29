@@ -477,6 +477,95 @@ async fn assert_followup_transfer_and_cancel(
 
 #[tokio::test]
 #[serial]
+async fn followup_close_immediately_revokes_token_and_sweep_purges_published_challenge_outbox() {
+    let h = setup_lifecycle_harness().await;
+    let db = fixture_writer(&h.fixture).expect("writer db");
+    let email = "dana.close@example.test";
+    let user = DbFixtures::create_user_with_email_password(&db, email, PASSWORD, Some("danaclose"))
+        .await
+        .expect("user");
+    let uid = user.id();
+    let del = admitted(
+        h.client
+            .post(format!("{}/api/me/lifecycle/deletion", h.base)),
+        uid,
+    )
+    .json(&json!({ "acknowledge_irreversible_effects": true }))
+    .send()
+    .await
+    .expect("request deletion");
+    assert_eq!(del.status(), StatusCode::OK);
+
+    let auth: Value = browser_origin(h.client.post(format!(
+        "{}/api/browser/account-lifecycle/follow-up/authenticate",
+        h.base
+    )))
+    .json(&json!({ "email": email, "password": PASSWORD }))
+    .send()
+    .await
+    .expect("followup auth")
+    .json()
+    .await
+    .expect("auth json");
+    let token = auth["followup_token"].as_str().expect("token");
+
+    // S-11.4: explicit follow-up close immediately revokes the token server-side.
+    let closed = browser_origin(h.client.post(format!(
+        "{}/api/browser/account-lifecycle/follow-up/close",
+        h.base
+    )))
+    .header("x-account-followup-token", token)
+    .json(&json!({}))
+    .send()
+    .await
+    .expect("close followup");
+    assert_eq!(closed.status(), StatusCode::NO_CONTENT);
+
+    let after_close = browser_origin(h.client.get(format!(
+        "{}/api/browser/account-lifecycle/follow-up/status",
+        h.base
+    )))
+    .header("x-account-followup-token", token)
+    .send()
+    .await
+    .expect("status after close");
+    assert_eq!(after_close.status(), StatusCode::UNAUTHORIZED);
+
+    // S-11.5: sweep purges published challenge outbox payloads older than 24 hours.
+    let old_outbox_id = Uuid::new_v4();
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO public.rustycog_outbox_events
+            (id, event_id, event_type, aggregate_id, version, occurred_at,
+             payload_json, metadata_json, status, attempts, next_attempt_at, created_at, updated_at)
+         VALUES ($1, $2, 'account_lifecycle_challenge_requested', $3, 2, NOW() - INTERVAL '48 hours',
+                 '{}'::jsonb, '{}'::jsonb, 'published', 1, NOW(), NOW() - INTERVAL '48 hours', NOW() - INTERVAL '48 hours')",
+        [old_outbox_id.into(), Uuid::new_v4().into(), uid.into()],
+    ))
+    .await
+    .expect("seed old published challenge outbox");
+    let _ = h
+        .app
+        .account_lifecycle()
+        .run_due_erasures(Utc::now())
+        .await
+        .expect("sweep");
+    let remaining: i64 = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT COUNT(*)::BIGINT AS cnt FROM public.rustycog_outbox_events WHERE id = $1",
+            [old_outbox_id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "cnt")
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+#[serial]
 async fn passwordless_pending_deletion_followup_token_isolation_and_cancel() {
     let h = setup_lifecycle_harness().await;
     let db = fixture_writer(&h.fixture).expect("writer db");

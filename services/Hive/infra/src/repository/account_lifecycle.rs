@@ -1037,6 +1037,20 @@ impl OrganizationLifecycleRepository for PostgresOrganizationLifecycleRepository
         for org_id in org_ids {
             erase_single_organization_user(&txn, org_id, user_id, issuer, now).await?;
         }
+        // S-11.5 / S-13 GDPR retention: scrub published succession invitation outbox payloads
+        // (tagged `{"event_type":..., "data":{"nominee_user_id":...}}` envelope) immediately
+        // for the erased nominee and prune published invite payloads older than 24h.
+        txn.execute_raw(sql(
+            "DELETE FROM public.rustycog_outbox_events
+             WHERE status = 'published'
+               AND event_type = 'organization_succession_transfer_invited'
+               AND (payload_json->'data'->>'nominee_user_id' = $1
+                    OR payload_json->>'nominee_user_id' = $1
+                    OR updated_at <= $2 - INTERVAL '24 hours')",
+            [user_id.to_string().into(), now.into()],
+        ))
+        .await
+        .map_err(unavailable)?;
         txn.commit().await.map_err(unavailable)?;
         self.notify_wake().await;
         Ok(())

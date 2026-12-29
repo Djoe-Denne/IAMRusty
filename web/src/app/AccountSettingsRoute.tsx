@@ -73,6 +73,7 @@ export function AccountSettingsRoute() {
           <AccountLifecyclePanel
             transport={lifecycleTransport}
             onSessionEnded={handleLifecycleSessionEnded}
+            defaultExpanded={typeof window !== "undefined" && window.location.hash === "#lifecycle"}
           />
         </> : null}
       />

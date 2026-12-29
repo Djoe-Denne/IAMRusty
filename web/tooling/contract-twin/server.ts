@@ -1731,6 +1731,13 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         });
         return true;
       }
+      if (pathname === "/iam/api/browser/account-lifecycle/follow-up/close" && method === "POST") {
+        if (tokenHeader) state.lifecycle.followupTokens.delete(tokenHeader);
+        recordAndSend(res, {
+          method, path: pathname, status: 204,
+        });
+        return true;
+      }
       if (pathname === "/iam/api/browser/account-lifecycle/follow-up/cancel-deletion" && method === "POST") {
         const { value } = await readJsonBody(req);
         const st = state.lifecycle.getAccountState(accountId);

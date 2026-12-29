@@ -738,6 +738,23 @@ impl AccountLifecycleStore for PostgresAccountLifecycleStore {
         })
     }
 
+    async fn revoke_followup_token(&self, token: &str) -> Result<(), AccountLifecycleStoreError> {
+        let trimmed = token.trim();
+        if trimmed.len() < 32 {
+            return Ok(());
+        }
+        self.writer
+            .execute_raw(stmt(
+                "UPDATE public.iam_deletion_followup_tokens
+                 SET revoked_at = NOW()
+                 WHERE token_digest = $1 AND revoked_at IS NULL",
+                vec![sha256_hex(trimmed).into()],
+            ))
+            .await
+            .map_err(unavailable)?;
+        Ok(())
+    }
+
     async fn cancel_pending_deletion(
         &self,
         token: &str,
@@ -800,14 +817,17 @@ impl AccountLifecycleStore for PostgresAccountLifecycleStore {
                  SELECT id FROM public.users
                  WHERE lifecycle_status = 'pending_deletion'
                    AND erasure_due_at <= $1
-                   AND (erasure_next_attempt_at IS NULL OR erasure_next_attempt_at <= $1)
-                   AND (erasure_claimed_at IS NULL OR erasure_claimed_at <= $1 - INTERVAL '5 minutes')
+                   AND (
+                       (erasure_next_attempt_at IS NULL
+                        AND (erasure_claimed_at IS NULL OR erasure_claimed_at <= $1 - INTERVAL '5 minutes'))
+                       OR erasure_next_attempt_at <= $1
+                   )
                  ORDER BY erasure_due_at ASC
                  LIMIT $2
                  FOR UPDATE SKIP LOCKED
              )
              UPDATE public.users u
-             SET erasure_claimed_at = $1
+             SET erasure_claimed_at = $1, erasure_next_attempt_at = NULL
              FROM claimed
              WHERE u.id = claimed.id
              RETURNING u.id, u.erasure_due_at",
@@ -834,7 +854,8 @@ impl AccountLifecycleStore for PostgresAccountLifecycleStore {
         self.writer
             .execute_raw(stmt(
                 "UPDATE public.users
-                 SET erasure_claimed_at = NULL, erasure_next_attempt_at = $2
+                 SET erasure_claimed_at = COALESCE(erasure_claimed_at, NOW()),
+                     erasure_next_attempt_at = $2
                  WHERE id = $1 AND lifecycle_status = 'pending_deletion'",
                 vec![user_id.into(), next_attempt_at.into()],
             ))
@@ -863,6 +884,15 @@ impl AccountLifecycleStore for PostgresAccountLifecycleStore {
                 .await
                 .map_err(unavailable)?;
         }
+        // S-11.5 GDPR retention: scrub already-published PII-bearing challenge outbox rows for this user.
+        tx.execute_raw(stmt(
+            "DELETE FROM public.rustycog_outbox_events
+             WHERE aggregate_id = $1 AND status = 'published'
+               AND event_type = 'account_lifecycle_challenge_requested'",
+            vec![user_id.into()],
+        ))
+        .await
+        .map_err(unavailable)?;
         tx.execute_raw(stmt(
             "UPDATE public.users
              SET username = NULL, avatar_url = NULL, password_hash = NULL,
@@ -883,5 +913,38 @@ impl AccountLifecycleStore for PostgresAccountLifecycleStore {
             .map_err(|_| AccountLifecycleStoreError::Unavailable)?;
         tx.commit().await.map_err(unavailable)?;
         Ok(now)
+    }
+
+    async fn purge_published_lifecycle_outbox(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<u64, AccountLifecycleStoreError> {
+        let cutoff = now - Duration::hours(24);
+        let res = self
+            .writer
+            .execute_raw(stmt(
+                "DELETE FROM public.rustycog_outbox_events
+                 WHERE status = 'published'
+                   AND event_type = 'account_lifecycle_challenge_requested'
+                   AND updated_at <= $1",
+                vec![cutoff.into()],
+            ))
+            .await
+            .map_err(unavailable)?;
+        let _ = self
+            .writer
+            .execute_raw(stmt(
+                "DELETE FROM public.iam_lifecycle_challenges WHERE expires_at <= $1",
+                vec![cutoff.into()],
+            ))
+            .await;
+        let _ = self
+            .writer
+            .execute_raw(stmt(
+                "DELETE FROM public.iam_deletion_followup_tokens WHERE expires_at <= $1",
+                vec![cutoff.into()],
+            ))
+            .await;
+        Ok(res.rows_affected())
     }
 }

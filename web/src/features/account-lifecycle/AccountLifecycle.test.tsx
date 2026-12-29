@@ -178,7 +178,7 @@ describe("AccountLifecycle UI components", () => {
         root.render(
           <MemoryRouter>
             <UiAppearanceProvider>
-              <AccountLifecyclePanel transport={transport} onSessionEnded={vi.fn()} />
+              <AccountLifecyclePanel transport={transport} onSessionEnded={vi.fn()} defaultExpanded />
             </UiAppearanceProvider>
           </MemoryRouter>,
         );
@@ -374,7 +374,7 @@ describe("AccountLifecycle UI components", () => {
         root.render(
           <MemoryRouter>
             <UiAppearanceProvider>
-              <AccountLifecyclePanel transport={transport} onSessionEnded={vi.fn()} />
+              <AccountLifecyclePanel transport={transport} onSessionEnded={vi.fn()} defaultExpanded />
             </UiAppearanceProvider>
           </MemoryRouter>,
         );
@@ -467,6 +467,75 @@ describe("AccountLifecycle UI components", () => {
       const incBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.trim() === "Incorporer au projet");
       await flush(() => { incBtn?.click(); });
       expect(calls).toContain(`POST /manifesto/api/projects/${PROJ_A}/contributions/${PROJ_B}/incorporate`);
+    } finally {
+      await flush(() => { root.unmount(); });
+      host.remove();
+    }
+  });
+
+  it("defers lifecycle network probes until expanded and revokes follow-up tokens on close (S-11.4)", async () => {
+    const transport = vi.fn<LifecycleTransport>(() => Promise.resolve({ status: 200, value: {} }));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/follow-up/authenticate")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          followup_token: "T".repeat(48),
+          expires_at: "2027-01-01T00:00:00Z",
+          status: "pending_deletion",
+          deletion_requested_at: "2026-12-29T12:00:00Z",
+          erasure_due_at: "2027-01-28T12:00:00Z",
+          pending_transfers: [],
+          transfers_complete: true,
+        }), { status: 200, headers: { "content-type": "application/json" } }));
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+    try {
+      await flush(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/account/lifecycle-followup?mode=pending_deletion"]}>
+            <UiAppearanceProvider>
+              <AccountLifecyclePanel transport={transport} onSessionEnded={vi.fn()} />
+              <AccountLifecycleFollowUpPage />
+            </UiAppearanceProvider>
+          </MemoryRouter>,
+        );
+      });
+      // Collapsed by default: zero background DPoP requests on /account/settings mount.
+      expect(transport).not.toHaveBeenCalled();
+
+      const emailInput = host.querySelector('input[type="email"]');
+      const pwdInput = host.querySelector('input[type="password"]');
+      const form = host.querySelector("form");
+      expect(emailInput).toBeTruthy();
+      expect(pwdInput).toBeTruthy();
+      if (emailInput instanceof HTMLInputElement && pwdInput instanceof HTMLInputElement && form) {
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        const setter: unknown = desc ? Reflect.get(desc, "set") : undefined;
+        await flush(() => {
+          if (typeof setter === "function") Reflect.apply(setter, emailInput, ["claire@example.invalid"]);
+          emailInput.dispatchEvent(new Event("input", { bubbles: true }));
+          if (typeof setter === "function") Reflect.apply(setter, pwdInput, ["Secret-Pass-123!"]);
+          pwdInput.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await flush(() => {
+          form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        });
+      }
+      const closeBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.trim() === "Fermer le suivi");
+      expect(closeBtn).toBeTruthy();
+      await flush(() => { closeBtn?.click(); });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/iam/api/browser/account-lifecycle/follow-up/close",
+        expect.objectContaining({
+          method: "POST",
+          credentials: "omit",
+        }),
+      );
     } finally {
       await flush(() => { root.unmount(); });
       host.remove();

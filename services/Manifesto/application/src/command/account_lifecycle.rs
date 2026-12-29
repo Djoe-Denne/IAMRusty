@@ -691,7 +691,7 @@ pub fn decode_attachment_payloads(
     if items.len() > MAX_CONTRIBUTION_ATTACHMENTS {
         return Err("Too many attachments (maximum 10)");
     }
-    let mut out = Vec::with_capacity(items.len());
+    let mut out = Vec::new();
     let mut total_bytes = 0usize;
     for item in items {
         let name = item.file_name.trim();

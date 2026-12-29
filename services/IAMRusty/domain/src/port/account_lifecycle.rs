@@ -335,6 +335,8 @@ pub trait AccountLifecycleStore: Send + Sync {
         token: &str,
     ) -> Result<VerifiedFollowUpSession, AccountLifecycleStoreError>;
 
+    async fn revoke_followup_token(&self, token: &str) -> Result<(), AccountLifecycleStoreError>;
+
     async fn cancel_pending_deletion(
         &self,
         token: &str,
@@ -359,4 +361,9 @@ pub trait AccountLifecycleStore: Send + Sync {
         user_id: Uuid,
         issuer: &str,
     ) -> Result<DateTime<Utc>, AccountLifecycleStoreError>;
+
+    async fn purge_published_lifecycle_outbox(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<u64, AccountLifecycleStoreError>;
 }

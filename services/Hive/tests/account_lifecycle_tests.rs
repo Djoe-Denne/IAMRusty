@@ -356,6 +356,73 @@ async fn org_archive_fails_closed_on_cascade_outage_and_unarchive_keeps_projects
     assert_eq!(ujson["projects_reopened_automatically"], false);
 }
 
+async fn assert_hive_outbox_nominee_scrub(
+    h: &HiveLifecycleHarness,
+    db: &sea_orm::DatabaseConnection,
+    org_id: Uuid,
+    nominee: Uuid,
+) {
+    // S-13: mark real recorded invitation outbox row published and add a second pending row.
+    db.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "UPDATE public.rustycog_outbox_events
+         SET status = 'published', updated_at = NOW()
+         WHERE event_type = 'organization_succession_transfer_invited'"
+            .to_owned(),
+    ))
+    .await
+    .unwrap();
+    let pending_outbox_id = Uuid::new_v4();
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO public.rustycog_outbox_events
+            (id, event_id, event_type, aggregate_id, version, occurred_at,
+             payload_json, metadata_json, status, attempts, next_attempt_at, created_at, updated_at)
+         VALUES ($1, $2, 'organization_succession_transfer_invited', $3, 1, NOW(),
+                 jsonb_build_object('event_type', 'organization_succession_transfer_invited', 'data', jsonb_build_object('nominee_user_id', $4::text)),
+                 '{}'::jsonb, 'pending', 0, NOW(), NOW(), NOW())",
+        [
+            pending_outbox_id.into(),
+            Uuid::new_v4().into(),
+            org_id.into(),
+            nominee.to_string().into(),
+        ],
+    ))
+    .await
+    .unwrap();
+
+    h.app
+        .account_lifecycle()
+        .apply_account_erasure(nominee, PLATFORM_ISSUER)
+        .await
+        .expect("erase nominee");
+
+    let pub_left: i64 = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT COUNT(*)::BIGINT AS cnt FROM public.rustycog_outbox_events
+             WHERE event_type = 'organization_succession_transfer_invited' AND status = 'published'"
+                .to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "cnt")
+        .unwrap();
+    let pend_left: i64 = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT COUNT(*)::BIGINT AS cnt FROM public.rustycog_outbox_events WHERE id = $1",
+            [pending_outbox_id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "cnt")
+        .unwrap();
+    assert_eq!((pub_left, pend_left), (0, 1));
+}
+
 #[tokio::test]
 #[serial]
 async fn org_admin_transfer_accept_persists_created_at_and_erasure_scrubs_nominee_email() {
@@ -415,12 +482,7 @@ async fn org_admin_transfer_accept_persists_created_at_and_erasure_scrubs_nomine
         .expect("accept admin transfer");
     assert_eq!(accepted.status(), StatusCode::OK);
 
-    // Proves S-3 fix: nominee erasure scrubs nominee_email even on historical accepted transfers.
-    h.app
-        .account_lifecycle()
-        .apply_account_erasure(nominee, PLATFORM_ISSUER)
-        .await
-        .expect("erase nominee");
+    assert_hive_outbox_nominee_scrub(&h, db.as_ref(), org.id, nominee).await;
     let email_after = db
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,

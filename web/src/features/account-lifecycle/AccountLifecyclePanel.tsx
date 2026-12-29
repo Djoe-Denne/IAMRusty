@@ -39,6 +39,7 @@ type ServiceLoad<T> =
 export interface AccountLifecyclePanelProps {
   readonly transport: LifecycleTransport;
   readonly onSessionEnded: (nextMode: "suspended" | "pending_deletion") => void;
+  readonly defaultExpanded?: boolean;
 }
 
 const PROJECT_STATUS_LABELS: Record<string, string> = {
@@ -80,7 +81,9 @@ function candidateOptions(candidates: readonly SuccessionCandidate[]) {
 export function AccountLifecyclePanel({
   transport,
   onSessionEnded,
+  defaultExpanded = false,
 }: Readonly<AccountLifecyclePanelProps>) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [summary, setSummary] = useState<AccountLifecycleSummary | null>(null);
   const [hive, setHive] = useState<ServiceLoad<HiveResponsibilitiesReport>>({ kind: "loading" });
   const [manifesto, setManifesto] = useState<ServiceLoad<ManifestoResponsibilitiesReport>>({ kind: "loading" });
@@ -158,12 +161,12 @@ export function AccountLifecyclePanel({
   }, [transport]);
 
   useEffect(() => {
-    loadAll();
+    if (expanded) loadAll();
     return () => {
       abortRef.current?.abort();
       actionAbortRef.current?.abort();
     };
-  }, [loadAll]);
+  }, [expanded, loadAll]);
 
   const organizations = useMemo(() => (hive.kind === "ready" ? hive.data.organizations : []), [hive]);
   const projects = useMemo(() => (manifesto.kind === "ready" ? manifesto.data.projects : []), [manifesto]);
@@ -579,6 +582,29 @@ export function AccountLifecyclePanel({
               </Alert>
             )
           )}
+        </Stack>
+      </Paper>
+    );
+  }
+
+  if (!expanded) {
+    return (
+      <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }} data-testid="account-lifecycle-panel">
+        <Stack spacing={2}>
+          <Box>
+            <Typography variant="h5" component="h2">Cycle de vie du compte et responsabilités</Typography>
+            <Typography variant="body2" color="text.secondary">
+              Vérifiez vos responsabilités sur vos organisations et projets, gérez les relais en attente ou préparez une suspension ou une suppression de compte.
+            </Typography>
+          </Box>
+          <Box>
+            <ActionButton
+              emphasis="secondary"
+              onClick={() => { setExpanded(true); }}
+            >
+              Préparer la suspension ou la suppression du compte
+            </ActionButton>
+          </Box>
         </Stack>
       </Paper>
     );

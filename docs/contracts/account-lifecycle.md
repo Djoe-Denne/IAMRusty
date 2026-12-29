@@ -91,13 +91,14 @@ workspace scope of ongoing epic `STORY-019`.
 | `GET /iam/api/browser/account-lifecycle/follow-up/status` | `X-Account-Followup-Token` header only (`no-store`, rejects `Cookie`/`Authorization`/`DPoP`) | Returns current `pending_deletion` metadata and live pending transfers from `Hive` and `Manifesto` (bounded <= 3 s timeout within `browser_session::boundary`'s 5 s budget). |
 | `POST /iam/api/browser/account-lifecycle/follow-up/cancel-deletion` | `X-Account-Followup-Token` header only (`no-store`, rejects `Cookie`/`Authorization`/`DPoP`) | Transitions `pending_deletion -> active`, revokes follow-up tokens, emits `UserDeletionCancelled`. Does not undo completed transfers or archives or auto-cancel pending transfer invitations. |
 | `POST /iam/api/browser/account-lifecycle/follow-up/cancel-transfer` | `X-Account-Followup-Token` header only (`no-store`, rejects `Cookie`/`Authorization`/`DPoP`) | Accepts `{ scope: "organization" | "project", resource_id, transfer_id }`. Delegates to owning service to cancel a still-pending transfer without unarchiving the resource (`409` if already effective). |
+| `POST /iam/api/browser/account-lifecycle/follow-up/close` | `X-Account-Followup-Token` header only (`no-store`, rejects `Cookie`/`Authorization`/`DPoP`) | Immediately revokes the active follow-up token server-side (`204 No Content`, idempotent) when the user closes the limited follow-up panel (`S-11.4`). |
 
 All ordinary authentication and recovery entry points (`/iam/api/browser/password`,
 GitHub OAuth, Enterprise SSO, `/iam/api/browser/mfa`, `/iam/api/browser/renew`,
 and `/iam/api/auth/password/reset-{request,validate,confirm}`) enforce
 `users.lifecycle_status == 'active'` fail-closed, returning uniform
 non-disclosing refusals for `pending_deletion` and `erased` accounts and zero
-session cookies. Envoy disables `ext_authz` only on the 6
+session cookies. Envoy disables `ext_authz` only on the 7
 `/iam/api/browser/account-lifecycle/*` paths with `request_headers_to_remove:
 [authorization, cookie, dpop]` and strips `x-account-followup-token` on all
 other routes.
@@ -284,3 +285,30 @@ outbox (consumed asynchronously by `Telegraph`), and commits IAM PII erasure
 | `OAuthConnect` | Explicit no-impact | Stateless federated OAuth/OIDC protocol connector with no persistent user accounts. |
 | `WorkConnect` | Explicit no-impact | Organization-owned external directory/SCIM sync bridge with no oodhive human account lifecycle storage. |
 | `apparatus-operator` | Explicit no-impact | Kubernetes plugin reconciler operating on project bindings with no human account data. |
+
+## 6. RLS hardening & GDPR outbox retention (`S-11.2`, `S-11.5`)
+
+- **Canonical RLS mirror & `manifesto_rls_lookup` (`S-11.2`):** All 5 new tenant
+  tables (`organization_succession_transfers`, `project_succession_transfers`,
+  `project_contributions`, `project_contribution_attachments`,
+  `manifesto_private_material_authors`) are mirrored in
+  `ops/deploy/security/postgres-rls-roles.sql` and continuously audited by
+  `ops/ci/tenant_vault_proof.py`. A dedicated non-login role
+  `manifesto_rls_lookup` (`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS`,
+  column-level `SELECT` only on non-content scoping columns of `public.projects`)
+  owns the narrow `SECURITY DEFINER` ID-only helpers
+  `public.list_creator_project_ids(uuid)` and
+  `public.list_organization_project_owners(uuid, integer)` so `FORCE ROW LEVEL
+  SECURITY` never hides private org projects whose creator was erased while
+  `manifesto_app` and `manifesto_migrator` remain strictly `NOBYPASSRLS`.
+- **GDPR outbox retention (`S-11.5`):**
+  - `IAMRusty`: `finalize_erasure` immediately deletes already-`published`
+    `account_lifecycle_challenge_requested` outbox rows for the erased user;
+    every due-erasure sweep cycle purges published challenge outbox rows and
+    expired rows in `iam_lifecycle_challenges` / `iam_deletion_followup_tokens`
+    older than 24 hours.
+  - `Hive` & `Manifesto`: `apply_account_erasure` immediately deletes
+    already-`published` `organization_succession_transfer_invited` /
+    `project_succession_transfer_invited` outbox rows matching the erased
+    nominee or older than 24 hours so `nominee_email` never lingers in
+    published outbox history.

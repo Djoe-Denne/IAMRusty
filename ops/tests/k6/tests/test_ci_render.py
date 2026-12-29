@@ -296,6 +296,7 @@ class CiRenderTests(unittest.TestCase):
             ("GET", "/iam/api/browser/account"),
             ("POST", password_change),
             ("POST", "/iam/api/me/email-verification/request"),
+            ("POST", "/iam/api/me/lifecycle/suspend"),
             ("POST", "/iam/api/me/totp/enrollment"),
             ("DELETE", "/iam/api/me/totp/enrollment/00000000-0000-4000-8000-000000000001"),
         ]

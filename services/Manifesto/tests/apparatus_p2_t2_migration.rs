@@ -156,6 +156,9 @@ fn t2_initial_schema_declares_cleanup_jobs_with_registered_control_migrations() 
             std::ffi::OsString::from("m20261226_000001_tenant_rls_policies.rs"),
             std::ffi::OsString::from("m20261228_000001_harden_project_owner_scope.rs"),
             std::ffi::OsString::from("m20261228_000002_projects_name_trgm_index.rs"),
+            std::ffi::OsString::from(
+                "m20261229_000001_lifecycle_archival_transfers_and_contributions.rs"
+            ),
         ]
     );
 }

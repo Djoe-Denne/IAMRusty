@@ -178,6 +178,20 @@ export async function fetchFollowUpStatus(
   return code ? { ok: false, status, code } : { ok: false, status };
 }
 
+export async function closeFollowUp(
+  token: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const { status } = await callAnonymousLifecycle(
+    "/iam/api/browser/account-lifecycle/follow-up/close",
+    "POST",
+    signal,
+    {},
+    token,
+  );
+  return status === 204 || status === 200;
+}
+
 export async function cancelPendingDeletion(
   token: string,
   signal: AbortSignal,

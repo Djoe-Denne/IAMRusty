@@ -205,6 +205,10 @@ fn attach_account_lifecycle_browser_routes(router: Router<AppState>) -> Router<A
             "/api/browser/account-lifecycle/follow-up/cancel-transfer",
             any(crate::handlers::account_lifecycle::browser_followup_cancel_transfer),
         )
+        .route(
+            "/api/browser/account-lifecycle/follow-up/close",
+            any(crate::handlers::account_lifecycle::browser_followup_close),
+        )
 }
 
 pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Router {

@@ -539,3 +539,28 @@ pub async fn browser_followup_cancel_transfer(
         Err(err) => map_error(err),
     }
 }
+
+/// `POST /api/browser/account-lifecycle/follow-up/close` (`S-11.4`)
+pub async fn browser_followup_close(
+    Extension(lifecycle): Extension<Option<Arc<AccountLifecycleUseCase>>>,
+    Extension(browser): Extension<Option<Arc<BrowserHttpContext>>>,
+    request: Request,
+) -> Response {
+    let (headers, _): (HeaderMap, EmptyObject) =
+        match parse_browser_lifecycle_request(browser.as_ref(), request).await {
+            Ok(pair) => pair,
+            Err(resp) => return *resp,
+        };
+    let token = match extract_followup_token(&headers) {
+        Ok(token) => token,
+        Err(resp) => return *resp,
+    };
+    let uc = match require_usecase(lifecycle) {
+        Ok(uc) => uc,
+        Err(resp) => return *resp,
+    };
+    match uc.close_followup(&token).await {
+        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
+        Err(err) => map_error(err),
+    }
+}
