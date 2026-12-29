@@ -1414,4 +1414,113 @@ describe("AccountLifecycle UI components", () => {
       host.remove();
     }
   });
+
+  it("exercises AccountLifecycleFollowUpPage failure, network-error, and close branches", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+    try {
+      await flush(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/account/lifecycle-followup?mode=followup"]}>
+            <UiAppearanceProvider>
+              <AccountLifecycleFollowUpPage />
+            </UiAppearanceProvider>
+          </MemoryRouter>,
+        );
+      });
+      const setField = (el: HTMLInputElement | null, val: string) => {
+        if (!el) return;
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        const setter: unknown = desc ? Reflect.get(desc, "set") : undefined;
+        if (typeof setter === "function") Reflect.apply(setter, el, [val]);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      const emailInput = host.querySelector<HTMLInputElement>('input[type="email"]');
+      const pwdInput = host.querySelector<HTMLInputElement>('input[type="password"]');
+      await flush(() => {
+        setField(emailInput, "alice@example.invalid");
+        setField(pwdInput, "SecretPass#2026");
+      });
+
+      // 1) Reactivate rejected (401), then switch to follow-up mode: 401 and network failure.
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 401 }));
+      const form = host.querySelector("form");
+      await flush(() => { form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(host.textContent).toContain("Vérification refusée");
+
+      const followUpTab = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Suivre une suppression en cours"));
+      await flush(() => { followUpTab?.click(); });
+      await flush(() => { setField(pwdInput, "SecretPass#2026"); });
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 401 }));
+      await flush(() => { form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(host.textContent).toContain("Accès au suivi refusé");
+
+      await flush(() => { setField(pwdInput, "SecretPass#2026"); });
+      fetchMock.mockRejectedValueOnce(new Error("offline"));
+      await flush(() => { form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(host.textContent).toContain("momentanément indisponible");
+
+      // 2) Authenticate succeeds -> cancel-transfer 409 / 500 / throw, cancel-deletion 500 / throw, refresh 401, close throw.
+      await flush(() => { setField(pwdInput, "SecretPass#2026"); });
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+        followup_token: "followup-tok-1234567890",
+        expires_at: "2027-01-01T00:00:00Z",
+        status: "pending_deletion",
+        deletion_requested_at: "2026-12-29T10:00:00Z",
+        erasure_due_at: "2027-01-28T10:00:00Z",
+        pending_transfers: [{
+          transfer_id: PROJ_B,
+          scope: "project",
+          resource_id: PROJ_A,
+          resource_name: "Projet Suivi",
+          nominee_user_id: NOMINEE_ID,
+          nominee_issuer: "https://iam.test",
+          status: "pending",
+          expires_at: "2027-01-12T10:00:00Z",
+        }],
+        transfers_complete: false,
+      }), { status: 200, headers: { "content-type": "application/json" } }));
+      await flush(() => { form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      expect(host.textContent).toContain("Projet Suivi");
+
+      const cancelTr = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Annuler ce transfert"));
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 409 }));
+      await flush(() => { cancelTr()?.click(); });
+      expect(host.textContent).toContain("déjà été accepté");
+
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 500 }));
+      await flush(() => { cancelTr()?.click(); });
+      expect(host.textContent).toContain("Impossible d’annuler ce transfert");
+
+      fetchMock.mockRejectedValueOnce(new Error("net"));
+      await flush(() => { cancelTr()?.click(); });
+      expect(host.textContent).toContain("Erreur lors de l’annulation");
+
+      const cancelDel = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Annuler la suppression"));
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 500 }));
+      await flush(() => { cancelDel()?.click(); });
+      expect(host.textContent).toContain("Impossible d’annuler la suppression");
+
+      fetchMock.mockRejectedValueOnce(new Error("net"));
+      await flush(() => { cancelDel()?.click(); });
+      expect(host.textContent).toContain("momentanément indisponible");
+
+      const refreshBtn = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Actualiser le suivi"));
+      fetchMock.mockRejectedValueOnce(new Error("net"));
+      await flush(() => { refreshBtn()?.click(); });
+      expect(host.textContent).toContain("Impossible d’actualiser le suivi");
+
+      const closeBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Fermer le suivi"));
+      fetchMock.mockRejectedValueOnce(new Error("net"));
+      await flush(() => { closeBtn?.click(); });
+      expect(host.textContent).not.toContain("Projet Suivi");
+    } finally {
+      vi.unstubAllGlobals();
+      await flush(() => { root.unmount(); });
+      host.remove();
+    }
+  });
 });

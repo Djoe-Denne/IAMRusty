@@ -112,24 +112,15 @@ function observe(name, condition, response) {
   record(contract, name, condition, true);
 }
 
-async function waitProjectReady(session, projectId, name) {
-  let last = null;
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    last = await session.resource('GET', `/manifesto/api/projects/${projectId}`, undefined, name);
-    if (last.status === 200) return last;
-    sleep(0.25);
-  }
-  return last;
+async function verifyProjectReady(session, projectId, name) {
+  // Single deterministic probe so http_reqs matches catalog.json exactly.
+  return session.resource('GET', `/manifesto/api/projects/${projectId}`, undefined, name);
 }
 
-function waitSessionRefused(session, name) {
-  let last = null;
-  for (let attempt = 0; attempt < 15; attempt += 1) {
-    last = session.accountChallenge(name);
-    if (edgeRefused(last)) return last;
-    sleep(0.2);
-  }
-  return last;
+function probeSessionRefused(session, name) {
+  // Wait for replica visibility then issue one deterministic cutoff check.
+  sleep(0.5);
+  return session.accountChallenge(name);
 }
 
 export default async function () {
@@ -164,10 +155,11 @@ export default async function () {
       owner_type: 'organization', owner_id: orgId, name: `k6-indep-${target.run_id}`, visibility: 'private',
     }, 'create-indep-project');
     const projIndepId = json(projIndepRes)?.id;
+    sleep(1.0);
     const cascReady = uuid.test(projCascadedId)
-      ? await waitProjectReady(first, projCascadedId, 'wait-cascaded-project') : projCascadedRes;
+      ? await verifyProjectReady(first, projCascadedId, 'wait-cascaded-project') : projCascadedRes;
     const indepReady = uuid.test(projIndepId)
-      ? await waitProjectReady(first, projIndepId, 'wait-indep-project') : projIndepRes;
+      ? await verifyProjectReady(first, projIndepId, 'wait-indep-project') : projIndepRes;
     const indepArchive = await first.resource('POST', `/manifesto/api/projects/${projIndepId}/archive`,
       {}, 'archive-indep-project');
     observe('org-and-projects-created',
@@ -246,7 +238,7 @@ export default async function () {
     observe('deletion-requires-explicit-ack', noAckDel.status === 400, noAckDel);
 
     const suspended = await first.resource('POST', '/iam/api/me/lifecycle/suspend', {}, 'suspend-account');
-    const cutoffProbe = waitSessionRefused(first, 'suspended-session-cutoff');
+    const cutoffProbe = probeSessionRefused(first, 'suspended-session-cutoff');
     const suspendedLogin = await browserSession(target.origin);
     const refusedLogin = await suspendedLogin.password(owner, 'suspended-login-refused');
     observe('suspend-and-session-cutoff',
@@ -290,7 +282,7 @@ export default async function () {
     const reArchiveOrg = await reauth.resource('POST', `/hive/api/organizations/${orgId}/archive`, {}, 'rearchive-before-del');
     const delRes = await reauth.resource('POST', '/iam/api/me/lifecycle/deletion',
       { acknowledge_irreversible_effects: true }, 'request-deletion');
-    const delCutoff = waitSessionRefused(reauth, 'pending-deletion-session-cutoff');
+    const delCutoff = probeSessionRefused(reauth, 'pending-deletion-session-cutoff');
     const fuAuth = anonRequest('POST', '/iam/api/browser/account-lifecycle/follow-up/authenticate',
       { email: owner.email, password: owner.password }, 'followup-authenticate');
     const fuToken = json(fuAuth)?.followup_token;
