@@ -496,3 +496,98 @@ async fn org_admin_transfer_accept_persists_created_at_and_erasure_scrubs_nomine
         .unwrap();
     assert!(email_after.is_none());
 }
+
+#[tokio::test]
+#[serial]
+async fn org_incoming_pending_lists_decline_and_directory_queries_work_end_to_end() {
+    use hive_domain::port::account_lifecycle::OrganizationLifecycleRepository as _;
+    use hive_infra::repository::account_lifecycle::PostgresOrganizationLifecycleRepository;
+
+    let h = setup_hive_lifecycle_harness().await;
+    let db = h.fixture.db();
+    let owner = Uuid::new_v4();
+    let nominee = Uuid::new_v4();
+    let org = DbFixtures::create_org(
+        db.as_ref(),
+        owner,
+        HashMap::from([
+            (owner.to_string(), "owner".to_owned()),
+            (nominee.to_string(), "admin".to_owned()),
+        ]),
+    )
+    .await
+    .expect("seed org");
+    h.openfga
+        .allow(
+            browser_subject(owner),
+            Permission::Admin,
+            ResourceRef::new("organization", org.id),
+        )
+        .await
+        .expect("grant admin");
+
+    let created = h
+        .client
+        .post(format!(
+            "{}/api/organizations/{}/succession-transfers",
+            h.base, org.id
+        ))
+        .browser_as(owner)
+        .json(&json!({
+            "nominee_user_id": nominee,
+            "nominee_issuer": PLATFORM_ISSUER,
+            "target_role": "owner"
+        }))
+        .send()
+        .await
+        .expect("create transfer");
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let tid = Uuid::parse_str(
+        created.json::<Value>().await.unwrap()["transfer_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let incoming: Value = h
+        .client
+        .get(format!("{}/api/me/succession-transfers", h.base))
+        .browser_as(nominee)
+        .send()
+        .await
+        .expect("incoming")
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(incoming["transfers"].as_array().unwrap().len(), 1);
+
+    let repo = PostgresOrganizationLifecycleRepository::new(db.clone(), None);
+    assert_eq!(
+        repo.list_pending_transfers_by_initiator(owner, PLATFORM_ISSUER)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!repo.is_organization_archived(org.id).await.unwrap());
+    let admins = repo.list_active_admins(org.id).await.unwrap();
+    assert!(admins.iter().any(|a| a.user_id == nominee));
+
+    let declined = h
+        .client
+        .post(format!("{}/api/succession-transfers/{tid}/decline", h.base))
+        .browser_as(nominee)
+        .send()
+        .await
+        .expect("decline");
+    assert_eq!(declined.status(), StatusCode::OK);
+
+    let decline_again = h
+        .client
+        .post(format!("{}/api/succession-transfers/{tid}/decline", h.base))
+        .browser_as(nominee)
+        .send()
+        .await
+        .expect("decline again");
+    assert_eq!(decline_again.status(), StatusCode::CONFLICT);
+}

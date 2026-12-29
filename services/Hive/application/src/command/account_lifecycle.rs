@@ -559,3 +559,292 @@ pub struct CreateOrgSuccessionTransferRequest {
     pub nominee_email: Option<String>,
     pub target_role: OrgTransferRole,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        map_lifecycle_error, AcceptOrgSuccessionTransferCommand, ArchiveOrganizationCommand,
+        AssessOrgResponsibilitiesCommand, CancelOrgSuccessionTransferCommand,
+        CreateOrgSuccessionTransferCommand, DeclineOrgSuccessionTransferCommand,
+        ListIncomingOrgTransfersCommand, ListOrgActiveAdminsCommand, OrgLifecycleCommandHandler,
+        OrgLifecycleErrorMapper, QueryOrgArchivedCommand, UnarchiveOrganizationCommand,
+    };
+    use crate::usecase::account_lifecycle::OrganizationLifecycleUseCase;
+    use async_trait::async_trait;
+    use chrono::{DateTime, Utc};
+    use hive_domain::port::account_lifecycle::{
+        CreateOrgSuccessionTransferInput, ManifestoOrgArchiveClient, OrgLifecycleError,
+        OrgPendingTransfer, OrgResponsibilityItem, OrgSuccessionCandidate, OrgTransferRole,
+        OrganizationLifecycleRepository,
+    };
+    use rustycog::command::{Command, CommandError, CommandErrorMapper, CommandHandler};
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    struct StubRepo;
+
+    #[async_trait]
+    impl OrganizationLifecycleRepository for StubRepo {
+        async fn assess_responsibilities(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<OrgResponsibilityItem>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn list_pending_transfers_by_initiator(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<OrgPendingTransfer>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn list_incoming_transfers_for_nominee(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<OrgPendingTransfer>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn organization_exists(&self, _: Uuid) -> Result<bool, OrgLifecycleError> {
+            Ok(true)
+        }
+        async fn archive_organization(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<DateTime<Utc>, OrgLifecycleError> {
+            Ok(Utc::now())
+        }
+        async fn unarchive_organization(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), OrgLifecycleError> {
+            Ok(())
+        }
+        async fn create_succession_transfer(
+            &self,
+            _: CreateOrgSuccessionTransferInput,
+        ) -> Result<OrgPendingTransfer, OrgLifecycleError> {
+            Err(OrgLifecycleError::NotFound)
+        }
+        async fn cancel_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<(), OrgLifecycleError> {
+            Ok(())
+        }
+        async fn accept_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<OrgPendingTransfer, OrgLifecycleError> {
+            Err(OrgLifecycleError::NotFound)
+        }
+        async fn decline_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), OrgLifecycleError> {
+            Ok(())
+        }
+        async fn apply_account_erasure(&self, _: Uuid, _: &str) -> Result<(), OrgLifecycleError> {
+            Ok(())
+        }
+        async fn is_organization_archived(&self, _: Uuid) -> Result<bool, OrgLifecycleError> {
+            Ok(true)
+        }
+        async fn list_active_admins(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<OrgSuccessionCandidate>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct StubCascade;
+
+    #[async_trait]
+    impl ManifestoOrgArchiveClient for StubCascade {
+        async fn archive_organization_projects(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<Uuid>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn maps_all_lifecycle_errors_and_rejects_invalid_commands() {
+        assert!(matches!(
+            map_lifecycle_error(OrgLifecycleError::NotFound),
+            CommandError::Business { .. }
+        ));
+        assert!(matches!(
+            map_lifecycle_error(OrgLifecycleError::PermissionDenied),
+            CommandError::Authentication { .. }
+        ));
+        assert!(matches!(
+            map_lifecycle_error(OrgLifecycleError::InvalidInput("x".into())),
+            CommandError::Validation { .. }
+        ));
+        assert!(matches!(
+            map_lifecycle_error(OrgLifecycleError::TransferAlreadyEffective),
+            CommandError::Business { .. }
+        ));
+        assert!(matches!(
+            map_lifecycle_error(OrgLifecycleError::Conflict("x".into())),
+            CommandError::Business { .. }
+        ));
+        assert!(matches!(
+            map_lifecycle_error(OrgLifecycleError::CascadeUnavailable),
+            CommandError::Infrastructure { .. }
+        ));
+        assert!(matches!(
+            map_lifecycle_error(OrgLifecycleError::Unavailable),
+            CommandError::Infrastructure { .. }
+        ));
+        let mapped = OrgLifecycleErrorMapper.map_error(Box::new(std::io::Error::other("boom")));
+        assert!(matches!(mapped, CommandError::Infrastructure { .. }));
+
+        assert!(
+            AssessOrgResponsibilitiesCommand::new(Uuid::nil(), "https://iam".into())
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ListIncomingOrgTransfersCommand::new(Uuid::nil(), "https://iam".into())
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ArchiveOrganizationCommand::new(Uuid::nil(), Uuid::new_v4(), "https://iam".into())
+                .validate()
+                .is_err()
+        );
+        assert!(UnarchiveOrganizationCommand::new(
+            Uuid::nil(),
+            Uuid::new_v4(),
+            "https://iam".into()
+        )
+        .validate()
+        .is_err());
+        assert!(
+            CreateOrgSuccessionTransferCommand::new(CreateOrgSuccessionTransferInput {
+                organization_id: Uuid::nil(),
+                initiator_user_id: Uuid::new_v4(),
+                initiator_issuer: "https://iam".into(),
+                nominee_user_id: Uuid::new_v4(),
+                nominee_issuer: "https://iam".into(),
+                nominee_email: None,
+                target_role: OrgTransferRole::Owner,
+            })
+            .validate()
+            .is_err()
+        );
+        assert!(CancelOrgSuccessionTransferCommand::new(
+            Uuid::nil(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "https://iam".into(),
+            false
+        )
+        .validate()
+        .is_err());
+        assert!(AcceptOrgSuccessionTransferCommand::new(
+            Uuid::nil(),
+            Uuid::new_v4(),
+            "https://iam".into()
+        )
+        .validate()
+        .is_err());
+        assert!(DeclineOrgSuccessionTransferCommand::new(
+            Uuid::nil(),
+            Uuid::new_v4(),
+            "https://iam".into()
+        )
+        .validate()
+        .is_err());
+        assert!(QueryOrgArchivedCommand::new(Uuid::nil())
+            .validate()
+            .is_err());
+        assert!(ListOrgActiveAdminsCommand::new(Uuid::nil())
+            .validate()
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn executes_all_hive_lifecycle_commands() {
+        let uc = Arc::new(OrganizationLifecycleUseCase::new(
+            Arc::new(StubRepo),
+            Arc::new(StubCascade),
+        ));
+        let handler = OrgLifecycleCommandHandler::new(uc);
+        let (org_id, uid, tid) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let iss = "https://iam.test".to_owned();
+
+        let c1 = ListIncomingOrgTransfersCommand::new(uid, iss.clone());
+        assert_eq!(c1.command_type(), ListIncomingOrgTransfersCommand::KEY);
+        assert!(!c1.command_id().is_nil());
+        c1.validate().expect("valid");
+        assert!(matches!(
+            handler.handle(c1).await.expect("list").as_slice(),
+            []
+        ));
+
+        let c2 = DeclineOrgSuccessionTransferCommand::new(tid, uid, iss.clone());
+        assert_eq!(c2.command_type(), DeclineOrgSuccessionTransferCommand::KEY);
+        assert!(!c2.command_id().is_nil());
+        c2.validate().expect("valid");
+        handler.handle(c2).await.expect("decline");
+
+        let c3 = QueryOrgArchivedCommand::new(org_id);
+        assert_eq!(c3.command_type(), QueryOrgArchivedCommand::KEY);
+        assert!(!c3.command_id().is_nil());
+        c3.validate().expect("valid");
+        assert!(handler.handle(c3).await.expect("archived"));
+
+        let c4 = ListOrgActiveAdminsCommand::new(org_id);
+        assert_eq!(c4.command_type(), ListOrgActiveAdminsCommand::KEY);
+        assert!(!c4.command_id().is_nil());
+        c4.validate().expect("valid");
+        assert!(matches!(
+            handler.handle(c4).await.expect("admins").as_slice(),
+            []
+        ));
+
+        let c5 = AssessOrgResponsibilitiesCommand::new(uid, iss.clone());
+        assert!(!c5.command_id().is_nil());
+        assert_eq!(c5.command_type(), AssessOrgResponsibilitiesCommand::KEY);
+        assert!(matches!(
+            handler.handle(c5).await.expect("assess").as_slice(),
+            []
+        ));
+
+        let c6 = ArchiveOrganizationCommand::new(org_id, uid, iss.clone());
+        assert!(!c6.command_id().is_nil());
+        assert_eq!(c6.command_type(), ArchiveOrganizationCommand::KEY);
+        handler.handle(c6).await.expect("archive");
+
+        let c7 = UnarchiveOrganizationCommand::new(org_id, uid, iss.clone());
+        assert!(!c7.command_id().is_nil());
+        assert_eq!(c7.command_type(), UnarchiveOrganizationCommand::KEY);
+        handler.handle(c7).await.expect("unarchive");
+
+        let c8 = CancelOrgSuccessionTransferCommand::new(org_id, tid, uid, iss, false);
+        assert!(!c8.command_id().is_nil());
+        assert_eq!(c8.command_type(), CancelOrgSuccessionTransferCommand::KEY);
+        handler.handle(c8).await.expect("cancel");
+    }
+}

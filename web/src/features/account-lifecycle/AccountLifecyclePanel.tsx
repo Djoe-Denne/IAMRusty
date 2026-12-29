@@ -78,6 +78,148 @@ function candidateOptions(candidates: readonly SuccessionCandidate[]) {
   ];
 }
 
+function formatSkippedBulkNote(skipped: number): string {
+  if (skipped <= 0) return "";
+  if (skipped === 1) return " (1 projet déjà pourvu d’un relais conservé intact)";
+  return ` (${String(skipped)} projets déjà pourvus d’un relais conservés intacts)`;
+}
+
+function serviceChipLabel<T extends { readonly blocking_count: number }>(
+  load: ServiceLoad<T>,
+  domainLabel: string,
+  blockingLabel: string,
+): string {
+  if (load.kind === "loading") return `${domainLabel} : chargement…`;
+  if (load.kind === "unavailable") return `${domainLabel} : indisponible`;
+  return `${blockingLabel} : ${String(load.data.blocking_count)}`;
+}
+
+function serviceChipColor<T extends { readonly blocking_count: number }>(
+  load: ServiceLoad<T>,
+): "error" | "warning" | "default" {
+  if (load.kind === "unavailable") return "error";
+  if (load.kind === "ready" && load.data.blocking_count > 0) return "warning";
+  return "default";
+}
+
+function orgStatusLabel(org: OrgResponsibilityItem): string {
+  if (org.archived) return "Archivée";
+  return org.blocking ? "Responsabilité bloquante" : "Couverte";
+}
+
+function groupProjectsByOrg(
+  organizations: readonly OrgResponsibilityItem[],
+  projects: readonly ProjectResponsibilityItem[],
+) {
+  const knownOrgIds = new Set(organizations.map((o) => o.organization_id));
+  const grouped = new Map<string, ProjectResponsibilityItem[]>();
+  const orphanOrgProjects: ProjectResponsibilityItem[] = [];
+  const standalone: ProjectResponsibilityItem[] = [];
+  for (const proj of projects) {
+    if (proj.organization_id) {
+      if (knownOrgIds.has(proj.organization_id)) {
+        const list = grouped.get(proj.organization_id) ?? [];
+        list.push(proj);
+        grouped.set(proj.organization_id, list);
+      } else {
+        orphanOrgProjects.push(proj);
+      }
+    } else {
+      standalone.push(proj);
+    }
+  }
+  return { grouped, orphanOrgProjects, standalone };
+}
+
+function collectBulkCandidates(bulkEligibleProjects: readonly ProjectResponsibilityItem[]): SuccessionCandidate[] {
+  const byId = new Map<string, SuccessionCandidate>();
+  for (const proj of bulkEligibleProjects) {
+    for (const candidate of proj.eligible_successors) {
+      if (!byId.has(candidate.user_id)) byId.set(candidate.user_id, candidate);
+    }
+  }
+  return [...byId.values()].sort(
+    (a, b) => Number(b.is_organization_admin) - Number(a.is_organization_admin),
+  );
+}
+
+interface IncomingTransfersSectionProps {
+  readonly incomingOrgTransfers: readonly OrgPendingTransfer[];
+  readonly incomingProjectTransfers: readonly ProjectPendingTransfer[];
+  readonly busyAction: boolean;
+  readonly onRespond: (scope: "organization" | "project", transferId: string, decision: "accept" | "decline") => void;
+}
+
+function IncomingTransfersSection({
+  incomingOrgTransfers,
+  incomingProjectTransfers,
+  busyAction,
+  onRespond,
+}: IncomingTransfersSectionProps) {
+  if (incomingOrgTransfers.length === 0 && incomingProjectTransfers.length === 0) return null;
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
+      <Stack spacing={2}>
+        <Typography variant="h5" component="h2">Invitations de relais reçues</Typography>
+        {incomingOrgTransfers.map((tr) => (
+          <Paper key={tr.transfer_id} variant="outlined" sx={{ p: 2, bgcolor: "background.default" }}>
+            <Stack spacing={1.5}>
+              <Typography variant="subtitle1" component="h3" sx={{ fontWeight: 700 }}>
+                Organisation : {tr.organization_name} ({tr.target_role === "owner" ? "Propriétaire" : "Administrateur"})
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                Expire le {formatDate(tr.expires_at)}. Accepter ne rouvre pas automatiquement une organisation archivée.
+              </Typography>
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                <ActionButton
+                  disabled={busyAction}
+                  onClick={() => { onRespond("organization", tr.transfer_id, "accept"); }}
+                >
+                  Accepter le relais ({tr.organization_name})
+                </ActionButton>
+                <ActionButton
+                  emphasis="secondary"
+                  disabled={busyAction}
+                  onClick={() => { onRespond("organization", tr.transfer_id, "decline"); }}
+                >
+                  Décliner ({tr.organization_name})
+                </ActionButton>
+              </Stack>
+            </Stack>
+          </Paper>
+        ))}
+        {incomingProjectTransfers.map((tr) => (
+          <Paper key={tr.transfer_id} variant="outlined" sx={{ p: 2, bgcolor: "background.default" }}>
+            <Stack spacing={1.5}>
+              <Typography variant="subtitle1" component="h3" sx={{ fontWeight: 700 }}>
+                Projet : {tr.project_name}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                Expire le {formatDate(tr.expires_at)}.
+              </Typography>
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                <ActionButton
+                  disabled={busyAction}
+                  onClick={() => { onRespond("project", tr.transfer_id, "accept"); }}
+                >
+                  Accepter le projet ({tr.project_name})
+                </ActionButton>
+                <ActionButton
+                  emphasis="secondary"
+                  disabled={busyAction}
+                  onClick={() => { onRespond("project", tr.transfer_id, "decline"); }}
+                >
+                  Décliner ({tr.project_name})
+                </ActionButton>
+              </Stack>
+            </Stack>
+          </Paper>
+        ))}
+      </Stack>
+    </Paper>
+  );
+}
+
 export function AccountLifecyclePanel({
   transport,
   onSessionEnded,
@@ -171,43 +313,14 @@ export function AccountLifecyclePanel({
   const organizations = useMemo(() => (hive.kind === "ready" ? hive.data.organizations : []), [hive]);
   const projects = useMemo(() => (manifesto.kind === "ready" ? manifesto.data.projects : []), [manifesto]);
 
-  const projectsByOrg = useMemo(() => {
-    const knownOrgIds = new Set(organizations.map((o) => o.organization_id));
-    const grouped = new Map<string, ProjectResponsibilityItem[]>();
-    const orphanOrgProjects: ProjectResponsibilityItem[] = [];
-    const standalone: ProjectResponsibilityItem[] = [];
-    for (const proj of projects) {
-      if (proj.organization_id) {
-        if (knownOrgIds.has(proj.organization_id)) {
-          const list = grouped.get(proj.organization_id) ?? [];
-          list.push(proj);
-          grouped.set(proj.organization_id, list);
-        } else {
-          orphanOrgProjects.push(proj);
-        }
-      } else {
-        standalone.push(proj);
-      }
-    }
-    return { grouped, orphanOrgProjects, standalone };
-  }, [organizations, projects]);
+  const projectsByOrg = useMemo(() => groupProjectsByOrg(organizations, projects), [organizations, projects]);
 
   const bulkEligibleProjects = useMemo(
     () => projects.filter((p) => p.blocking && p.requires_direct_project_transfer && !p.pending_transfer),
     [projects],
   );
 
-  const bulkCandidates = useMemo(() => {
-    const byId = new Map<string, SuccessionCandidate>();
-    for (const proj of bulkEligibleProjects) {
-      for (const candidate of proj.eligible_successors) {
-        if (!byId.has(candidate.user_id)) byId.set(candidate.user_id, candidate);
-      }
-    }
-    return [...byId.values()].sort(
-      (a, b) => Number(b.is_organization_admin) - Number(a.is_organization_admin),
-    );
-  }, [bulkEligibleProjects]);
+  const bulkCandidates = useMemo(() => collectBulkCandidates(bulkEligibleProjects), [bulkEligibleProjects]);
 
   const anyUnavailable = hive.kind === "unavailable" || manifesto.kind === "unavailable";
   const stillLoading = hive.kind === "loading" || manifesto.kind === "loading";
@@ -372,10 +485,7 @@ export function AccountLifecyclePanel({
       const outcome = res.status === 200 ? parseBulkProjectTransferOutcome(res.value) : null;
       if (outcome) {
         setBulkNomineeId("");
-        const skipped = outcome.skipped_already_pending_project_ids.length;
-        const skippedNote = skipped > 0
-          ? ` (${skipped === 1 ? "1 projet déjà pourvu d’un relais conservé intact" : `${String(skipped)} projets déjà pourvus d’un relais conservés intacts`})`
-          : "";
+        const skippedNote = formatSkippedBulkNote(outcome.skipped_already_pending_project_ids.length);
         setStatusMessage(
           `Relais envoyé pour ${pluralProjects(outcome.created_transfers.length, "éligible")}${skippedNote}.`,
         );
@@ -612,67 +722,12 @@ export function AccountLifecyclePanel({
 
   return (
     <Stack spacing={3}>
-      {(incomingOrgTransfers.length > 0 || incomingProjectTransfers.length > 0) && (
-        <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
-          <Stack spacing={2}>
-            <Typography variant="h5" component="h2">Invitations de relais reçues</Typography>
-            {incomingOrgTransfers.map((tr) => (
-              <Paper key={tr.transfer_id} variant="outlined" sx={{ p: 2, bgcolor: "background.default" }}>
-                <Stack spacing={1.5}>
-                  <Typography variant="subtitle1" component="h3" sx={{ fontWeight: 700 }}>
-                    Organisation : {tr.organization_name} ({tr.target_role === "owner" ? "Propriétaire" : "Administrateur"})
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    Expire le {formatDate(tr.expires_at)}. Accepter ne rouvre pas automatiquement une organisation archivée.
-                  </Typography>
-                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-                    <ActionButton
-                      disabled={busyAction}
-                      onClick={() => { handleRespondTransfer("organization", tr.transfer_id, "accept"); }}
-                    >
-                      Accepter le relais ({tr.organization_name})
-                    </ActionButton>
-                    <ActionButton
-                      emphasis="secondary"
-                      disabled={busyAction}
-                      onClick={() => { handleRespondTransfer("organization", tr.transfer_id, "decline"); }}
-                    >
-                      Décliner ({tr.organization_name})
-                    </ActionButton>
-                  </Stack>
-                </Stack>
-              </Paper>
-            ))}
-            {incomingProjectTransfers.map((tr) => (
-              <Paper key={tr.transfer_id} variant="outlined" sx={{ p: 2, bgcolor: "background.default" }}>
-                <Stack spacing={1.5}>
-                  <Typography variant="subtitle1" component="h3" sx={{ fontWeight: 700 }}>
-                    Projet : {tr.project_name}
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    Expire le {formatDate(tr.expires_at)}.
-                  </Typography>
-                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-                    <ActionButton
-                      disabled={busyAction}
-                      onClick={() => { handleRespondTransfer("project", tr.transfer_id, "accept"); }}
-                    >
-                      Accepter le projet ({tr.project_name})
-                    </ActionButton>
-                    <ActionButton
-                      emphasis="secondary"
-                      disabled={busyAction}
-                      onClick={() => { handleRespondTransfer("project", tr.transfer_id, "decline"); }}
-                    >
-                      Décliner ({tr.project_name})
-                    </ActionButton>
-                  </Stack>
-                </Stack>
-              </Paper>
-            ))}
-          </Stack>
-        </Paper>
-      )}
+      <IncomingTransfersSection
+        incomingOrgTransfers={incomingOrgTransfers}
+        incomingProjectTransfers={incomingProjectTransfers}
+        busyAction={busyAction}
+        onRespond={handleRespondTransfer}
+      />
 
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }} data-testid="account-lifecycle-panel">
         <Stack spacing={2.5} sx={{ overflowWrap: "anywhere" }}>
@@ -702,18 +757,14 @@ export function AccountLifecyclePanel({
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
             <Chip
               size="small"
-              label={hive.kind === "loading" ? "Organisations : chargement…"
-                : hive.kind === "unavailable" ? "Organisations : indisponible"
-                  : `Organisations bloquantes : ${String(hive.data.blocking_count)}`}
-              color={hive.kind === "unavailable" ? "error" : hive.kind === "ready" && hive.data.blocking_count > 0 ? "warning" : "default"}
+              label={serviceChipLabel(hive, "Organisations", "Organisations bloquantes")}
+              color={serviceChipColor(hive)}
               variant="outlined"
             />
             <Chip
               size="small"
-              label={manifesto.kind === "loading" ? "Projets : chargement…"
-                : manifesto.kind === "unavailable" ? "Projets : indisponible"
-                  : `Projets bloquants : ${String(manifesto.data.blocking_count)}`}
-              color={manifesto.kind === "unavailable" ? "error" : manifesto.kind === "ready" && manifesto.data.blocking_count > 0 ? "warning" : "default"}
+              label={serviceChipLabel(manifesto, "Projets", "Projets bloquants")}
+              color={serviceChipColor(manifesto)}
               variant="outlined"
             />
           </Stack>
@@ -779,7 +830,7 @@ export function AccountLifecyclePanel({
                     <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
                       <Chip
                         size="small"
-                        label={org.archived ? "Archivée" : org.blocking ? "Responsabilité bloquante" : "Couverte"}
+                        label={orgStatusLabel(org)}
                         color={org.blocking ? "warning" : "success"}
                         variant="outlined"
                       />

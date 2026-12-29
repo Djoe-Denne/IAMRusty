@@ -473,3 +473,318 @@ async fn internal_erasure(
         &serde_json::json!({ "erased": true }),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        internal_account_lifecycle_routes, internal_cancel_transfer, internal_erasure,
+        internal_pending_transfers, internal_responsibilities, map_cmd_error, map_domain_status,
+        InternalLifecycleState,
+    };
+    use async_trait::async_trait;
+    use axum::body::{to_bytes, Body};
+    use axum::extract::{Request, State};
+    use axum::http::StatusCode;
+    use chrono::{DateTime, Utc};
+    use hive_application::usecase::account_lifecycle::OrganizationLifecycleUseCase;
+    use hive_domain::port::account_lifecycle::{
+        CreateOrgSuccessionTransferInput, ManifestoOrgArchiveClient, OrgLifecycleError,
+        OrgPendingTransfer, OrgResponsibilityItem, OrgSuccessionCandidate, OrgTransferRole,
+        OrganizationLifecycleRepository,
+    };
+    use rustycog::command::CommandError;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt as _;
+    use uuid::Uuid;
+
+    struct StubRepo {
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl OrganizationLifecycleRepository for StubRepo {
+        async fn assess_responsibilities(
+            &self,
+            _: Uuid,
+            iss: &str,
+        ) -> Result<Vec<OrgResponsibilityItem>, OrgLifecycleError> {
+            if self.fail {
+                return Err(OrgLifecycleError::Unavailable);
+            }
+            let org_id = Uuid::new_v4();
+            Ok(vec![OrgResponsibilityItem {
+                organization_id: org_id,
+                organization_name: "Acme".into(),
+                archived: false,
+                blocking: true,
+                required_responsibility: "owner".into(),
+                covered_by_other_admin: false,
+                allowed_actions: vec!["transfer_owner".into()],
+                eligible_successors: Vec::new(),
+                pending_transfer: Some(OrgPendingTransfer {
+                    transfer_id: Uuid::new_v4(),
+                    organization_id: org_id,
+                    organization_name: "Acme".into(),
+                    nominee_user_id: Uuid::new_v4(),
+                    nominee_issuer: iss.to_owned(),
+                    target_role: OrgTransferRole::Owner,
+                    status: "pending".into(),
+                    expires_at: Utc::now(),
+                }),
+            }])
+        }
+        async fn list_pending_transfers_by_initiator(
+            &self,
+            _: Uuid,
+            iss: &str,
+        ) -> Result<Vec<OrgPendingTransfer>, OrgLifecycleError> {
+            if self.fail {
+                return Err(OrgLifecycleError::Unavailable);
+            }
+            Ok(vec![OrgPendingTransfer {
+                transfer_id: Uuid::new_v4(),
+                organization_id: Uuid::new_v4(),
+                organization_name: "Acme".into(),
+                nominee_user_id: Uuid::new_v4(),
+                nominee_issuer: iss.to_owned(),
+                target_role: OrgTransferRole::Admin,
+                status: "pending".into(),
+                expires_at: Utc::now(),
+            }])
+        }
+        async fn list_incoming_transfers_for_nominee(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<OrgPendingTransfer>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn organization_exists(&self, _: Uuid) -> Result<bool, OrgLifecycleError> {
+            Ok(true)
+        }
+        async fn archive_organization(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<DateTime<Utc>, OrgLifecycleError> {
+            Ok(Utc::now())
+        }
+        async fn unarchive_organization(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), OrgLifecycleError> {
+            Ok(())
+        }
+        async fn create_succession_transfer(
+            &self,
+            _: CreateOrgSuccessionTransferInput,
+        ) -> Result<OrgPendingTransfer, OrgLifecycleError> {
+            Err(OrgLifecycleError::Unavailable)
+        }
+        async fn cancel_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<(), OrgLifecycleError> {
+            if self.fail {
+                Err(OrgLifecycleError::TransferAlreadyEffective)
+            } else {
+                Ok(())
+            }
+        }
+        async fn accept_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<OrgPendingTransfer, OrgLifecycleError> {
+            Err(OrgLifecycleError::Unavailable)
+        }
+        async fn decline_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), OrgLifecycleError> {
+            Ok(())
+        }
+        async fn apply_account_erasure(&self, _: Uuid, _: &str) -> Result<(), OrgLifecycleError> {
+            if self.fail {
+                Err(OrgLifecycleError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+        async fn is_organization_archived(&self, _: Uuid) -> Result<bool, OrgLifecycleError> {
+            Ok(false)
+        }
+        async fn list_active_admins(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<OrgSuccessionCandidate>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct StubCascade;
+
+    #[async_trait]
+    impl ManifestoOrgArchiveClient for StubCascade {
+        async fn archive_organization_projects(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<Uuid>, OrgLifecycleError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn maps_all_cmd_and_domain_error_statuses() {
+        let _ = map_cmd_error(&CommandError::validation("bad", "bad"));
+        let _ = map_cmd_error(&CommandError::authentication("deny", "deny"));
+        let _ = map_cmd_error(&CommandError::business("not_found", "nf"));
+        let _ = map_cmd_error(&CommandError::business("transfer_already_effective", "c"));
+        let _ = map_cmd_error(&CommandError::infrastructure("cascade_unavailable", "u"));
+        let _ = map_cmd_error(&CommandError::business("other", "o"));
+
+        assert_eq!(
+            map_domain_status(&OrgLifecycleError::NotFound),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            map_domain_status(&OrgLifecycleError::PermissionDenied),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            map_domain_status(&OrgLifecycleError::InvalidInput("x".into())),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            map_domain_status(&OrgLifecycleError::TransferAlreadyEffective),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_domain_status(&OrgLifecycleError::Conflict("x".into())),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_domain_status(&OrgLifecycleError::CascadeUnavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            map_domain_status(&OrgLifecycleError::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn internal_lifecycle_routes_reject_missing_mtls_and_serve_all_endpoints() {
+        let uc = Arc::new(OrganizationLifecycleUseCase::new(
+            Arc::new(StubRepo { fail: false }),
+            Arc::new(StubCascade),
+        ));
+        let router = internal_account_lifecycle_routes(uc.clone(), "iam.local");
+        let unauth = Request::builder()
+            .method("POST")
+            .uri("/hive/internal/account-lifecycle/v1/erasure")
+            .body(Body::from("{}"))
+            .expect("req");
+        assert_eq!(
+            router.oneshot(unauth).await.expect("resp").status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let state = InternalLifecycleState { usecase: uc };
+        let principal =
+            json!({ "user_id": Uuid::new_v4(), "issuer": "https://iam.test" }).to_string();
+
+        let bad_query = Request::builder()
+            .uri("/x?foo=bar")
+            .body(Body::from(principal.clone()))
+            .expect("req");
+        assert_eq!(
+            internal_responsibilities(State(state.clone()), bad_query)
+                .await
+                .unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+
+        let r1 = internal_responsibilities(
+            State(state.clone()),
+            Request::builder()
+                .body(Body::from(principal.clone()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(r1.status(), StatusCode::OK);
+        let b1: Value =
+            serde_json::from_slice(&to_bytes(r1.into_body(), 4096).await.expect("body"))
+                .expect("json");
+        assert_eq!(b1["items"].as_array().expect("items").len(), 1);
+
+        let r2 = internal_pending_transfers(
+            State(state.clone()),
+            Request::builder()
+                .body(Body::from(principal.clone()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(r2.status(), StatusCode::OK);
+
+        let cancel_body = json!({
+            "initiator_user_id": Uuid::new_v4(),
+            "initiator_issuer": "https://iam.test",
+            "resource_id": Uuid::new_v4(),
+            "transfer_id": Uuid::new_v4(),
+        })
+        .to_string();
+        let r3 = internal_cancel_transfer(
+            State(state.clone()),
+            Request::builder()
+                .body(Body::from(cancel_body.clone()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(r3.status(), StatusCode::OK);
+
+        let r4 = internal_erasure(
+            State(state),
+            Request::builder()
+                .body(Body::from(principal.clone()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(r4.status(), StatusCode::OK);
+
+        let fail_state = InternalLifecycleState {
+            usecase: Arc::new(OrganizationLifecycleUseCase::new(
+                Arc::new(StubRepo { fail: true }),
+                Arc::new(StubCascade),
+            )),
+        };
+        assert_eq!(
+            internal_cancel_transfer(
+                State(fail_state),
+                Request::builder()
+                    .body(Body::from(cancel_body))
+                    .expect("req")
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::CONFLICT
+        );
+    }
+}

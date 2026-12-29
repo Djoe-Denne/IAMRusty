@@ -250,6 +250,17 @@ export function ProjectContributionsPanel({
     );
   }
 
+  function renderContributionsList() {
+    if (loading) {
+      return <Typography role="status" color="text.secondary">Chargement des contributions…</Typography>;
+    }
+    if (loadError) return null;
+    if (roots.length === 0) {
+      return <Typography variant="body2" color="text.secondary">Aucune contribution enregistrée pour le moment.</Typography>;
+    }
+    return <Stack spacing={1.5}>{roots.map((item) => renderCard(item))}</Stack>;
+  }
+
   return (
     <Paper variant="outlined" lang="fr" sx={{ p: { xs: 2, sm: 3 } }} data-testid="project-contributions-panel">
       <Stack spacing={2.5} sx={{ overflowWrap: "anywhere" }}>
@@ -268,13 +279,7 @@ export function ProjectContributionsPanel({
             {loadError}
           </Alert>
         )}
-        {loading ? (
-          <Typography role="status" color="text.secondary">Chargement des contributions…</Typography>
-        ) : loadError ? null : roots.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">Aucune contribution enregistrée pour le moment.</Typography>
-        ) : (
-          <Stack spacing={1.5}>{roots.map((item) => renderCard(item))}</Stack>
-        )}
+        {renderContributionsList()}
 
         <Divider />
 

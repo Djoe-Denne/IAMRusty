@@ -1385,7 +1385,7 @@ class Campaign:
                 require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"],
                         "E2E_CUSTODY_ORDER")
                 correlation["custody"] = self.run_custody(browser_accounts["auth-browser-logout"])
-            elif case in (INSTANT_REVOCATION_CASE, ACCOUNT_LIFECYCLE_CASE):
+            elif case == INSTANT_REVOCATION_CASE:
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 self.scenario(
                     case,
@@ -1393,6 +1393,21 @@ class Campaign:
                         "run_id": self.state["run_id"],
                         "owner": browser_accounts["auth-browser-logout"],
                         "other": browser_accounts["owner-attested"],
+                    },
+                )
+            elif case == ACCOUNT_LIFECYCLE_CASE:
+                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                if WORK_ORGANIZATIONS not in self.state["completed_cases"]:
+                    self.seed_work_organizations_fixture(browser_accounts)
+                if evidence.CUSTODY_CASE not in self.state["completed_cases"]:
+                    self.seed_shared_custody_fixture(browser_accounts["auth-browser-logout"])
+                self.scenario(
+                    case,
+                    browser_account={
+                        "run_id": self.state["run_id"],
+                        "owner": browser_accounts["auth-browser-logout"],
+                        "other": browser_accounts["owner-attested"],
+                        "organization": self.work_tenants[0],
                     },
                 )
             elif record["lifecycle"] == "standard":

@@ -564,3 +564,177 @@ pub async fn browser_followup_close(
         Err(err) => map_error(err),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        build_proof, extract_followup_token, internal_run_due_erasures, map_error,
+        reject_session_headers, require_usecase, CredentialProofBody, FOLLOWUP_TOKEN_HEADER,
+    };
+    use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+    use axum::Extension;
+    use iam_application::usecase::account_lifecycle::AccountLifecycleError;
+    use iam_domain::port::account_lifecycle::{
+        CombinedResponsibilityReport, LifecycleProof, ServiceResponsibilityReport,
+    };
+
+    fn empty_report() -> CombinedResponsibilityReport {
+        CombinedResponsibilityReport {
+            hive: ServiceResponsibilityReport::Unavailable,
+            manifesto: ServiceResponsibilityReport::Ready {
+                items: Vec::new(),
+                blocking_count: 0,
+            },
+            all_clear: false,
+        }
+    }
+
+    #[test]
+    fn maps_all_account_lifecycle_errors() {
+        assert_eq!(
+            map_error(AccountLifecycleError::AcknowledgementRequired).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::UnresolvedResponsibilities(Box::new(
+                empty_report()
+            )))
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::ResponsibilityCheckUnavailable(
+                Box::new(empty_report())
+            ))
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::InvalidState).status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::InvalidCredentials).status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::InvalidFollowUpToken).status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::TransferAlreadyEffective).status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::NotFound).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            map_error(AccountLifecycleError::Unavailable).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            require_usecase(None).err().expect("err").status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn validates_followup_headers_tokens_and_proofs() {
+        let mut h_cookie = HeaderMap::new();
+        h_cookie.insert(header::COOKIE, HeaderValue::from_static("a=b"));
+        assert_eq!(
+            reject_session_headers(&h_cookie).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut h_auth = HeaderMap::new();
+        h_auth.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer x"));
+        assert_eq!(
+            reject_session_headers(&h_auth).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut h_dpop = HeaderMap::new();
+        h_dpop.insert("dpop", HeaderValue::from_static("jwt"));
+        assert_eq!(
+            reject_session_headers(&h_dpop).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            extract_followup_token(&HeaderMap::new())
+                .unwrap_err()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut h_dup = HeaderMap::new();
+        h_dup.append(FOLLOWUP_TOKEN_HEADER, HeaderValue::from_static("t1"));
+        h_dup.append(FOLLOWUP_TOKEN_HEADER, HeaderValue::from_static("t2"));
+        assert_eq!(
+            extract_followup_token(&h_dup).unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut h_blank = HeaderMap::new();
+        h_blank.insert(FOLLOWUP_TOKEN_HEADER, HeaderValue::from_static("   "));
+        assert_eq!(
+            extract_followup_token(&h_blank).unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut h_ok = HeaderMap::new();
+        h_ok.insert(FOLLOWUP_TOKEN_HEADER, HeaderValue::from_static("tok123"));
+        assert_eq!(extract_followup_token(&h_ok).expect("tok"), "tok123");
+
+        let bad_email = CredentialProofBody {
+            email: " ".into(),
+            password: Some("p".into()),
+            verification_code: None,
+            totp_code: None,
+        };
+        assert_eq!(
+            build_proof(&bad_email).err().expect("err").status(),
+            StatusCode::BAD_REQUEST
+        );
+        let both = CredentialProofBody {
+            email: "a@b.test".into(),
+            password: Some("p".into()),
+            verification_code: Some("123456".into()),
+            totp_code: None,
+        };
+        assert_eq!(
+            build_proof(&both).err().expect("err").status(),
+            StatusCode::BAD_REQUEST
+        );
+        let bad_code = CredentialProofBody {
+            email: "a@b.test".into(),
+            password: None,
+            verification_code: Some("12ab56".into()),
+            totp_code: None,
+        };
+        assert_eq!(
+            build_proof(&bad_code).err().expect("err").status(),
+            StatusCode::BAD_REQUEST
+        );
+        let ok_code = CredentialProofBody {
+            email: "a@b.test".into(),
+            password: None,
+            verification_code: Some("654321".into()),
+            totp_code: Some("111222".into()),
+        };
+        let Ok(proof) = build_proof(&ok_code) else {
+            panic!("expected valid email code proof");
+        };
+        assert!(matches!(
+            proof,
+            LifecycleProof::EmailCode {
+                code: "654321",
+                totp_code: Some("111222"),
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn internal_run_due_erasures_fails_closed_when_usecase_missing() {
+        let resp = internal_run_due_erasures(Extension(None)).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}

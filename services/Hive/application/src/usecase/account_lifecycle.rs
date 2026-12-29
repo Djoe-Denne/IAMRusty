@@ -387,4 +387,80 @@ mod tests {
         assert!(!unarchived.archived);
         assert!(!unarchived.projects_reopened_automatically);
     }
+
+    #[tokio::test]
+    async fn usecase_forwards_lifecycle_reads_transfers_and_missing_org_errors() {
+        let missing_uc = OrganizationLifecycleUseCase::new(
+            Arc::new(StubRepo {
+                exists: false,
+                archived_called: Arc::new(AtomicBool::new(false)),
+            }),
+            Arc::new(StubCascade(Ok(Vec::new()))),
+        );
+        let org_id = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let tid = Uuid::new_v4();
+        assert_eq!(
+            missing_uc
+                .archive_organization(org_id, uid, "https://iam.test")
+                .await
+                .unwrap_err(),
+            OrgLifecycleError::NotFound
+        );
+        assert!(matches!(
+            missing_uc
+                .assess_responsibilities(uid, "https://iam.test")
+                .await
+                .expect("assess")
+                .as_slice(),
+            []
+        ));
+        assert!(matches!(
+            missing_uc
+                .list_pending_transfers_by_initiator(uid, "https://iam.test")
+                .await
+                .expect("pending")
+                .as_slice(),
+            []
+        ));
+        assert!(matches!(
+            missing_uc
+                .list_incoming_transfers_for_nominee(uid, "https://iam.test")
+                .await
+                .expect("incoming")
+                .as_slice(),
+            []
+        ));
+        missing_uc
+            .cancel_succession_transfer(org_id, tid, uid, "https://iam.test", true)
+            .await
+            .expect("cancel");
+        missing_uc
+            .decline_succession_transfer(tid, uid, "https://iam.test")
+            .await
+            .expect("decline");
+        missing_uc
+            .apply_account_erasure(uid, "https://iam.test")
+            .await
+            .expect("erasure");
+        assert!(!missing_uc
+            .is_organization_archived(org_id)
+            .await
+            .expect("archived"));
+        assert!(matches!(
+            missing_uc
+                .list_active_admins(org_id)
+                .await
+                .expect("admins")
+                .as_slice(),
+            []
+        ));
+        assert_eq!(
+            missing_uc
+                .accept_succession_transfer(tid, uid, "https://iam.test")
+                .await
+                .unwrap_err(),
+            OrgLifecycleError::Unavailable
+        );
+    }
 }

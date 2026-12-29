@@ -120,7 +120,7 @@ impl PostgresProjectLifecycleRepository {
         Self { db, wake }
     }
 
-    pub(self) async fn notify_wake(&self) {
+    async fn notify_wake(&self) {
         if let Some(ref wake) = self.wake {
             wake.signal_and_await_local(std::time::Duration::from_millis(50))
                 .await;

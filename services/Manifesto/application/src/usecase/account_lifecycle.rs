@@ -857,4 +857,161 @@ mod tests {
             ProjectLifecycleError::PermissionDenied
         );
     }
+
+    #[tokio::test]
+    async fn usecase_exercises_transfer_unarchive_and_contribution_delegation() {
+        let policy = Arc::new(PrincipalPolicy::new("https://iam.test", false).expect("policy"));
+        let org_id = Uuid::new_v4();
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let nom = Uuid::new_v4();
+        let tid = Uuid::new_v4();
+        let uc = ProjectLifecycleUseCase::new(
+            Arc::new(StubRepo {
+                meta: Some(("archived".into(), Some(org_id), "private".into())),
+                purge_batches: Vec::new(),
+                seen_org_admins: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+            policy.clone(),
+            Some(Arc::new(StubDir {
+                org_archived: false,
+                admins: Vec::new(),
+            })),
+            Some(Arc::new(StubCustody(Arc::new(AtomicUsize::new(0))))),
+        );
+        assert!(matches!(
+            uc.list_pending_transfers_by_initiator(uid, "https://iam.test")
+                .await
+                .expect("pending")
+                .as_slice(),
+            []
+        ));
+        assert!(matches!(
+            uc.list_incoming_transfers_for_nominee(nom, "https://iam.test")
+                .await
+                .expect("incoming")
+                .as_slice(),
+            []
+        ));
+        assert!(matches!(
+            uc.create_bulk_succession_transfers(
+                &[],
+                uid,
+                "https://iam.test",
+                nom,
+                "https://iam.test",
+                None
+            )
+            .await
+            .unwrap_err(),
+            ProjectLifecycleError::InvalidInput(_)
+        ));
+        let bulk = uc
+            .create_bulk_succession_transfers(
+                &[pid],
+                uid,
+                "https://iam.test",
+                nom,
+                "https://iam.test",
+                None,
+            )
+            .await
+            .expect("bulk");
+        assert!(matches!(bulk.created_transfers.as_slice(), []));
+        uc.cancel_succession_transfer(pid, tid, uid, "https://iam.test", false)
+            .await
+            .expect("cancel");
+        assert_eq!(
+            uc.accept_succession_transfer(tid, nom, "https://iam.test")
+                .await
+                .unwrap_err(),
+            ProjectLifecycleError::Unavailable
+        );
+        uc.decline_succession_transfer(tid, nom, "https://iam.test")
+            .await
+            .expect("decline");
+    }
+
+    #[tokio::test]
+    async fn usecase_exercises_unarchive_and_contribution_delegation() {
+        let policy = Arc::new(PrincipalPolicy::new("https://iam.test", false).expect("policy"));
+        let (org_id, pid, uid) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let uc = ProjectLifecycleUseCase::new(
+            Arc::new(StubRepo {
+                meta: Some(("archived".into(), Some(org_id), "private".into())),
+                purge_batches: Vec::new(),
+                seen_org_admins: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+            policy.clone(),
+            Some(Arc::new(StubDir {
+                org_archived: false,
+                admins: Vec::new(),
+            })),
+            Some(Arc::new(StubCustody(Arc::new(AtomicUsize::new(0))))),
+        );
+        assert!(matches!(
+            uc.archive_organization_projects(org_id, uid, "https://iam.test")
+                .await
+                .expect("cascade")
+                .as_slice(),
+            []
+        ));
+        assert!(matches!(
+            uc.list_archived_org_projects(org_id)
+                .await
+                .expect("archived")
+                .as_slice(),
+            []
+        ));
+        assert_eq!(
+            uc.unarchive_project(pid, uid, "https://iam.test", false)
+                .await
+                .expect("unarchive")
+                .project_id,
+            pid
+        );
+        let bulk_u = uc
+            .unarchive_organization_projects(
+                org_id,
+                BulkUnarchiveMode::AllEligible,
+                &[],
+                uid,
+                "https://iam.test",
+                false,
+            )
+            .await
+            .expect("bulk unarchive");
+        assert_eq!(bulk_u.organization_id, org_id);
+        assert!(matches!(
+            uc.list_contributions(pid).await.expect("list").as_slice(),
+            []
+        ));
+        let uc_arch = ProjectLifecycleUseCase::new(
+            Arc::new(StubRepo {
+                meta: Some(("archived".into(), Some(org_id), "private".into())),
+                purge_batches: Vec::new(),
+                seen_org_admins: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+            policy,
+            Some(Arc::new(StubDir {
+                org_archived: true,
+                admins: Vec::new(),
+            })),
+            None,
+        );
+        assert_eq!(
+            uc_arch
+                .unarchive_organization_projects(
+                    org_id,
+                    BulkUnarchiveMode::AllEligible,
+                    &[],
+                    uid,
+                    "https://iam.test",
+                    false,
+                )
+                .await
+                .unwrap_err(),
+            ProjectLifecycleError::ParentOrganizationArchived
+        );
+    }
 }

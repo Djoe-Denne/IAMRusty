@@ -34,8 +34,9 @@ function fixturePair() {
     const raw = open(__ENV.K6_BROWSER_FIXTURE_FILE);
     if (!raw || raw.length > 4096) throw new Error();
     const value = JSON.parse(raw);
-    if (Object.keys(value).sort().join(',') !== 'other,owner,run_id'
-        || value.run_id !== target.run_id || value.owner.id === value.other.id) throw new Error();
+    if (Object.keys(value).sort().join(',') !== 'organization,other,owner,run_id'
+        || value.run_id !== target.run_id || !uuid.test(value.organization)
+        || value.owner.id === value.other.id) throw new Error();
     for (const [user, source] of [[value.owner, 'auth-browser-logout'], [value.other, 'owner-attested']]) {
       if (Object.keys(user).sort().join(',') !== 'email,id,password'
           || !uuid.test(user.id)
@@ -48,7 +49,7 @@ function fixturePair() {
   } catch { throw new Error('LIFECYCLE_FIXTURE_INVALID'); }
 }
 
-const { owner, other } = fixturePair();
+const { owner, other, organization } = fixturePair();
 export const options = {
   scenarios: {
     [CASE]: {
@@ -111,6 +112,16 @@ function observe(name, condition, response) {
   record(contract, name, condition, true);
 }
 
+async function waitProjectReady(session, projectId, name) {
+  let last = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    last = await session.resource('GET', `/manifesto/api/projects/${projectId}`, undefined, name);
+    if (last.status === 200) return last;
+    sleep(0.25);
+  }
+  return last;
+}
+
 export default async function () {
   contract.start();
   const first = await browserSession(target.origin);
@@ -119,6 +130,7 @@ export default async function () {
   try {
     record(contract, 'owner-authenticated',
       identity(await first.password(owner, 'owner-login'), owner, true) && Boolean(first.sessionCookie()), true);
+    activeOwner = first;
     record(contract, 'other-authenticated',
       identity(await second.password(other, 'other-login'), other, true) && Boolean(second.sessionCookie()), true);
 
@@ -129,11 +141,7 @@ export default async function () {
       p1.status === 404 && p2.status === 404 && p3.status === 404,
       p1.status !== 404 ? p1 : (p2.status !== 404 ? p2 : p3));
 
-    const slug = `k6-life-${target.run_id}`;
-    const orgRes = await first.resource('POST', '/hive/api/organizations', {
-      name: slug, slug, protection: { mode: 'shared', intent: crypto.randomUUID() },
-    }, 'create-lifecycle-org');
-    const orgId = json(orgRes)?.id;
+    const orgId = organization;
     const addMember = await first.resource('POST', `/hive/api/organizations/${orgId}/members`, {
       user_id: other.id,
       roles: [{ organization_id: orgId, resource: 'organization', permissions: 'Read' }],
@@ -146,14 +154,20 @@ export default async function () {
       owner_type: 'organization', owner_id: orgId, name: `k6-indep-${target.run_id}`, visibility: 'private',
     }, 'create-indep-project');
     const projIndepId = json(projIndepRes)?.id;
+    const cascReady = uuid.test(projCascadedId)
+      ? await waitProjectReady(first, projCascadedId, 'wait-cascaded-project') : projCascadedRes;
+    const indepReady = uuid.test(projIndepId)
+      ? await waitProjectReady(first, projIndepId, 'wait-indep-project') : projIndepRes;
     const indepArchive = await first.resource('POST', `/manifesto/api/projects/${projIndepId}/archive`,
       {}, 'archive-indep-project');
     observe('org-and-projects-created',
-      orgRes.status === 200 && uuid.test(orgId) && addMember.status === 200
-      && projCascadedRes.status === 201 && uuid.test(projCascadedId)
-      && projIndepRes.status === 201 && uuid.test(projIndepId)
+      addMember.status === 200
+      && projCascadedRes.status === 201 && uuid.test(projCascadedId) && cascReady.status === 200
+      && projIndepRes.status === 201 && uuid.test(projIndepId) && indepReady.status === 200
       && indepArchive.status === 200,
-      orgRes.status !== 200 ? orgRes : indepArchive);
+      addMember.status !== 200 ? addMember : (
+        projCascadedRes.status !== 201 ? projCascadedRes : (
+          projIndepRes.status !== 201 ? projIndepRes : indepArchive)));
 
     const hiveResp = await first.resource('GET', '/hive/api/me/responsibilities', undefined, 'hive-responsibilities');
     const manResp = await first.resource('GET', '/manifesto/api/me/responsibilities', undefined, 'manifesto-responsibilities');
@@ -228,6 +242,7 @@ export default async function () {
       { email: owner.email, password: owner.password }, 'reactivate-suspended');
     const reauth = await browserSession(target.origin);
     const reauthRes = await reauth.password(owner, 'owner-reauth-after-reactivate');
+    activeOwner = reauth;
     observe('reactivate-preserves-archives',
       reactivated.status === 200 && noStore(reactivated) && header(reactivated, 'Set-Cookie') === undefined
       && json(reactivated)?.status === 'active'

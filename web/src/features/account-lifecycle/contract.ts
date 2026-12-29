@@ -9,14 +9,12 @@ export type OrgTransferRole = "owner" | "admin";
 export type ProjectArchiveReason = "independent" | "organization_archive";
 export type ContributionKind = "message" | "draft" | "proposal" | "incorporated";
 
-export interface LifecycleTransport {
-  (
-    path: string,
-    method: "GET" | "POST",
-    signal: AbortSignal,
-    body?: unknown,
-  ): Promise<{ status: number; value: unknown }>;
-}
+export type LifecycleTransport = (
+  path: string,
+  method: "GET" | "POST",
+  signal: AbortSignal,
+  body?: unknown,
+) => Promise<{ status: number; value: unknown }>;
 
 export interface AccountLifecycleSummary {
   readonly user_id: string;
@@ -295,6 +293,46 @@ export function parseLifecycleSummary(value: unknown): AccountLifecycleSummary |
   };
 }
 
+function parseCandidateList(value: unknown): SuccessionCandidate[] | null {
+  if (!Array.isArray(value)) return null;
+  const candidates: SuccessionCandidate[] = [];
+  for (const rawCandidate of value) {
+    const parsed = parseCandidate(rawCandidate);
+    if (!parsed) return null;
+    candidates.push(parsed);
+  }
+  return candidates;
+}
+
+function parseOptionalTransfer<T>(raw: unknown, parser: (v: unknown) => T | null): { ok: true; value?: T } | { ok: false } {
+  if (raw === undefined) return { ok: true };
+  const parsed = parser(raw);
+  return parsed ? { ok: true, value: parsed } : { ok: false };
+}
+
+function parseOrgResponsibilityRow(row: unknown): OrgResponsibilityItem | null {
+  if (!isObject(row) || !nonNilUuid(row.organization_id) || !nonEmptyString(row.organization_name)
+    || typeof row.archived !== "boolean" || typeof row.blocking !== "boolean"
+    || !nonEmptyString(row.required_responsibility) || typeof row.covered_by_other_admin !== "boolean") {
+    return null;
+  }
+  const actions = stringList(row.allowed_actions);
+  const candidates = parseCandidateList(row.eligible_successors);
+  const pending = parseOptionalTransfer(row.pending_transfer, parseOrgTransfer);
+  if (!actions || !candidates || !pending.ok) return null;
+  return {
+    organization_id: row.organization_id,
+    organization_name: row.organization_name,
+    archived: row.archived,
+    blocking: row.blocking,
+    required_responsibility: row.required_responsibility,
+    covered_by_other_admin: row.covered_by_other_admin,
+    allowed_actions: actions,
+    eligible_successors: candidates,
+    ...(pending.value ? { pending_transfer: pending.value } : {}),
+  };
+}
+
 export function parseHiveResponsibilities(value: unknown): HiveResponsibilitiesReport | null {
   if (!isObject(value) || value.service !== "hive" || value.status !== "ready"
     || typeof value.blocking_count !== "number" || !Array.isArray(value.organizations)) {
@@ -302,38 +340,50 @@ export function parseHiveResponsibilities(value: unknown): HiveResponsibilitiesR
   }
   const organizations: OrgResponsibilityItem[] = [];
   for (const row of value.organizations) {
-    if (!isObject(row) || !nonNilUuid(row.organization_id) || !nonEmptyString(row.organization_name)
-      || typeof row.archived !== "boolean" || typeof row.blocking !== "boolean"
-      || !nonEmptyString(row.required_responsibility) || typeof row.covered_by_other_admin !== "boolean") {
-      return null;
-    }
-    const actions = stringList(row.allowed_actions);
-    if (!actions || !Array.isArray(row.eligible_successors)) return null;
-    const candidates: SuccessionCandidate[] = [];
-    for (const rawCandidate of row.eligible_successors) {
-      const parsed = parseCandidate(rawCandidate);
-      if (!parsed) return null;
-      candidates.push(parsed);
-    }
-    let pending: OrgPendingTransfer | undefined;
-    if (row.pending_transfer !== undefined) {
-      const parsed = parseOrgTransfer(row.pending_transfer);
-      if (!parsed) return null;
-      pending = parsed;
-    }
-    organizations.push({
-      organization_id: row.organization_id,
-      organization_name: row.organization_name,
-      archived: row.archived,
-      blocking: row.blocking,
-      required_responsibility: row.required_responsibility,
-      covered_by_other_admin: row.covered_by_other_admin,
-      allowed_actions: actions,
-      eligible_successors: candidates,
-      ...(pending ? { pending_transfer: pending } : {}),
-    });
+    const parsed = parseOrgResponsibilityRow(row);
+    if (!parsed) return null;
+    organizations.push(parsed);
   }
   return { blocking_count: value.blocking_count, organizations };
+}
+
+function parseProjectArchiveReason(value: unknown): ProjectArchiveReason | undefined {
+  if (value === "independent" || value === "organization_archive") return value;
+  return undefined;
+}
+
+function parseProjectResponsibilityRow(row: unknown): ProjectResponsibilityItem | null {
+  if (!isObject(row) || !nonNilUuid(row.project_id) || !nonEmptyString(row.project_name)
+    || (row.owner_type !== "personal" && row.owner_type !== "organization")
+    || !nonEmptyString(row.status) || typeof row.blocking !== "boolean") {
+    return null;
+  }
+  if (!nonEmptyString(row.required_responsibility)
+    || typeof row.covered_by_org_inheritance !== "boolean"
+    || typeof row.requires_direct_project_transfer !== "boolean") {
+    return null;
+  }
+  const actions = stringList(row.allowed_actions);
+  const candidates = parseCandidateList(row.eligible_successors);
+  const pending = parseOptionalTransfer(row.pending_transfer, parseProjectTransfer);
+  if (!actions || !candidates || !pending.ok) return null;
+  const orgId = nonNilUuid(row.organization_id) ? row.organization_id : undefined;
+  const reason = parseProjectArchiveReason(row.archive_reason);
+  return {
+    project_id: row.project_id,
+    project_name: row.project_name,
+    owner_type: row.owner_type,
+    ...(orgId ? { organization_id: orgId } : {}),
+    status: row.status,
+    ...(reason ? { archive_reason: reason } : {}),
+    blocking: row.blocking,
+    required_responsibility: row.required_responsibility,
+    covered_by_org_inheritance: row.covered_by_org_inheritance,
+    requires_direct_project_transfer: row.requires_direct_project_transfer,
+    allowed_actions: actions,
+    eligible_successors: candidates,
+    ...(pending.value ? { pending_transfer: pending.value } : {}),
+  };
 }
 
 export function parseManifestoResponsibilities(value: unknown): ManifestoResponsibilitiesReport | null {
@@ -343,46 +393,9 @@ export function parseManifestoResponsibilities(value: unknown): ManifestoRespons
   }
   const projects: ProjectResponsibilityItem[] = [];
   for (const row of value.projects) {
-    if (!isObject(row) || !nonNilUuid(row.project_id) || !nonEmptyString(row.project_name)
-      || (row.owner_type !== "personal" && row.owner_type !== "organization")
-      || !nonEmptyString(row.status) || typeof row.blocking !== "boolean"
-      || !nonEmptyString(row.required_responsibility)
-      || typeof row.covered_by_org_inheritance !== "boolean"
-      || typeof row.requires_direct_project_transfer !== "boolean") {
-      return null;
-    }
-    const actions = stringList(row.allowed_actions);
-    if (!actions || !Array.isArray(row.eligible_successors)) return null;
-    const candidates: SuccessionCandidate[] = [];
-    for (const rawCandidate of row.eligible_successors) {
-      const parsed = parseCandidate(rawCandidate);
-      if (!parsed) return null;
-      candidates.push(parsed);
-    }
-    let pending: ProjectPendingTransfer | undefined;
-    if (row.pending_transfer !== undefined) {
-      const parsed = parseProjectTransfer(row.pending_transfer);
-      if (!parsed) return null;
-      pending = parsed;
-    }
-    const orgId = nonNilUuid(row.organization_id) ? row.organization_id : undefined;
-    const reason = (row.archive_reason === "independent" || row.archive_reason === "organization_archive")
-      ? row.archive_reason : undefined;
-    projects.push({
-      project_id: row.project_id,
-      project_name: row.project_name,
-      owner_type: row.owner_type,
-      ...(orgId ? { organization_id: orgId } : {}),
-      status: row.status,
-      ...(reason ? { archive_reason: reason } : {}),
-      blocking: row.blocking,
-      required_responsibility: row.required_responsibility,
-      covered_by_org_inheritance: row.covered_by_org_inheritance,
-      requires_direct_project_transfer: row.requires_direct_project_transfer,
-      allowed_actions: actions,
-      eligible_successors: candidates,
-      ...(pending ? { pending_transfer: pending } : {}),
-    });
+    const parsed = parseProjectResponsibilityRow(row);
+    if (!parsed) return null;
+    projects.push(parsed);
   }
   return { blocking_count: value.blocking_count, projects };
 }

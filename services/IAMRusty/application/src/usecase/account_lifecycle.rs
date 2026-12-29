@@ -869,4 +869,88 @@ mod tests {
         let report_ok = uc_ok.run_due_erasures(Utc::now()).await.unwrap();
         assert_eq!(report_ok.erased_users, vec![uid]);
     }
+
+    #[tokio::test]
+    async fn usecase_maps_store_errors_and_delegates_summary_and_followup_operations() {
+        for (store_err, expected) in [
+            (
+                AccountLifecycleStoreError::NotFound,
+                AccountLifecycleError::NotFound,
+            ),
+            (
+                AccountLifecycleStoreError::InvalidState,
+                AccountLifecycleError::InvalidState,
+            ),
+            (
+                AccountLifecycleStoreError::InvalidCredentials,
+                AccountLifecycleError::InvalidCredentials,
+            ),
+            (
+                AccountLifecycleStoreError::InvalidFollowUpToken,
+                AccountLifecycleError::InvalidFollowUpToken,
+            ),
+            (
+                AccountLifecycleStoreError::Unavailable,
+                AccountLifecycleError::Unavailable,
+            ),
+        ] {
+            assert_eq!(
+                std::mem::discriminant(&AccountLifecycleError::from(store_err)),
+                std::mem::discriminant(&expected)
+            );
+        }
+        let store = Arc::new(MockStore::active());
+        let uc = AccountLifecycleUseCase::new(
+            store,
+            Arc::new(StubPeer {
+                items: Ok(Vec::new()),
+                cancel: Ok(()),
+                erasure: Ok(()),
+            }),
+            Arc::new(StubPeer {
+                items: Ok(Vec::new()),
+                cancel: Ok(()),
+                erasure: Ok(()),
+            }),
+            "https://oodhive.test/iam".into(),
+            30,
+        );
+        let uid = Uuid::new_v4();
+        let summary = uc.summary(uid).await.expect("summary");
+        assert_eq!(summary.user_id, uid);
+        uc.issue_challenge("user@example.test", LifecycleChallengePurpose::Reactivate)
+            .await
+            .expect("challenge");
+        let react = uc
+            .reactivate(LifecycleProof::Password {
+                email: "user@example.test",
+                password: "pw",
+                totp_code: None,
+            })
+            .await
+            .expect("reactivate");
+        assert_eq!(react.status, AccountLifecycleStatus::Active);
+        let auth = uc
+            .authenticate_followup(LifecycleProof::Password {
+                email: "user@example.test",
+                password: "pw",
+                totp_code: None,
+            })
+            .await
+            .expect("auth");
+        assert_eq!(auth.status, "pending_deletion");
+        let st = uc.followup_status("valid-token").await.expect("status");
+        assert!(st.transfers_complete);
+        uc.cancel_pending_transfer(
+            "valid-token",
+            TransferScope::Organization,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("cancel org transfer");
+        let cancelled = uc.cancel_deletion("valid-token").await.expect("cancel del");
+        assert_eq!(cancelled.status, AccountLifecycleStatus::Active);
+        uc.close_followup("valid-token").await.expect("close");
+    }
 }

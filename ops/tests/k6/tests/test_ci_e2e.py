@@ -520,7 +520,7 @@ class RestorationTests(unittest.TestCase):
                 if case == c.PROFILE_CONFIRM_CASE:
                     expected["delivery"] = {"run_id": "a" * 32, "token": "x" * 43}
                 self.assertEqual(kwargs, expected)
-            elif case in (c.INSTANT_REVOCATION_CASE, c.ACCOUNT_LIFECYCLE_CASE):
+            elif case == c.INSTANT_REVOCATION_CASE:
                 self.assertEqual(
                     kwargs,
                     {
@@ -528,6 +528,18 @@ class RestorationTests(unittest.TestCase):
                             "run_id": "a" * 32,
                             "owner": {"email": "auth-browser-logout"},
                             "other": {"email": "owner-attested"},
+                        }
+                    },
+                )
+            elif case == c.ACCOUNT_LIFECYCLE_CASE:
+                self.assertEqual(
+                    kwargs,
+                    {
+                        "browser_account": {
+                            "run_id": "a" * 32,
+                            "owner": {"email": "auth-browser-logout"},
+                            "other": {"email": "owner-attested"},
+                            "organization": "org-1",
                         }
                     },
                 )
@@ -578,7 +590,11 @@ class RestorationTests(unittest.TestCase):
             return c.evidence.WORK_CONNECT_CORRELATION
 
         parent.run_work_connect = Mock(side_effect=bridge)
-        parent.run_work_organizations = Mock(side_effect=lambda _: order.append(c.WORK_ORGANIZATIONS))
+        def work_orgs(_):
+            parent.work_tenants = ("org-1", "org-2", "org-3")
+            order.append(c.WORK_ORGANIZATIONS)
+
+        parent.run_work_organizations = Mock(side_effect=work_orgs)
         def custody(owner):
             self.assertEqual(owner, {"email": "auth-browser-logout"})
             order.append(c.evidence.CUSTODY_CASE)

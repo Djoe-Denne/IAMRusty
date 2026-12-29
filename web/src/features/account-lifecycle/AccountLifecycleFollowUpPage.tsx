@@ -46,6 +46,123 @@ function isAborted(signal: AbortSignal): boolean {
   return signal.aborted;
 }
 
+function initialNoticeForMode(modeParam: string | null): string | null {
+  if (modeParam === "suspended") {
+    return "Votre compte a été suspendu. Toutes vos sessions ont été fermées.";
+  }
+  if (modeParam === "pending_deletion") {
+    return "Votre demande de suppression a été enregistrée. Votre compte est maintenant masqué pendant le délai de grâce.";
+  }
+  return null;
+}
+
+function buildCredentialProof(
+  proofKind: ProofKind,
+  email: string,
+  password: string,
+  verificationCode: string,
+  totpCode: string,
+): CredentialProof | null {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail) return null;
+  const totp = totpCode.trim() || undefined;
+  if (proofKind === "password") {
+    if (!password) return null;
+    return { kind: "password", email: trimmedEmail, password, ...(totp ? { totpCode: totp } : {}) };
+  }
+  const code = verificationCode.trim();
+  if (!/^\d{6}$/.test(code)) return null;
+  return { kind: "code", email: trimmedEmail, code, ...(totp ? { totpCode: totp } : {}) };
+}
+
+interface FollowUpStatusViewProps {
+  readonly session: FollowUpSession;
+  readonly busy: boolean;
+  readonly onRefresh: () => void;
+  readonly onCancelTransfer: (tr: PendingTransferSummary) => void;
+  readonly onCancelDeletion: () => void;
+  readonly onClose: () => void;
+}
+
+function FollowUpStatusView({
+  session,
+  busy,
+  onRefresh,
+  onCancelTransfer,
+  onCancelDeletion,
+  onClose,
+}: FollowUpStatusViewProps) {
+  return (
+    <Stack spacing={2.5} data-testid="followup-status-panel">
+      <Typography variant="h6" component="h2">Suppression en cours (compte masqué)</Typography>
+      <Typography variant="body2" color="text.secondary">
+        Demande enregistrée le {formatDate(session.deletion_requested_at)}. Effacement définitif prévu le{" "}
+        <strong>{formatDate(session.erasure_due_at)}</strong>.
+      </Typography>
+      <Typography variant="body2" color="text.secondary">
+        Cet espace de suivi limité n’ouvre aucune session ordinaire sur oodhive.
+      </Typography>
+
+      <Divider />
+
+      <Stack spacing={1.5}>
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ justifyContent: "space-between", alignItems: { sm: "center" } }}>
+          <Typography variant="subtitle1" component="h3" sx={{ fontWeight: 700 }}>
+            Transferts en attente ({String(session.pending_transfers.length)})
+          </Typography>
+          <ActionButton emphasis="secondary" size="small" disabled={busy} onClick={onRefresh}>
+            Actualiser le suivi
+          </ActionButton>
+        </Stack>
+        {!session.transfers_complete && (
+          <Alert severity="warning">
+            Certains services sont momentanément indisponibles ; la liste des transferts peut être incomplète.
+          </Alert>
+        )}
+        {session.pending_transfers.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">
+            Aucun transfert en attente.
+          </Typography>
+        ) : (
+          session.pending_transfers.map((tr) => (
+            <Paper key={tr.transfer_id} variant="outlined" sx={{ p: 2, bgcolor: "background.default" }}>
+              <Stack spacing={1}>
+                <Typography variant="subtitle2" component="h4">
+                  {tr.scope === "organization" ? "Organisation" : "Projet"} : {tr.resource_name}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Expire le {formatDate(tr.expires_at)}
+                </Typography>
+                <Box>
+                  <ActionButton
+                    emphasis="secondary"
+                    size="small"
+                    disabled={busy}
+                    onClick={() => { onCancelTransfer(tr); }}
+                  >
+                    Annuler ce transfert ({tr.resource_name})
+                  </ActionButton>
+                </Box>
+              </Stack>
+            </Paper>
+          ))
+        )}
+      </Stack>
+
+      <Divider />
+
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
+        <ActionButton disabled={busy} onClick={onCancelDeletion}>
+          Annuler la suppression
+        </ActionButton>
+        <ActionButton emphasis="quiet" disabled={busy} onClick={onClose}>
+          Fermer le suivi
+        </ActionButton>
+      </Stack>
+    </Stack>
+  );
+}
+
 export function AccountLifecycleFollowUpPage() {
   const { appearance, selectAppearance } = useUiAppearance();
   const [searchParams] = useSearchParams();
@@ -59,13 +176,7 @@ export function AccountLifecycleFollowUpPage() {
   const [verificationCode, setVerificationCode] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(
-    searchParams.get("mode") === "suspended"
-      ? "Votre compte a été suspendu. Toutes vos sessions ont été fermées."
-      : searchParams.get("mode") === "pending_deletion"
-        ? "Votre demande de suppression a été enregistrée. Votre compte est maintenant masqué pendant le délai de grâce."
-        : null,
-  );
+  const [notice, setNotice] = useState<string | null>(() => initialNoticeForMode(searchParams.get("mode")));
   const [error, setError] = useState<string | null>(null);
   const [reactivated, setReactivated] = useState(false);
   const [deletionCancelled, setDeletionCancelled] = useState(false);
@@ -78,16 +189,7 @@ export function AccountLifecycleFollowUpPage() {
   }, []);
 
   function buildProof(): CredentialProof | null {
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) return null;
-    const totp = totpCode.trim() || undefined;
-    if (proofKind === "password") {
-      if (!password) return null;
-      return { kind: "password", email: trimmedEmail, password, ...(totp ? { totpCode: totp } : {}) };
-    }
-    const code = verificationCode.trim();
-    if (!/^\d{6}$/.test(code)) return null;
-    return { kind: "code", email: trimmedEmail, code, ...(totp ? { totpCode: totp } : {}) };
+    return buildCredentialProof(proofKind, email, password, verificationCode, totpCode);
   }
 
   async function runRequest(task: (signal: AbortSignal) => Promise<void>) {
@@ -257,6 +359,137 @@ export function AccountLifecycleFollowUpPage() {
     });
   }
 
+  function renderMainContent() {
+    if (reactivated || deletionCancelled) {
+      return (
+        <Stack spacing={2}>
+          <Button variant="contained" component={RouterLink} to="/login" fullWidth>
+            Se connecter à oodhive
+          </Button>
+        </Stack>
+      );
+    }
+    if (session) {
+      return (
+        <FollowUpStatusView
+          session={session}
+          busy={busy}
+          onRefresh={handleRefreshStatus}
+          onCancelTransfer={handleCancelTransfer}
+          onCancelDeletion={handleCancelDeletion}
+          onClose={handleCloseFollowUp}
+        />
+      );
+    }
+    return (
+      <Stack component="form" spacing={2.5} onSubmit={handleSubmit} aria-busy={busy}>
+        <Stack
+          direction={{ xs: "column", sm: "row" }}
+          spacing={1}
+          role="group"
+          aria-label="Objectif de la démarche"
+        >
+          <ActionButton
+            emphasis={mode === "reactivate" ? "primary" : "secondary"}
+            aria-pressed={mode === "reactivate"}
+            onClick={() => { setMode("reactivate"); setError(null); }}
+          >
+            Réactiver un compte suspendu
+          </ActionButton>
+          <ActionButton
+            emphasis={mode === "follow_up" ? "primary" : "secondary"}
+            aria-pressed={mode === "follow_up"}
+            onClick={() => { setMode("follow_up"); setError(null); }}
+          >
+            Suivre une suppression en cours
+          </ActionButton>
+        </Stack>
+
+        <ChoiceField
+          label="Méthode de vérification"
+          value={proofKind}
+          onChange={(value) => {
+            const next = value === "code" ? "code" : "password";
+            if (next === "code") setPassword("");
+            setProofKind(next);
+          }}
+          options={[
+            { value: "password", label: "Mot de passe" },
+            { value: "code", label: "Code à 6 chiffres par e-mail (compte sans mot de passe)" },
+          ]}
+        />
+
+        <TextField
+          id={`${id}-email`}
+          name="email"
+          type="email"
+          autoComplete="email"
+          label="Adresse e-mail du compte"
+          value={email}
+          onChange={(e) => { setEmail(e.target.value); }}
+          required
+          fullWidth
+          disabled={busy}
+        />
+
+        {proofKind === "password" ? (
+          <TextField
+            id={`${id}-password`}
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            label="Mot de passe"
+            value={password}
+            onChange={(e) => { setPassword(e.target.value); }}
+            required
+            fullWidth
+            disabled={busy}
+          />
+        ) : (
+          <Stack spacing={1.5}>
+            <Box>
+              <ActionButton
+                emphasis="secondary"
+                disabled={busy || !email.trim()}
+                onClick={handleSendCode}
+              >
+                Envoyer un code à 6 chiffres par e-mail
+              </ActionButton>
+            </Box>
+            <TextField
+              id={`${id}-email-code`}
+              name="verification_code"
+              autoComplete="one-time-code"
+              label="Code reçu par e-mail (6 chiffres)"
+              value={verificationCode}
+              onChange={(e) => { setVerificationCode(e.target.value); }}
+              required
+              fullWidth
+              disabled={busy}
+              slotProps={{ htmlInput: { inputMode: "numeric", maxLength: 6 } }}
+            />
+          </Stack>
+        )}
+
+        <TextField
+          id={`${id}-totp`}
+          name="totp_code"
+          autoComplete="one-time-code"
+          label="Code TOTP (si la double authentification est active)"
+          value={totpCode}
+          onChange={(e) => { setTotpCode(e.target.value); }}
+          fullWidth
+          disabled={busy}
+          slotProps={{ htmlInput: { inputMode: "numeric", maxLength: 6 } }}
+        />
+
+        <ActionButton type="submit" fullWidth size="large" disabled={busy}>
+          {mode === "reactivate" ? "Réactiver mon compte" : "Accéder au suivi limité"}
+        </ActionButton>
+      </Stack>
+    );
+  }
+
   return (
     <UiAppearanceSurface appearance={appearance}>
       <Container maxWidth="sm" sx={{ py: { xs: 3, sm: 6 }, px: { xs: 2, sm: 3 } }}>
@@ -307,187 +540,7 @@ export function AccountLifecycleFollowUpPage() {
               {notice && <Alert severity="info" role="status">{notice}</Alert>}
               {error && <Alert severity="error" role="alert">{error}</Alert>}
 
-              {(reactivated || deletionCancelled) ? (
-                <Stack spacing={2}>
-                  <Button variant="contained" component={RouterLink} to="/login" fullWidth>
-                    Se connecter à oodhive
-                  </Button>
-                </Stack>
-              ) : session ? (
-                <Stack spacing={2.5} data-testid="followup-status-panel">
-                  <Typography variant="h6" component="h2">Suppression en cours (compte masqué)</Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    Demande enregistrée le {formatDate(session.deletion_requested_at)}. Effacement définitif prévu le{" "}
-                    <strong>{formatDate(session.erasure_due_at)}</strong>.
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    Cet espace de suivi limité n’ouvre aucune session ordinaire sur oodhive.
-                  </Typography>
-
-                  <Divider />
-
-                  <Stack spacing={1.5}>
-                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ justifyContent: "space-between", alignItems: { sm: "center" } }}>
-                      <Typography variant="subtitle1" component="h3" sx={{ fontWeight: 700 }}>
-                        Transferts en attente ({String(session.pending_transfers.length)})
-                      </Typography>
-                      <ActionButton emphasis="secondary" size="small" disabled={busy} onClick={handleRefreshStatus}>
-                        Actualiser le suivi
-                      </ActionButton>
-                    </Stack>
-                    {!session.transfers_complete && (
-                      <Alert severity="warning">
-                        Certains services sont momentanément indisponibles ; la liste des transferts peut être incomplète.
-                      </Alert>
-                    )}
-                    {session.pending_transfers.length === 0 ? (
-                      <Typography variant="body2" color="text.secondary">
-                        Aucun transfert en attente.
-                      </Typography>
-                    ) : (
-                      session.pending_transfers.map((tr) => (
-                        <Paper key={tr.transfer_id} variant="outlined" sx={{ p: 2, bgcolor: "background.default" }}>
-                          <Stack spacing={1}>
-                            <Typography variant="subtitle2" component="h4">
-                              {tr.scope === "organization" ? "Organisation" : "Projet"} : {tr.resource_name}
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">
-                              Expire le {formatDate(tr.expires_at)}
-                            </Typography>
-                            <Box>
-                              <ActionButton
-                                emphasis="secondary"
-                                size="small"
-                                disabled={busy}
-                                onClick={() => { handleCancelTransfer(tr); }}
-                              >
-                                Annuler ce transfert ({tr.resource_name})
-                              </ActionButton>
-                            </Box>
-                          </Stack>
-                        </Paper>
-                      ))
-                    )}
-                  </Stack>
-
-                  <Divider />
-
-                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                    <ActionButton disabled={busy} onClick={handleCancelDeletion}>
-                      Annuler la suppression
-                    </ActionButton>
-                    <ActionButton emphasis="quiet" disabled={busy} onClick={handleCloseFollowUp}>
-                      Fermer le suivi
-                    </ActionButton>
-                  </Stack>
-                </Stack>
-              ) : (
-                <Stack component="form" spacing={2.5} onSubmit={handleSubmit} aria-busy={busy}>
-                  <Stack
-                    direction={{ xs: "column", sm: "row" }}
-                    spacing={1}
-                    role="group"
-                    aria-label="Objectif de la démarche"
-                  >
-                    <ActionButton
-                      emphasis={mode === "reactivate" ? "primary" : "secondary"}
-                      aria-pressed={mode === "reactivate"}
-                      onClick={() => { setMode("reactivate"); setError(null); }}
-                    >
-                      Réactiver un compte suspendu
-                    </ActionButton>
-                    <ActionButton
-                      emphasis={mode === "follow_up" ? "primary" : "secondary"}
-                      aria-pressed={mode === "follow_up"}
-                      onClick={() => { setMode("follow_up"); setError(null); }}
-                    >
-                      Suivre une suppression en cours
-                    </ActionButton>
-                  </Stack>
-
-                  <ChoiceField
-                    label="Méthode de vérification"
-                    value={proofKind}
-                    onChange={(value) => {
-                      const next = value === "code" ? "code" : "password";
-                      if (next === "code") setPassword("");
-                      setProofKind(next);
-                    }}
-                    options={[
-                      { value: "password", label: "Mot de passe" },
-                      { value: "code", label: "Code à 6 chiffres par e-mail (compte sans mot de passe)" },
-                    ]}
-                  />
-
-                  <TextField
-                    id={`${id}-email`}
-                    name="email"
-                    type="email"
-                    autoComplete="email"
-                    label="Adresse e-mail du compte"
-                    value={email}
-                    onChange={(e) => { setEmail(e.target.value); }}
-                    required
-                    fullWidth
-                    disabled={busy}
-                  />
-
-                  {proofKind === "password" ? (
-                    <TextField
-                      id={`${id}-password`}
-                      name="password"
-                      type="password"
-                      autoComplete="current-password"
-                      label="Mot de passe"
-                      value={password}
-                      onChange={(e) => { setPassword(e.target.value); }}
-                      required
-                      fullWidth
-                      disabled={busy}
-                    />
-                  ) : (
-                    <Stack spacing={1.5}>
-                      <Box>
-                        <ActionButton
-                          emphasis="secondary"
-                          disabled={busy || !email.trim()}
-                          onClick={handleSendCode}
-                        >
-                          Envoyer un code à 6 chiffres par e-mail
-                        </ActionButton>
-                      </Box>
-                      <TextField
-                        id={`${id}-email-code`}
-                        name="verification_code"
-                        autoComplete="one-time-code"
-                        label="Code reçu par e-mail (6 chiffres)"
-                        value={verificationCode}
-                        onChange={(e) => { setVerificationCode(e.target.value); }}
-                        required
-                        fullWidth
-                        disabled={busy}
-                        slotProps={{ htmlInput: { inputMode: "numeric", maxLength: 6 } }}
-                      />
-                    </Stack>
-                  )}
-
-                  <TextField
-                    id={`${id}-totp`}
-                    name="totp_code"
-                    autoComplete="one-time-code"
-                    label="Code TOTP (si la double authentification est active)"
-                    value={totpCode}
-                    onChange={(e) => { setTotpCode(e.target.value); }}
-                    fullWidth
-                    disabled={busy}
-                    slotProps={{ htmlInput: { inputMode: "numeric", maxLength: 6 } }}
-                  />
-
-                  <ActionButton type="submit" fullWidth size="large" disabled={busy}>
-                    {mode === "reactivate" ? "Réactiver mon compte" : "Accéder au suivi limité"}
-                  </ActionButton>
-                </Stack>
-              )}
+              {renderMainContent()}
             </Stack>
           </Paper>
         </Stack>

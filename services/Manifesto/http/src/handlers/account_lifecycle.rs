@@ -696,3 +696,398 @@ async fn internal_archive_org_projects(
         &serde_json::json!({ "disabled_project_ids": disabled_project_ids }),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        internal_account_lifecycle_routes, internal_archive_org_projects, internal_cancel_transfer,
+        internal_erasure, internal_pending_transfers, internal_responsibilities, map_domain_status,
+        map_lifecycle_cmd_error,
+    };
+    use async_trait::async_trait;
+    use axum::body::{to_bytes, Body};
+    use axum::extract::{Path, Request, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use browser_session_proof::step_up::STEP_UP_VERIFIED_AT_HEADER;
+    use chrono::Utc;
+    use manifesto_application::usecase::account_lifecycle::ProjectLifecycleUseCase;
+    use manifesto_domain::port::repository::account_lifecycle::{
+        ArchivedOrgProjectItem, BulkProjectTransferOutcome, BulkUnarchiveMode,
+        BulkUnarchiveOutcome, CreateContributionInput, CreateProjectSuccessionTransferInput,
+        CustodyPurgeBatch, PrivateMaterialAuthorEntry, ProjectContributionView,
+        ProjectLifecycleError, ProjectLifecycleRepository, ProjectPendingTransfer,
+        ProjectResponsibilityItem, ProjectSuccessionCandidate, UnarchiveProjectOutcome,
+    };
+    use rustycog::command::CommandError;
+    use rustycog::permission::PrincipalPolicy;
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use tower::ServiceExt as _;
+    use uuid::Uuid;
+
+    struct StubRepo {
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl ProjectLifecycleRepository for StubRepo {
+        async fn list_user_organization_ids(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<Uuid>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn assess_responsibilities(
+            &self,
+            _: Uuid,
+            iss: &str,
+            _: &BTreeMap<Uuid, Vec<ProjectSuccessionCandidate>>,
+        ) -> Result<Vec<ProjectResponsibilityItem>, ProjectLifecycleError> {
+            if self.fail {
+                return Err(ProjectLifecycleError::Unavailable);
+            }
+            let pid = Uuid::new_v4();
+            Ok(vec![ProjectResponsibilityItem {
+                project_id: pid,
+                project_name: "Alpha".into(),
+                owner_type: "personal".into(),
+                organization_id: None,
+                status: "active".into(),
+                archive_reason: None,
+                blocking: true,
+                required_responsibility: "owner".into(),
+                covered_by_org_inheritance: false,
+                requires_direct_project_transfer: true,
+                allowed_actions: vec!["transfer_owner".into()],
+                eligible_successors: Vec::new(),
+                pending_transfer: Some(ProjectPendingTransfer {
+                    transfer_id: Uuid::new_v4(),
+                    project_id: pid,
+                    project_name: "Alpha".into(),
+                    organization_id: None,
+                    nominee_user_id: Uuid::new_v4(),
+                    nominee_issuer: iss.to_owned(),
+                    status: "pending".into(),
+                    expires_at: Utc::now(),
+                }),
+            }])
+        }
+        async fn list_pending_transfers_by_initiator(
+            &self,
+            _: Uuid,
+            iss: &str,
+        ) -> Result<Vec<ProjectPendingTransfer>, ProjectLifecycleError> {
+            Ok(vec![ProjectPendingTransfer {
+                transfer_id: Uuid::new_v4(),
+                project_id: Uuid::new_v4(),
+                project_name: "Alpha".into(),
+                organization_id: None,
+                nominee_user_id: Uuid::new_v4(),
+                nominee_issuer: iss.to_owned(),
+                status: "pending".into(),
+                expires_at: Utc::now(),
+            }])
+        }
+        async fn list_incoming_transfers_for_nominee(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<ProjectPendingTransfer>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn create_succession_transfer(
+            &self,
+            _: CreateProjectSuccessionTransferInput,
+        ) -> Result<ProjectPendingTransfer, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::Unavailable)
+        }
+        async fn create_bulk_succession_transfers(
+            &self,
+            _: &[Uuid],
+            _: Uuid,
+            _: &str,
+            _: Uuid,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<BulkProjectTransferOutcome, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::Unavailable)
+        }
+        async fn cancel_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<(), ProjectLifecycleError> {
+            if self.fail {
+                Err(ProjectLifecycleError::TransferAlreadyEffective)
+            } else {
+                Ok(())
+            }
+        }
+        async fn accept_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<ProjectPendingTransfer, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::Unavailable)
+        }
+        async fn decline_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+        async fn archive_organization_projects(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<Uuid>, ProjectLifecycleError> {
+            Ok(vec![Uuid::new_v4()])
+        }
+        async fn list_archived_org_projects(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<ArchivedOrgProjectItem>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn project_unarchive_meta(
+            &self,
+            _: Uuid,
+        ) -> Result<Option<(String, Option<Uuid>, String)>, ProjectLifecycleError> {
+            Ok(None)
+        }
+        async fn unarchive_project(
+            &self,
+            pid: Uuid,
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<UnarchiveProjectOutcome, ProjectLifecycleError> {
+            Ok(UnarchiveProjectOutcome {
+                project_id: pid,
+                status: "active".into(),
+                visibility: "private".into(),
+            })
+        }
+        async fn unarchive_organization_projects(
+            &self,
+            oid: Uuid,
+            _: BulkUnarchiveMode,
+            _: &[Uuid],
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<BulkUnarchiveOutcome, ProjectLifecycleError> {
+            Ok(BulkUnarchiveOutcome {
+                organization_id: oid,
+                unarchived_project_ids: Vec::new(),
+                skipped_independent_project_ids: Vec::new(),
+            })
+        }
+        async fn list_contributions(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<ProjectContributionView>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn create_contribution(
+            &self,
+            _: CreateContributionInput,
+        ) -> Result<ProjectContributionView, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::Unavailable)
+        }
+        async fn incorporate_contribution(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<ProjectContributionView, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::Unavailable)
+        }
+        async fn record_private_material_authors(
+            &self,
+            _: &[PrivateMaterialAuthorEntry],
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+        async fn is_private_material_erased(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<bool, ProjectLifecycleError> {
+            Ok(false)
+        }
+        async fn list_unerased_private_materials(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<CustodyPurgeBatch>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn mark_private_materials_erased(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &[Uuid],
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+        async fn apply_account_erasure(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), ProjectLifecycleError> {
+            if self.fail {
+                Err(ProjectLifecycleError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn maps_manifesto_cmd_and_domain_errors() {
+        let empty = HeaderMap::new();
+        let _ = map_lifecycle_cmd_error(
+            CommandError::business("public_step_up_required", "need"),
+            &empty,
+        );
+        let mut fresh = HeaderMap::new();
+        fresh.insert(
+            STEP_UP_VERIFIED_AT_HEADER,
+            Utc::now().timestamp().to_string().parse().expect("hdr"),
+        );
+        let _ = map_lifecycle_cmd_error(
+            CommandError::business("public_step_up_required", "need"),
+            &fresh,
+        );
+        let _ = map_lifecycle_cmd_error(CommandError::business("not_found", "nf"), &empty);
+
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::NotFound),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::PermissionDenied),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::PublicReopenRequiresStepUp),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::InvalidInput("x".into())),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::ParentOrganizationArchived),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::TransferAlreadyEffective),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::Conflict("x".into())),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            map_domain_status(&ProjectLifecycleError::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    fn json_req(body: String) -> Request {
+        Request::builder().body(Body::from(body)).expect("req")
+    }
+
+    #[tokio::test]
+    async fn internal_manifesto_lifecycle_routes_enforce_mtls_and_serve_all_endpoints() {
+        let policy = Arc::new(PrincipalPolicy::new("https://iam.test", false).expect("policy"));
+        let uc = Arc::new(ProjectLifecycleUseCase::new(
+            Arc::new(StubRepo { fail: false }),
+            policy.clone(),
+            None,
+            None,
+        ));
+        let router = internal_account_lifecycle_routes(uc.clone(), &["iam.local".into()]);
+        let unauth = Request::builder()
+            .method("POST")
+            .uri("/manifesto/internal/account-lifecycle/v1/erasure")
+            .body(Body::from("{}"))
+            .expect("req");
+        assert_eq!(
+            router.oneshot(unauth).await.expect("resp").status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let principal =
+            json!({ "user_id": Uuid::new_v4(), "issuer": "https://iam.test" }).to_string();
+        let bad_q = Request::builder()
+            .uri("/x?q=1")
+            .body(Body::from(principal.clone()))
+            .expect("req");
+        assert_eq!(
+            internal_responsibilities(State(uc.clone()), bad_q)
+                .await
+                .unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+        let r1 = internal_responsibilities(State(uc.clone()), json_req(principal.clone()))
+            .await
+            .expect("r1");
+        let b1: Value =
+            serde_json::from_slice(&to_bytes(r1.into_body(), 4096).await.expect("b")).expect("j");
+        assert_eq!(b1["items"].as_array().expect("arr").len(), 1);
+
+        let r2 = internal_pending_transfers(State(uc.clone()), json_req(principal.clone()))
+            .await
+            .expect("r2");
+        assert_eq!(r2.status(), StatusCode::OK);
+
+        let cancel = json!({
+            "initiator_user_id": Uuid::new_v4(),
+            "initiator_issuer": "https://iam.test",
+            "resource_id": Uuid::new_v4(),
+            "transfer_id": Uuid::new_v4()
+        })
+        .to_string();
+        let r3 = internal_cancel_transfer(State(uc.clone()), json_req(cancel.clone()))
+            .await
+            .expect("r3");
+        assert_eq!(r3.status(), StatusCode::OK);
+
+        let r4 = internal_erasure(State(uc.clone()), json_req(principal))
+            .await
+            .expect("r4");
+        assert_eq!(r4.status(), StatusCode::OK);
+
+        let arch_body =
+            json!({ "actor_user_id": Uuid::new_v4(), "actor_issuer": "https://iam.test" })
+                .to_string();
+        let r5 =
+            internal_archive_org_projects(State(uc), Path(Uuid::new_v4()), json_req(arch_body))
+                .await
+                .expect("r5");
+        assert_eq!(r5.status(), StatusCode::OK);
+
+        let fail_uc = Arc::new(ProjectLifecycleUseCase::new(
+            Arc::new(StubRepo { fail: true }),
+            policy,
+            None,
+            None,
+        ));
+        assert_eq!(
+            internal_cancel_transfer(State(fail_uc), json_req(cancel))
+                .await
+                .unwrap_err(),
+            StatusCode::CONFLICT
+        );
+    }
+}

@@ -901,3 +901,85 @@ async fn manifesto_app_nobypassrls_erasure_scrubs_attachments_outbox_and_archive
     assert!(att_author.is_none(), "S-12: scrub retained attachment");
     assert_manifesto_archiver_erasure(&fixture, &app_repo, org_id, pid, archiver).await;
 }
+
+#[tokio::test]
+#[serial]
+async fn project_incoming_pending_lists_and_decline_lifecycle_work_end_to_end() {
+    use manifesto_domain::port::repository::account_lifecycle::ProjectLifecycleRepository as _;
+    use manifesto_infra::repository::account_lifecycle::PostgresProjectLifecycleRepository;
+
+    let (fixture, base, client, openfga, _) =
+        setup_with_peers(ManifestoOutboundOverrides::default())
+            .await
+            .expect("setup");
+    let db = fixture.db();
+    let (owner, nominee) = (Uuid::new_v4(), Uuid::new_v4());
+    let (proj, _) = DbFixtures::create_project_with_owner(&db, owner)
+        .await
+        .expect("project");
+    openfga
+        .allow(
+            platform_subject(owner),
+            Permission::Owner,
+            ResourceRef::new("project", proj.id()),
+        )
+        .await
+        .unwrap();
+
+    let created = client
+        .post(format!(
+            "{base}/api/projects/{}/succession-transfers",
+            proj.id()
+        ))
+        .browser_session(browser_subject(owner))
+        .json(&json!({
+            "nominee_user_id": nominee,
+            "nominee_issuer": PLATFORM_ISSUER
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let tid = Uuid::parse_str(
+        created.json::<Value>().await.unwrap()["transfer_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let incoming: Value = client
+        .get(format!("{base}/api/me/succession-transfers"))
+        .browser_session(browser_subject(nominee))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(incoming["transfers"].as_array().unwrap().len(), 1);
+
+    let repo = PostgresProjectLifecycleRepository::new(db.clone(), None);
+    assert_eq!(
+        repo.list_pending_transfers_by_initiator(owner, PLATFORM_ISSUER)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let declined = client
+        .post(format!("{base}/api/succession-transfers/{tid}/decline"))
+        .browser_session(browser_subject(nominee))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(declined.status(), StatusCode::OK);
+
+    let decline_again = client
+        .post(format!("{base}/api/succession-transfers/{tid}/decline"))
+        .browser_session(browser_subject(nominee))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decline_again.status(), StatusCode::CONFLICT);
+}

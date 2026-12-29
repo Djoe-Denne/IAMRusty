@@ -836,3 +836,443 @@ impl CommandHandler<IncorporateProjectContributionCommand> for ProjectLifecycleC
             .map_err(map_err)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        decode_attachment_payloads, map_err, AcceptProjectSuccessionTransferCommand,
+        AssessProjectResponsibilitiesCommand, BulkProjectSuccessionTransferCommand,
+        BulkUnarchiveOrgProjectsCommand, CancelProjectSuccessionTransferCommand,
+        CreateAttachmentPayload, CreateProjectContributionCommand,
+        CreateProjectSuccessionTransferCommand, DeclineProjectSuccessionTransferCommand,
+        IncorporateProjectContributionCommand, ListArchivedOrgProjectsCommand,
+        ListIncomingProjectTransfersCommand, ListProjectContributionsCommand,
+        ProjectLifecycleCommandHandler, ProjectLifecycleErrorMapper, UnarchiveProjectCommand,
+    };
+    use crate::usecase::account_lifecycle::ProjectLifecycleUseCase;
+    use async_trait::async_trait;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use manifesto_domain::port::repository::account_lifecycle::{
+        ArchivedOrgProjectItem, BulkProjectTransferOutcome, BulkUnarchiveMode,
+        BulkUnarchiveOutcome, ContributionKind, CreateContributionInput,
+        CreateProjectSuccessionTransferInput, CustodyPurgeBatch, PrivateMaterialAuthorEntry,
+        ProjectContributionView, ProjectLifecycleError, ProjectLifecycleRepository,
+        ProjectPendingTransfer, ProjectResponsibilityItem, ProjectSuccessionCandidate,
+        UnarchiveProjectOutcome,
+    };
+    use rustycog::command::{Command, CommandError, CommandErrorMapper, CommandHandler};
+    use rustycog::permission::PrincipalPolicy;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    struct StubRepo;
+
+    #[async_trait]
+    impl ProjectLifecycleRepository for StubRepo {
+        async fn list_user_organization_ids(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<Uuid>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn assess_responsibilities(
+            &self,
+            _: Uuid,
+            _: &str,
+            _: &BTreeMap<Uuid, Vec<ProjectSuccessionCandidate>>,
+        ) -> Result<Vec<ProjectResponsibilityItem>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn list_pending_transfers_by_initiator(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<ProjectPendingTransfer>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn list_incoming_transfers_for_nominee(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<ProjectPendingTransfer>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn create_succession_transfer(
+            &self,
+            _: CreateProjectSuccessionTransferInput,
+        ) -> Result<ProjectPendingTransfer, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::NotFound)
+        }
+        async fn create_bulk_succession_transfers(
+            &self,
+            _: &[Uuid],
+            _: Uuid,
+            _: &str,
+            _: Uuid,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<BulkProjectTransferOutcome, ProjectLifecycleError> {
+            Ok(BulkProjectTransferOutcome {
+                created_transfers: Vec::new(),
+                skipped_already_pending_project_ids: Vec::new(),
+            })
+        }
+        async fn cancel_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+        async fn accept_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<ProjectPendingTransfer, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::NotFound)
+        }
+        async fn decline_succession_transfer(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+        async fn archive_organization_projects(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<Uuid>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn list_archived_org_projects(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<ArchivedOrgProjectItem>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn project_unarchive_meta(
+            &self,
+            _: Uuid,
+        ) -> Result<Option<(String, Option<Uuid>, String)>, ProjectLifecycleError> {
+            Ok(None)
+        }
+        async fn unarchive_project(
+            &self,
+            pid: Uuid,
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<UnarchiveProjectOutcome, ProjectLifecycleError> {
+            Ok(UnarchiveProjectOutcome {
+                project_id: pid,
+                status: "active".into(),
+                visibility: "private".into(),
+            })
+        }
+        async fn unarchive_organization_projects(
+            &self,
+            oid: Uuid,
+            _: BulkUnarchiveMode,
+            _: &[Uuid],
+            _: Uuid,
+            _: &str,
+            _: bool,
+        ) -> Result<BulkUnarchiveOutcome, ProjectLifecycleError> {
+            Ok(BulkUnarchiveOutcome {
+                organization_id: oid,
+                unarchived_project_ids: Vec::new(),
+                skipped_independent_project_ids: Vec::new(),
+            })
+        }
+        async fn list_contributions(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<ProjectContributionView>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn create_contribution(
+            &self,
+            _: CreateContributionInput,
+        ) -> Result<ProjectContributionView, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::NotFound)
+        }
+        async fn incorporate_contribution(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<ProjectContributionView, ProjectLifecycleError> {
+            Err(ProjectLifecycleError::NotFound)
+        }
+        async fn record_private_material_authors(
+            &self,
+            _: &[PrivateMaterialAuthorEntry],
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+        async fn is_private_material_erased(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<bool, ProjectLifecycleError> {
+            Ok(false)
+        }
+        async fn list_unerased_private_materials(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<Vec<CustodyPurgeBatch>, ProjectLifecycleError> {
+            Ok(Vec::new())
+        }
+        async fn mark_private_materials_erased(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &[Uuid],
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+        async fn apply_account_erasure(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<(), ProjectLifecycleError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn maps_errors_and_validates_attachment_payloads() {
+        for err in [
+            ProjectLifecycleError::NotFound,
+            ProjectLifecycleError::PermissionDenied,
+            ProjectLifecycleError::InvalidInput("x".into()),
+            ProjectLifecycleError::ParentOrganizationArchived,
+            ProjectLifecycleError::PublicReopenRequiresStepUp,
+            ProjectLifecycleError::TransferAlreadyEffective,
+            ProjectLifecycleError::Conflict("x".into()),
+            ProjectLifecycleError::Unavailable,
+        ] {
+            let _ = map_err(err);
+        }
+        assert!(matches!(
+            ProjectLifecycleErrorMapper.map_error(Box::new(std::io::Error::other("io"))),
+            CommandError::Infrastructure { .. }
+        ));
+        assert!(decode_attachment_payloads(vec![CreateAttachmentPayload {
+            file_name: "../evil".into(),
+            content_type: "text/plain".into(),
+            content_base64: STANDARD.encode(b"a"),
+        }])
+        .is_err());
+        assert!(decode_attachment_payloads(vec![CreateAttachmentPayload {
+            file_name: "ok.txt".into(),
+            content_type: String::new(),
+            content_base64: STANDARD.encode(b"a"),
+        }])
+        .is_err());
+        assert!(decode_attachment_payloads(vec![CreateAttachmentPayload {
+            file_name: "ok.txt".into(),
+            content_type: "text/plain".into(),
+            content_base64: "%%%".into(),
+        }])
+        .is_err());
+        assert!(decode_attachment_payloads(
+            (0..11)
+                .map(|_| CreateAttachmentPayload {
+                    file_name: "a.txt".into(),
+                    content_type: "text/plain".into(),
+                    content_base64: STANDARD.encode(b"a"),
+                })
+                .collect()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_manifesto_lifecycle_commands() {
+        assert!(
+            AssessProjectResponsibilitiesCommand::new(Uuid::nil(), "x".into())
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ListIncomingProjectTransfersCommand::new(Uuid::nil(), "x".into())
+                .validate()
+                .is_err()
+        );
+        assert!(DeclineProjectSuccessionTransferCommand::new(
+            Uuid::nil(),
+            Uuid::new_v4(),
+            "x".into()
+        )
+        .validate()
+        .is_err());
+        assert!(ListArchivedOrgProjectsCommand::new(Uuid::nil())
+            .validate()
+            .is_err());
+        assert!(
+            UnarchiveProjectCommand::new(Uuid::nil(), Uuid::new_v4(), "x".into(), false)
+                .validate()
+                .is_err()
+        );
+        assert!(BulkUnarchiveOrgProjectsCommand::new(
+            Uuid::nil(),
+            BulkUnarchiveMode::AllEligible,
+            vec![],
+            Uuid::new_v4(),
+            "x".into(),
+            false
+        )
+        .validate()
+        .is_err());
+        assert!(ListProjectContributionsCommand::new(Uuid::nil())
+            .validate()
+            .is_err());
+        assert!(
+            IncorporateProjectContributionCommand::new(Uuid::nil(), Uuid::new_v4())
+                .validate()
+                .is_err()
+        );
+        assert!(
+            CreateProjectContributionCommand::new(CreateContributionInput {
+                project_id: Uuid::nil(),
+                kind: ContributionKind::Message,
+                parent_id: None,
+                author_user_id: Uuid::new_v4(),
+                author_issuer: "https://iam".into(),
+                author_display_label: None,
+                co_author_user_ids: Vec::new(),
+                title: None,
+                body: String::new(),
+                attachments: Vec::new(),
+            })
+            .validate()
+            .is_err()
+        );
+    }
+
+    fn stub_handler() -> ProjectLifecycleCommandHandler {
+        let policy = Arc::new(PrincipalPolicy::new("https://iam.test", false).expect("policy"));
+        let uc = Arc::new(ProjectLifecycleUseCase::new(
+            Arc::new(StubRepo),
+            policy,
+            None,
+            None,
+        ));
+        ProjectLifecycleCommandHandler::new(uc)
+    }
+
+    #[tokio::test]
+    async fn executes_manifesto_transfer_command_handlers() {
+        let handler = stub_handler();
+        let (uid, tid, pid) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let iss = "https://iam.test".to_owned();
+
+        let inc = ListIncomingProjectTransfersCommand::new(uid, iss.clone());
+        assert_eq!(inc.command_type(), ListIncomingProjectTransfersCommand::KEY);
+        assert!(!inc.command_id().is_nil());
+        inc.validate().expect("valid");
+        assert!(matches!(
+            handler.handle(inc).await.expect("incoming").as_slice(),
+            []
+        ));
+
+        let dec = DeclineProjectSuccessionTransferCommand::new(tid, uid, iss.clone());
+        assert_eq!(
+            dec.command_type(),
+            DeclineProjectSuccessionTransferCommand::KEY
+        );
+        assert!(!dec.command_id().is_nil());
+        dec.validate().expect("valid");
+        handler.handle(dec).await.expect("decline");
+
+        let bulk = BulkProjectSuccessionTransferCommand::new(
+            vec![pid],
+            uid,
+            iss.clone(),
+            Uuid::new_v4(),
+            iss.clone(),
+            None,
+        );
+        assert!(!bulk.command_id().is_nil());
+        assert_eq!(
+            bulk.command_type(),
+            BulkProjectSuccessionTransferCommand::KEY
+        );
+        bulk.validate().expect("valid");
+        let _ = handler.handle(bulk).await.expect("bulk");
+
+        let tr =
+            CreateProjectSuccessionTransferCommand::new(CreateProjectSuccessionTransferInput {
+                project_id: pid,
+                initiator_user_id: uid,
+                initiator_issuer: iss.clone(),
+                nominee_user_id: Uuid::new_v4(),
+                nominee_issuer: iss.clone(),
+                nominee_email: None,
+            });
+        assert!(!tr.command_id().is_nil());
+        assert_eq!(
+            tr.command_type(),
+            CreateProjectSuccessionTransferCommand::KEY
+        );
+        assert!(handler.handle(tr).await.is_err());
+
+        let can = CancelProjectSuccessionTransferCommand::new(pid, tid, uid, iss.clone());
+        assert!(!can.command_id().is_nil());
+        assert_eq!(
+            can.command_type(),
+            CancelProjectSuccessionTransferCommand::KEY
+        );
+        handler.handle(can).await.expect("cancel");
+
+        let acc = AcceptProjectSuccessionTransferCommand::new(tid, uid, iss);
+        assert!(!acc.command_id().is_nil());
+        assert_eq!(
+            acc.command_type(),
+            AcceptProjectSuccessionTransferCommand::KEY
+        );
+        assert!(handler.handle(acc).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn executes_manifesto_archive_and_contribution_command_handlers() {
+        let handler = stub_handler();
+        let (tid, pid, oid) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+        let arch = ListArchivedOrgProjectsCommand::new(oid);
+        assert!(!arch.command_id().is_nil());
+        assert_eq!(arch.command_type(), ListArchivedOrgProjectsCommand::KEY);
+        assert!(matches!(
+            handler.handle(arch).await.expect("arch").as_slice(),
+            []
+        ));
+
+        let contribs = ListProjectContributionsCommand::new(pid);
+        assert!(!contribs.command_id().is_nil());
+        assert_eq!(
+            contribs.command_type(),
+            ListProjectContributionsCommand::KEY
+        );
+        assert!(matches!(
+            handler.handle(contribs).await.expect("contribs").as_slice(),
+            []
+        ));
+
+        let incorp = IncorporateProjectContributionCommand::new(pid, tid);
+        assert!(!incorp.command_id().is_nil());
+        assert_eq!(
+            incorp.command_type(),
+            IncorporateProjectContributionCommand::KEY
+        );
+        assert!(handler.handle(incorp).await.is_err());
+    }
+}

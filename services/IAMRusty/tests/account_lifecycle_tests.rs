@@ -754,3 +754,55 @@ async fn due_erasure_scrubs_pii_notifies_peers_and_is_idempotent() {
     let empty: [Uuid; 0] = [];
     assert_eq!(second.erased_users, empty);
 }
+
+#[tokio::test]
+#[serial]
+async fn wrong_password_and_wrong_challenge_code_charge_failure_counters() {
+    let h = setup_lifecycle_harness().await;
+    let db = fixture_writer(&h.fixture).expect("writer db");
+    let email = "evan.failures@example.test";
+    let user = DbFixtures::create_user_with_email_password(&db, email, PASSWORD, Some("evanfail"))
+        .await
+        .expect("user");
+    let uid = user.id();
+    let susp = admitted(
+        h.client
+            .post(format!("{}/api/me/lifecycle/suspend", h.base)),
+        uid,
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .expect("suspend");
+    assert_eq!(susp.status(), StatusCode::OK);
+
+    let bad_pw = browser_origin(h.client.post(format!(
+        "{}/api/browser/account-lifecycle/reactivate",
+        h.base
+    )))
+    .json(&json!({ "email": email, "password": "WrongPassword-999!" }))
+    .send()
+    .await
+    .expect("wrong pw reactivate");
+    assert_eq!(bad_pw.status(), StatusCode::UNAUTHORIZED);
+
+    let ch = browser_origin(h.client.post(format!(
+        "{}/api/browser/account-lifecycle/challenge-code",
+        h.base
+    )))
+    .json(&json!({ "email": email, "purpose": "reactivate" }))
+    .send()
+    .await
+    .expect("request code");
+    assert_eq!(ch.status(), StatusCode::ACCEPTED);
+
+    let bad_code = browser_origin(h.client.post(format!(
+        "{}/api/browser/account-lifecycle/reactivate",
+        h.base
+    )))
+    .json(&json!({ "email": email, "verification_code": "000000" }))
+    .send()
+    .await
+    .expect("wrong code reactivate");
+    assert_eq!(bad_code.status(), StatusCode::UNAUTHORIZED);
+}

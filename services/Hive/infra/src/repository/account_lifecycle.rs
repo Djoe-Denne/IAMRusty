@@ -1383,3 +1383,108 @@ impl ManifestoOrgArchiveClient for HttpManifestoOrgArchiveClient {
         Ok(body.disabled_project_ids)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{HttpManifestoOrgArchiveClient, UnavailableManifestoOrgArchiveClient};
+    use hive_domain::port::account_lifecycle::{ManifestoOrgArchiveClient, OrgLifecycleError};
+    use serde_json::json;
+    use uuid::Uuid;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn unavailable_client_and_invalid_http_client_configs_fail_closed() {
+        let org_id = Uuid::new_v4();
+        let actor_id = Uuid::new_v4();
+        assert_eq!(
+            UnavailableManifestoOrgArchiveClient
+                .archive_organization_projects(org_id, actor_id, "https://iam.test")
+                .await
+                .unwrap_err(),
+            OrgLifecycleError::CascadeUnavailable
+        );
+        assert!(HttpManifestoOrgArchiveClient::new("not a url", 2, None, None, None).is_err());
+        assert!(HttpManifestoOrgArchiveClient::new(
+            "http://remote.example:8443",
+            2,
+            None,
+            None,
+            None
+        )
+        .is_err());
+        assert!(HttpManifestoOrgArchiveClient::new(
+            "http://127.0.0.1:8443",
+            2,
+            Some("/nonexistent/ca.pem"),
+            None,
+            None,
+        )
+        .is_err());
+        assert!(HttpManifestoOrgArchiveClient::new(
+            "http://127.0.0.1:8443",
+            2,
+            None,
+            Some("/nonexistent/cert.pem"),
+            Some("/nonexistent/key.pem"),
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn http_manifesto_cascade_client_parses_success_and_rejects_errors() {
+        let server = MockServer::start().await;
+        let org_id = Uuid::new_v4();
+        let proj_id = Uuid::new_v4();
+        let actor_id = Uuid::new_v4();
+        let endpoint = format!(
+            "/manifesto/internal/account-lifecycle/v1/organizations/{org_id}/archive-projects"
+        );
+
+        Mock::given(method("POST"))
+            .and(path(endpoint.as_str()))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "disabled_project_ids": [proj_id] })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client =
+            HttpManifestoOrgArchiveClient::new(&server.uri(), 3, None, None, None).expect("client");
+        let ids = client
+            .archive_organization_projects(org_id, actor_id, "https://iam.test")
+            .await
+            .expect("cascade ok");
+        assert_eq!(ids, vec![proj_id]);
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path(endpoint.as_str()))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client
+                .archive_organization_projects(org_id, actor_id, "https://iam.test")
+                .await
+                .unwrap_err(),
+            OrgLifecycleError::CascadeUnavailable
+        );
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path(endpoint.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{bad-json"))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client
+                .archive_organization_projects(org_id, actor_id, "https://iam.test")
+                .await
+                .unwrap_err(),
+            OrgLifecycleError::CascadeUnavailable
+        );
+    }
+}
