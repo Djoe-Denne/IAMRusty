@@ -5,8 +5,8 @@
 // by the container-backed Rust integration suites (`account_lifecycle_tests`).
 import { sleep } from 'k6';
 import http from 'k6/http';
-import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
+import { createFailureTracker } from '../../lib/summary.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import {
   browserSession,
@@ -21,8 +21,21 @@ import {
 } from '../../lib/browser-session.js';
 
 const CASE = 'auth-account-lifecycle';
-const failedStatus = new Gauge('lifecycle_failed_status');
 const contract = scenarioContract(CASE);
+const failures = createFailureTracker(CASE, [
+  'internal-lifecycle-routes-blocked',
+  'org-and-projects-created',
+  'responsibilities-block-lifecycle',
+  'cross-tenant-actions-refused',
+  'org-transfer-and-cancel-race',
+  'project-contributions-created',
+  'org-archive-cascades-and-clears-blocker',
+  'deletion-requires-explicit-ack',
+  'suspend-and-session-cutoff',
+  'reactivate-preserves-archives',
+  'org-unarchive-and-eligible-bulk-reopen',
+  'pending-deletion-followup-no-session-and-cancel',
+]);
 const target = campaignTarget();
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -106,10 +119,7 @@ async function close(session, name) {
 }
 
 function observe(name, condition, response) {
-  if (!condition && response && Number.isInteger(response.status)) {
-    failedStatus.add(response.status);
-  }
-  record(contract, name, condition, true);
+  return failures.observe(contract, name, condition, response);
 }
 
 async function verifyProjectReady(session, projectId, name) {
@@ -251,7 +261,8 @@ export default async function () {
       { email: owner.email, password: owner.password }, 'reactivate-suspended');
     const reauth = await browserSession(target.origin);
     const reauthRes = await reauth.password(owner, 'owner-reauth-after-reactivate');
-    activeOwner = reauth;
+    if (reauth.sessionCookie()) activeOwner = reauth;
+    const ownerClient = reauth.sessionCookie() ? reauth : first;
     observe('reactivate-preserves-archives',
       reactivated.status === 200 && noStore(reactivated) && header(reactivated, 'Set-Cookie') === undefined
       && json(reactivated)?.status === 'active'
@@ -260,11 +271,11 @@ export default async function () {
       && identity(reauthRes, owner, true),
       reactivated.status !== 200 ? reactivated : reauthRes);
 
-    const unarchivedOrg = await reauth.resource('POST', `/hive/api/organizations/${orgId}/unarchive`, {}, 'unarchive-org');
-    const archivedList = await reauth.resource(
+    const unarchivedOrg = await ownerClient.resource('POST', `/hive/api/organizations/${orgId}/unarchive`, {}, 'unarchive-org');
+    const archivedList = await ownerClient.resource(
       'GET', `/manifesto/api/organizations/${orgId}/archived-projects`, undefined, 'list-archived-org-projects');
     const listedProjects = json(archivedList)?.projects || [];
-    const bulkReopen = await reauth.resource(
+    const bulkReopen = await ownerClient.resource(
       'POST', `/manifesto/api/organizations/${orgId}/projects/unarchive`, { mode: 'all_eligible' }, 'bulk-reopen-eligible');
     const bulkBody = json(bulkReopen);
     observe('org-unarchive-and-eligible-bulk-reopen',
@@ -277,12 +288,12 @@ export default async function () {
       && !bulkBody.unarchived_project_ids.includes(projIndepId)
       && Array.isArray(bulkBody?.skipped_independent_project_ids)
       && bulkBody.skipped_independent_project_ids.includes(projIndepId),
-      bulkReopen);
+      unarchivedOrg.status !== 200 ? unarchivedOrg : (archivedList.status !== 200 ? archivedList : bulkReopen));
 
-    const reArchiveOrg = await reauth.resource('POST', `/hive/api/organizations/${orgId}/archive`, {}, 'rearchive-before-del');
-    const delRes = await reauth.resource('POST', '/iam/api/me/lifecycle/deletion',
+    const reArchiveOrg = await ownerClient.resource('POST', `/hive/api/organizations/${orgId}/archive`, {}, 'rearchive-before-del');
+    const delRes = await ownerClient.resource('POST', '/iam/api/me/lifecycle/deletion',
       { acknowledge_irreversible_effects: true }, 'request-deletion');
-    const delCutoff = probeSessionRefused(reauth, 'pending-deletion-session-cutoff');
+    const delCutoff = probeSessionRefused(ownerClient, 'pending-deletion-session-cutoff');
     const fuAuth = anonRequest('POST', '/iam/api/browser/account-lifecycle/follow-up/authenticate',
       { email: owner.email, password: owner.password }, 'followup-authenticate');
     const fuToken = json(fuAuth)?.followup_token;
@@ -299,7 +310,7 @@ export default async function () {
       'followup-cancel-deletion', { 'X-Account-Followup-Token': fuToken || 'invalid' });
     const finalSession = await browserSession(target.origin);
     const finalLogin = await finalSession.password(owner, 'owner-login-after-cancel');
-    activeOwner = finalSession;
+    if (finalSession.sessionCookie()) activeOwner = finalSession;
     observe('pending-deletion-followup-no-session-and-cancel',
       reArchiveOrg.status === 200
       && delRes.status === 200 && json(delRes)?.status === 'pending_deletion'
@@ -311,7 +322,11 @@ export default async function () {
       && fuStatus.status === 200 && json(fuStatus)?.status === 'pending_deletion' && tokenless(fuStatus)
       && fuCancel.status === 200 && json(fuCancel)?.status === 'active'
       && identity(finalLogin, owner, true),
-      fuCancel.status !== 200 ? fuCancel : finalLogin);
+      reArchiveOrg.status !== 200 ? reArchiveOrg : (
+        delRes.status !== 200 ? delRes : (
+          fuAuth.status !== 200 ? fuAuth : (
+            fuStatus.status !== 200 ? fuStatus : (
+              fuCancel.status !== 200 ? fuCancel : finalLogin)))));
   } finally {
     await close(activeOwner, 'owner-logout');
     await close(second, 'other-logout');
@@ -320,12 +335,5 @@ export default async function () {
 }
 
 export function handleSummary(data) {
-  const summary = contract.summary(data);
-  const status = data.metrics.lifecycle_failed_status?.values?.value;
-  if (Number.isInteger(status)) {
-    summary[`${__ENV.K6_SUMMARY_PATH}.lifecycle.json`] = JSON.stringify({
-      case: CASE, run_id: __ENV.K6_RUN_ID, status,
-    });
-  }
-  return summary;
+  return failures.attach(contract.summary(data), data);
 }

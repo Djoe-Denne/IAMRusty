@@ -5,6 +5,7 @@
 import http from 'k6/http';
 import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
+import { createFailureTracker } from '../../lib/summary.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import {
   browserSession,
@@ -18,6 +19,18 @@ import {
 const CASE = 'auth-instant-revocation';
 const failedStatus = new Gauge('revocation_failed_status');
 const contract = scenarioContract(CASE);
+const failures = createFailureTracker(CASE, [
+  'private-routes-blocked',
+  'member-added-both-orgs',
+  'cached-org-reads-allowed',
+  'member-removed-org-a',
+  'revoked-org-a-denied-immediately',
+  'unrelated-org-b-stays-allowed',
+  'project-member-added',
+  'cached-project-read-allowed',
+  'project-member-removed',
+  'revoked-project-denied-immediately',
+]);
 const target = campaignTarget();
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -75,7 +88,7 @@ function observe(name, condition, response) {
   if (!condition && response && Number.isInteger(response.status)) {
     failedStatus.add(response.status);
   }
-  record(contract, name, condition, true);
+  return failures.observe(contract, name, condition, response);
 }
 
 export default async function () {
@@ -91,8 +104,9 @@ export default async function () {
     const p1 = probePrivate('/hive/internal/authorization/v1/projection', 'private-hive-projection');
     const p2 = probePrivate('/hive/internal/authorization/v1/read', 'private-hive-read');
     const p3 = probePrivate('/manifesto/internal/authorization/v1/projection', 'private-manifesto-projection');
-    record(contract, 'private-routes-blocked',
-      p1.status === 404 && p2.status === 404 && p3.status === 404, true);
+    observe('private-routes-blocked',
+      p1.status === 404 && p2.status === 404 && p3.status === 404,
+      p1.status !== 404 ? p1 : (p2.status !== 404 ? p2 : p3));
 
     const slugA = `k6-rev-a-${target.run_id}`;
     const slugB = `k6-rev-b-${target.run_id}`;
@@ -115,14 +129,16 @@ export default async function () {
       user_id: other.id,
       roles: [{ organization_id: orgB, resource: 'organization', permissions: 'Read' }],
     }, 'add-member-b');
-    record(contract, 'member-added-both-orgs', addA.status === 200 && addB.status === 200, true);
+    observe('member-added-both-orgs', addA.status === 200 && addB.status === 200,
+      addA.status !== 200 ? addA : addB);
 
     const warmA1 = await second.resource('GET', `/hive/api/organizations/${orgA}`, undefined, 'read-org-a-warm1');
     const warmA2 = await second.resource('GET', `/hive/api/organizations/${orgA}`, undefined, 'read-org-a-warm2');
     const warmB = await second.resource('GET', `/hive/api/organizations/${orgB}`, undefined, 'read-org-b-warm');
-    record(contract, 'cached-org-reads-allowed',
+    observe('cached-org-reads-allowed',
       warmA1.status === 200 && warmA2.status === 200 && warmB.status === 200
-      && json(warmA2)?.id === orgA && json(warmB)?.id === orgB && tokenless(warmA2), true);
+      && json(warmA2)?.id === orgA && json(warmB)?.id === orgB && tokenless(warmA2),
+      warmA1.status !== 200 ? warmA1 : (warmA2.status !== 200 ? warmA2 : warmB));
 
     const removed = await first.resource('DELETE', `/hive/api/organizations/${orgA}/members/${other.id}`,
       undefined, 'remove-member-a');
@@ -169,7 +185,7 @@ export default async function () {
 }
 
 export function handleSummary(data) {
-  const summary = contract.summary(data);
+  const summary = failures.attach(contract.summary(data), data);
   const status = data.metrics.revocation_failed_status?.values?.value;
   if (Number.isInteger(status)) {
     summary[`${__ENV.K6_SUMMARY_PATH}.revocation.json`] = JSON.stringify({

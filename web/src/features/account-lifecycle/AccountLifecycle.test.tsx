@@ -1517,6 +1517,25 @@ describe("AccountLifecycle UI components", () => {
       fetchMock.mockRejectedValueOnce(new Error("net"));
       await flush(() => { closeBtn?.click(); });
       expect(host.textContent).not.toContain("Projet Suivi");
+
+      // 3) Email challenge-code error and network-error branches.
+      const methodSelect = host.querySelectorAll("select")[1];
+      if (methodSelect instanceof HTMLSelectElement) {
+        const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+        const setter: unknown = desc ? Reflect.get(desc, "set") : undefined;
+        await flush(() => {
+          if (typeof setter === "function") Reflect.apply(setter, methodSelect, ["code"]);
+          methodSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      }
+      const sendCode = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Envoyer un code"));
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 503 }));
+      await flush(() => { sendCode()?.click(); });
+      expect(host.textContent).toContain("Impossible d’envoyer le code pour le moment. Réessayez");
+
+      fetchMock.mockRejectedValueOnce(new Error("net"));
+      await flush(() => { sendCode()?.click(); });
+      expect(host.textContent).toContain("Impossible d’envoyer le code pour le moment.");
     } finally {
       vi.unstubAllGlobals();
       await flush(() => { root.unmount(); });

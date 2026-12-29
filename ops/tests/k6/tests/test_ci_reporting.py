@@ -925,5 +925,47 @@ gh() {
                 self.assertEqual((result.returncode, output), (0, expected))
 
 
+class ItemizedFailureReportingTests(unittest.TestCase):
+    def test_failure_details_reports_each_failed_check_http_status_and_request_cardinality(self):
+        case = "auth-account-lifecycle"
+        expected_reqs = e.CATALOG[case]["requests"]
+        summary = dict(
+            version=1, run_id=RUN, phase="HTTP", cases=[case], expected=1,
+            started=1, completed=1, iterations=1, requests=expected_reqs + 5,
+            checks={
+                "org-and-projects-created": dict(passes=0, fails=1),
+                "org-archive-cascades-and-clears-blocker": dict(passes=0, fails=1),
+                "owner-authenticated": dict(passes=1, fails=0),
+            },
+        )
+        process = dict(
+            exit=99, cleanup=True, summary_status="captured", failed_summary=summary,
+            check_failure_statuses={
+                "org-and-projects-created": 422,
+                "org-archive-cascades-and-clears-blocker": 503,
+                "undeclared-check": 500,
+                "owner-authenticated": "SECRET_BODY",
+            },
+        )
+        detail, observed, complete = r.failure_details(case, process, RUN)
+        self.assertFalse(complete)
+        self.assertEqual(len(observed), 3)
+        self.assertIn(f"requests={expected_reqs + 5} (expected {expected_reqs})", detail)
+        self.assertIn("org-and-projects-created (HTTP 422)", detail)
+        self.assertIn("org-archive-cascades-and-clears-blocker (HTTP 503)", detail)
+        self.assertNotIn("SECRET_BODY", detail)
+        self.assertNotIn("undeclared-check", detail)
+
+    def test_failure_details_reports_skipped_prerequisite_case(self):
+        detail, observed, complete = r.failure_details(
+            "auth-organization-custody",
+            {"skipped_due_to_prerequisite": "auth-work-organizations"},
+            RUN,
+        )
+        self.assertFalse(complete)
+        self.assertEqual(observed, {})
+        self.assertIn("skipped because prerequisite auth-work-organizations failed", detail)
+
+
 if __name__ == "__main__":
     unittest.main()

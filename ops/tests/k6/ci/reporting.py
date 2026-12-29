@@ -123,9 +123,24 @@ def check_counts(counts):
     return f"{counts['passes']} passed, {counts['fails']} failed"
 
 
+def validated_failure_statuses(case, raw):
+    """Return strictly bounded {declared_check: http_status_int} for diagnostic reporting."""
+    if not isinstance(raw, dict) or case not in evidence.CASES:
+        return {}
+    declared = evidence.CASES[case][1]
+    clean = {}
+    for name, code in raw.items():
+        if name in declared and type(code) is int and (code == 0 or 100 <= code <= 599):
+            clean[name] = code
+    return clean
+
+
 def failure_details(case, process, run_id):
     if not isinstance(process, dict):
         return None
+    skipped_prereq = process.get("skipped_due_to_prerequisite")
+    if isinstance(skipped_prereq, str) and skipped_prereq in evidence.CASES:
+        return f"{case}: skipped because prerequisite {skipped_prereq} failed", {}, False
     code = process.get("exit")
     status = process.get("summary_status")
     has_exit = type(code) is int and -255 <= code <= 255
@@ -146,11 +161,23 @@ def failure_details(case, process, run_id):
             status = "invalid"
         else:
             observed = summary["checks"]
+            expected_reqs = evidence.CATALOG[case]["requests"]
             complete = (summary["started"] == summary["completed"] == summary["iterations"] == 1
-                        and summary["requests"] == evidence.CATALOG[case]["requests"])
-            counters = ", ".join(f"{key}={summary[key] if summary[key] is not None else 'unavailable'}"
-                                 for key in ("started", "completed", "iterations", "requests"))
-            failed = ", ".join(name for name in sorted(observed) if observed[name]["fails"])
+                        and summary["requests"] == expected_reqs)
+            counter_parts = []
+            for key in ("started", "completed", "iterations", "requests"):
+                val = summary[key] if summary[key] is not None else "unavailable"
+                if key == "requests" and summary[key] is not None and summary[key] != expected_reqs:
+                    counter_parts.append(f"requests={val} (expected {expected_reqs})")
+                else:
+                    counter_parts.append(f"{key}={val}")
+            counters = ", ".join(counter_parts)
+            statuses = validated_failure_statuses(case, process.get("check_failure_statuses"))
+            failed_items = [
+                f"{name} (HTTP {statuses[name]})" if name in statuses else name
+                for name in sorted(observed) if observed[name]["fails"]
+            ]
+            failed = ", ".join(failed_items)
             message += f"; {counters}; failed checks: {failed or 'none observed'}"
             message += f"; observed checks: {len(observed)}/{len(evidence.CASES[case][1])}"
             account_status = process.get("activation_account_status")
@@ -366,16 +393,24 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
     (destination / ".nojekyll").write_text("", encoding="ascii")
     for case, (detail, observed, _) in failures.items():
         print("E2E failure: " + detail)
+        statuses = validated_failure_statuses(
+            case, (processes.get(case) or {}).get("check_failure_statuses") if isinstance(processes.get(case), dict) else None
+        )
         for check, counts in sorted(observed.items()):
-            print(f"E2E observation: {case}.{check}: {check_counts(counts)}")
+            suffix = f" (HTTP {statuses[check]})" if counts.get("fails") and check in statuses else ""
+            print(f"E2E observation: {case}.{check}: {check_counts(counts)}{suffix}")
     if summary_path:
         with Path(summary_path).open("a", encoding="utf-8") as stream:
             stream.write(f"## E2E : {status} — {passed}/{expected} checks\n\nApplications `{target_sha}` ; harness `{harness_sha}`.\n\n"
                          f"[Run]({run_url}) · [Public reports](https://{repository.split('/')[0].lower()}.github.io/{repository.split('/')[1]}/)\n")
-            for detail, observed, _ in failures.values():
+            for case, (detail, observed, _) in failures.items():
                 stream.write("\n- " + detail + "\n")
+                statuses = validated_failure_statuses(
+                    case, (processes.get(case) or {}).get("check_failure_statuses") if isinstance(processes.get(case), dict) else None
+                )
                 for check, counts in sorted(observed.items()):
-                    stream.write(f"  - `{check}`: {check_counts(counts)}\n")
+                    suffix = f" (HTTP {statuses[check]})" if counts.get("fails") and check in statuses else ""
+                    stream.write(f"  - `{check}`: {check_counts(counts)}{suffix}\n")
     return metric
 
 
