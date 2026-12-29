@@ -1,3 +1,4 @@
+pub mod account_lifecycle;
 pub mod custody;
 pub mod directory;
 pub mod external_link;

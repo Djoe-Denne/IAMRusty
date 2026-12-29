@@ -145,7 +145,7 @@
     },
     "OrganizationCreated": {
       "type": "object", "additionalProperties": false,
-      "required": ["id", "name", "slug", "description", "avatar_url", "owner_user_id", "settings", "created_at", "updated_at", "member_count", "role_count", "is_owner", "user_role"],
+      "required": ["id", "name", "slug", "description", "avatar_url", "owner_user_id", "settings", "created_at", "updated_at", "archived", "member_count", "role_count", "is_owner", "user_role"],
       "properties": {
         "id": { "$ref": "#/definitions/NonNilUuid" },
         "name": { "$ref": "#/definitions/OrganizationName" },
@@ -159,11 +159,195 @@
         },
         "created_at": { "$ref": "#/definitions/DateTime" },
         "updated_at": { "$ref": "#/definitions/DateTime" },
+        "archived": { "const": false },
+        "archived_at": { "$ref": "#/definitions/DateTime" },
         "member_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
         "role_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
         "is_owner": { "const": true },
         "user_role": { "type": "null" }
       }
+    },
+    "AccountLifecycleStatus": { "enum": ["active", "suspended", "pending_deletion", "erased"] },
+    "TransferScope": { "enum": ["organization", "project"] },
+    "OrgTransferRole": { "enum": ["owner", "admin"] },
+    "ProjectArchiveReason": { "enum": ["independent", "organization_archive"] },
+    "ContributionKind": { "enum": ["message", "draft", "proposal", "incorporated"] },
+    "SixDigitCode": { "type": "string", "minLength": 6, "maxLength": 6 },
+    "AccountLifecycleSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user_id", "status", "deletion_grace_days"],
+      "properties": {
+        "user_id": { "$ref": "#/definitions/NonNilUuid" },
+        "status": { "$ref": "#/definitions/AccountLifecycleStatus" },
+        "suspended_at": { "$ref": "#/definitions/DateTime" },
+        "deletion_requested_at": { "$ref": "#/definitions/DateTime" },
+        "erasure_due_at": { "$ref": "#/definitions/DateTime" },
+        "erased_at": { "$ref": "#/definitions/DateTime" },
+        "deletion_grace_days": { "type": "integer", "minimum": 1, "maximum": 365 }
+      }
+    },
+    "SuccessionCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user_id", "issuer", "is_organization_admin"],
+      "properties": {
+        "user_id": { "$ref": "#/definitions/NonNilUuid" },
+        "issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "display_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "is_organization_admin": { "type": "boolean" }
+      }
+    },
+    "PendingTransferSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transfer_id", "scope", "resource_id", "resource_name", "nominee_user_id", "nominee_issuer", "status", "expires_at"],
+      "properties": {
+        "transfer_id": { "$ref": "#/definitions/NonNilUuid" },
+        "scope": { "$ref": "#/definitions/TransferScope" },
+        "resource_id": { "$ref": "#/definitions/NonNilUuid" },
+        "resource_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+        "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "status": { "enum": ["pending", "accepted", "declined", "cancelled", "expired"] },
+        "expires_at": { "$ref": "#/definitions/DateTime" }
+      }
+    },
+    "OrgPendingTransfer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transfer_id", "organization_id", "organization_name", "nominee_user_id", "nominee_issuer", "target_role", "status", "expires_at"],
+      "properties": {
+        "transfer_id": { "$ref": "#/definitions/NonNilUuid" },
+        "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+        "organization_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+        "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "target_role": { "$ref": "#/definitions/OrgTransferRole" },
+        "status": { "enum": ["pending", "accepted", "declined", "cancelled", "expired"] },
+        "expires_at": { "$ref": "#/definitions/DateTime" }
+      }
+    },
+    "ProjectPendingTransfer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transfer_id", "project_id", "project_name", "nominee_user_id", "nominee_issuer", "status", "expires_at"],
+      "properties": {
+        "transfer_id": { "$ref": "#/definitions/NonNilUuid" },
+        "project_id": { "$ref": "#/definitions/NonNilUuid" },
+        "project_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+        "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+        "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "status": { "enum": ["pending", "accepted", "declined", "cancelled", "expired"] },
+        "expires_at": { "$ref": "#/definitions/DateTime" }
+      }
+    },
+    "OrgResponsibilityItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["organization_id", "organization_name", "archived", "blocking", "required_responsibility", "covered_by_other_admin", "allowed_actions", "eligible_successors"],
+      "properties": {
+        "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+        "organization_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "archived": { "type": "boolean" },
+        "blocking": { "type": "boolean" },
+        "required_responsibility": { "type": "string", "minLength": 1 },
+        "covered_by_other_admin": { "type": "boolean" },
+        "allowed_actions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "eligible_successors": { "type": "array", "items": { "$ref": "#/definitions/SuccessionCandidate" } },
+        "pending_transfer": { "$ref": "#/definitions/OrgPendingTransfer" }
+      }
+    },
+    "ProjectResponsibilityItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_id", "project_name", "owner_type", "status", "blocking", "required_responsibility", "covered_by_org_inheritance", "requires_direct_project_transfer", "allowed_actions", "eligible_successors"],
+      "properties": {
+        "project_id": { "$ref": "#/definitions/NonNilUuid" },
+        "project_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "owner_type": { "enum": ["personal", "organization"] },
+        "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+        "status": { "enum": ["draft", "active", "archived", "suspended"] },
+        "archive_reason": { "$ref": "#/definitions/ProjectArchiveReason" },
+        "blocking": { "type": "boolean" },
+        "required_responsibility": { "type": "string", "minLength": 1 },
+        "covered_by_org_inheritance": { "type": "boolean" },
+        "requires_direct_project_transfer": { "type": "boolean" },
+        "allowed_actions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "eligible_successors": { "type": "array", "items": { "$ref": "#/definitions/SuccessionCandidate" } },
+        "pending_transfer": { "$ref": "#/definitions/ProjectPendingTransfer" }
+      }
+    },
+    "ArchivedOrgProjectItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_id", "project_name", "visibility", "archive_reason", "eligible_for_bulk_reopen"],
+      "properties": {
+        "project_id": { "$ref": "#/definitions/NonNilUuid" },
+        "project_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "visibility": { "enum": ["public", "internal", "private"] },
+        "archive_reason": { "$ref": "#/definitions/ProjectArchiveReason" },
+        "archived_at": { "$ref": "#/definitions/DateTime" },
+        "eligible_for_bulk_reopen": { "type": "boolean" }
+      }
+    },
+    "ContributionAttachmentView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "file_name", "content_type", "size_bytes"],
+      "properties": {
+        "id": { "$ref": "#/definitions/NonNilUuid" },
+        "file_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "content_type": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "size_bytes": { "$ref": "#/definitions/SafeNonNegativeInt" }
+      }
+    },
+    "ProjectContributionView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "project_id", "kind", "co_author_user_ids", "body", "deleted_placeholder", "anonymized", "attachments", "created_at", "updated_at"],
+      "properties": {
+        "id": { "$ref": "#/definitions/NonNilUuid" },
+        "project_id": { "$ref": "#/definitions/NonNilUuid" },
+        "kind": { "$ref": "#/definitions/ContributionKind" },
+        "parent_id": { "$ref": "#/definitions/NonNilUuid" },
+        "author_user_id": { "$ref": "#/definitions/NonNilUuid" },
+        "author_display_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "co_author_user_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } },
+        "title": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "body": { "type": "string" },
+        "deleted_placeholder": { "type": "boolean" },
+        "anonymized": { "const": false },
+        "attachments": { "type": "array", "items": { "$ref": "#/definitions/ContributionAttachmentView" } },
+        "created_at": { "$ref": "#/definitions/DateTime" },
+        "updated_at": { "$ref": "#/definitions/DateTime" },
+        "incorporated_at": { "$ref": "#/definitions/DateTime" }
+      }
+    },
+    "LifecycleCredentialProof": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["email", "password"],
+          "properties": {
+            "email": { "type": "string", "minLength": 3, "maxLength": 320 },
+            "password": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "totp_code": { "$ref": "#/definitions/SixDigitCode" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["email", "verification_code"],
+          "properties": {
+            "email": { "type": "string", "minLength": 3, "maxLength": 320 },
+            "verification_code": { "$ref": "#/definitions/SixDigitCode" },
+            "totp_code": { "$ref": "#/definitions/SixDigitCode" }
+          }
+        }
+      ]
     },
     "ProtectionVersion": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "ProtectionReference": { "oneOf": [{ "$ref": "#/definitions/NonNilUuid" }, { "type": "null" }] },
@@ -762,6 +946,8 @@
             "owner_type": { "enum": ["personal", "organization"] },
             "owner_id": { "$ref": "#/definitions/NonNilUuid" },
             "created_by": { "$ref": "#/definitions/NonNilUuid" },
+            "created_by_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "archive_reason": { "$ref": "#/definitions/ProjectArchiveReason" },
             "visibility": { "const": "public" },
             "created_at": { "$ref": "#/definitions/DateTime" },
             "updated_at": { "$ref": "#/definitions/DateTime" },
@@ -1794,6 +1980,862 @@
           ]
         }
       }
+    },
+    {
+      "id": "iam.me.lifecycle.get",
+      "service": "iam",
+      "method": "GET",
+      "path_template": "/iam/api/me/lifecycle",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/AccountLifecycleSummary" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/AccountLifecycleSummary" }
+      }
+    },
+    {
+      "id": "iam.me.lifecycle.suspend",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/me/lifecycle/suspend",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/AccountLifecycleSummary" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/AccountLifecycleSummary" }
+      }
+    },
+    {
+      "id": "iam.me.lifecycle.deletion",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/me/lifecycle/deletion",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["acknowledge_irreversible_effects"],
+          "properties": { "acknowledge_irreversible_effects": { "type": "boolean" } }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["acknowledge_irreversible_effects"],
+          "properties": { "acknowledge_irreversible_effects": { "type": "boolean" } }
+        }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/AccountLifecycleSummary" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/AccountLifecycleSummary" }
+      }
+    },
+    {
+      "id": "iam.browser.lifecycle.challenge_code",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/account-lifecycle/challenge-code",
+      "auth": "anonymous",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["email", "purpose"],
+          "properties": {
+            "email": { "type": "string", "minLength": 3, "maxLength": 320 },
+            "purpose": { "enum": ["reactivate", "follow_up"] }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["email", "purpose"],
+          "properties": {
+            "email": { "type": "string", "minLength": 3, "maxLength": 320 },
+            "purpose": { "enum": ["reactivate", "follow_up"] }
+          }
+        }
+      },
+      "response": {
+        "status": 202,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["accepted"],
+          "properties": { "accepted": { "const": true } }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["accepted"],
+          "properties": { "accepted": { "type": "boolean" } }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.lifecycle.reactivate",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/account-lifecycle/reactivate",
+      "auth": "anonymous",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/LifecycleCredentialProof" },
+        "backend_consumer_schema": { "$ref": "#/definitions/LifecycleCredentialProof" }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "organizations_unarchived", "projects_unarchived"],
+          "properties": {
+            "status": { "const": "active" },
+            "organizations_unarchived": { "const": false },
+            "projects_unarchived": { "const": false }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["status", "organizations_unarchived", "projects_unarchived"],
+          "properties": {
+            "status": { "const": "active" },
+            "organizations_unarchived": { "type": "boolean" },
+            "projects_unarchived": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.lifecycle.followup_authenticate",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/account-lifecycle/follow-up/authenticate",
+      "auth": "anonymous",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/LifecycleCredentialProof" },
+        "backend_consumer_schema": { "$ref": "#/definitions/LifecycleCredentialProof" }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["followup_token", "expires_at", "status", "deletion_requested_at", "erasure_due_at", "pending_transfers", "transfers_complete"],
+          "properties": {
+            "followup_token": { "type": "string", "minLength": 16, "maxLength": 256 },
+            "expires_at": { "$ref": "#/definitions/DateTime" },
+            "status": { "const": "pending_deletion" },
+            "deletion_requested_at": { "$ref": "#/definitions/DateTime" },
+            "erasure_due_at": { "$ref": "#/definitions/DateTime" },
+            "pending_transfers": { "type": "array", "items": { "$ref": "#/definitions/PendingTransferSummary" } },
+            "transfers_complete": { "type": "boolean" }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["followup_token", "expires_at", "status", "deletion_requested_at", "erasure_due_at", "pending_transfers", "transfers_complete"],
+          "properties": {
+            "followup_token": { "type": "string", "minLength": 16, "maxLength": 256 },
+            "expires_at": { "$ref": "#/definitions/DateTime" },
+            "status": { "const": "pending_deletion" },
+            "deletion_requested_at": { "$ref": "#/definitions/DateTime" },
+            "erasure_due_at": { "$ref": "#/definitions/DateTime" },
+            "pending_transfers": { "type": "array", "items": { "$ref": "#/definitions/PendingTransferSummary" } },
+            "transfers_complete": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.lifecycle.followup_status",
+      "service": "iam",
+      "method": "GET",
+      "path_template": "/iam/api/browser/account-lifecycle/follow-up/status",
+      "auth": "followup_token",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "deletion_requested_at", "erasure_due_at", "pending_transfers", "transfers_complete"],
+          "properties": {
+            "status": { "const": "pending_deletion" },
+            "deletion_requested_at": { "$ref": "#/definitions/DateTime" },
+            "erasure_due_at": { "$ref": "#/definitions/DateTime" },
+            "pending_transfers": { "type": "array", "items": { "$ref": "#/definitions/PendingTransferSummary" } },
+            "transfers_complete": { "type": "boolean" }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["status", "deletion_requested_at", "erasure_due_at", "pending_transfers", "transfers_complete"],
+          "properties": {
+            "status": { "const": "pending_deletion" },
+            "deletion_requested_at": { "$ref": "#/definitions/DateTime" },
+            "erasure_due_at": { "$ref": "#/definitions/DateTime" },
+            "pending_transfers": { "type": "array", "items": { "$ref": "#/definitions/PendingTransferSummary" } },
+            "transfers_complete": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.lifecycle.followup_cancel_deletion",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/account-lifecycle/follow-up/cancel-deletion",
+      "auth": "followup_token",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "completed_transfers_undone", "completed_archives_undone", "pending_transfers_auto_cancelled"],
+          "properties": {
+            "status": { "const": "active" },
+            "completed_transfers_undone": { "const": false },
+            "completed_archives_undone": { "const": false },
+            "pending_transfers_auto_cancelled": { "const": false }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["status", "completed_transfers_undone", "completed_archives_undone", "pending_transfers_auto_cancelled"],
+          "properties": {
+            "status": { "const": "active" },
+            "completed_transfers_undone": { "type": "boolean" },
+            "completed_archives_undone": { "type": "boolean" },
+            "pending_transfers_auto_cancelled": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.lifecycle.followup_cancel_transfer",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/account-lifecycle/follow-up/cancel-transfer",
+      "auth": "followup_token",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["scope", "resource_id", "transfer_id"],
+          "properties": {
+            "scope": { "$ref": "#/definitions/TransferScope" },
+            "resource_id": { "$ref": "#/definitions/NonNilUuid" },
+            "transfer_id": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["scope", "resource_id", "transfer_id"],
+          "properties": {
+            "scope": { "$ref": "#/definitions/TransferScope" },
+            "resource_id": { "$ref": "#/definitions/NonNilUuid" },
+            "transfer_id": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["cancelled", "resource_unarchived"],
+          "properties": {
+            "cancelled": { "const": true },
+            "resource_unarchived": { "const": false }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["cancelled", "resource_unarchived"],
+          "properties": {
+            "cancelled": { "type": "boolean" },
+            "resource_unarchived": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "hive.me.responsibilities",
+      "service": "hive",
+      "method": "GET",
+      "path_template": "/hive/api/me/responsibilities",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["service", "status", "blocking_count", "organizations"],
+          "properties": {
+            "service": { "const": "hive" },
+            "status": { "const": "ready" },
+            "blocking_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "organizations": { "type": "array", "items": { "$ref": "#/definitions/OrgResponsibilityItem" } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["service", "status", "blocking_count", "organizations"],
+          "properties": {
+            "service": { "const": "hive" },
+            "status": { "const": "ready" },
+            "blocking_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "organizations": { "type": "array", "items": { "$ref": "#/definitions/OrgResponsibilityItem" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "hive.me.succession_transfers",
+      "service": "hive",
+      "method": "GET",
+      "path_template": "/hive/api/me/succession-transfers",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["transfers"],
+          "properties": { "transfers": { "type": "array", "items": { "$ref": "#/definitions/OrgPendingTransfer" } } }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["transfers"],
+          "properties": { "transfers": { "type": "array", "items": { "$ref": "#/definitions/OrgPendingTransfer" } } }
+        }
+      }
+    },
+    {
+      "id": "hive.organizations.archive",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/archive",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["organization_id", "archived_at", "disabled_project_ids"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "archived_at": { "$ref": "#/definitions/DateTime" },
+            "disabled_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["organization_id", "archived_at", "disabled_project_ids"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "archived_at": { "$ref": "#/definitions/DateTime" },
+            "disabled_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "hive.organizations.unarchive",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/unarchive",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["organization_id", "archived", "projects_reopened_automatically"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "archived": { "const": false },
+            "projects_reopened_automatically": { "const": false }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["organization_id", "archived", "projects_reopened_automatically"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "archived": { "type": "boolean" },
+            "projects_reopened_automatically": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "hive.organizations.succession_transfer_create",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/succession-transfers",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["nominee_user_id", "nominee_issuer", "target_role"],
+          "properties": {
+            "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+            "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "nominee_email": { "type": "string", "minLength": 3, "maxLength": 320 },
+            "target_role": { "$ref": "#/definitions/OrgTransferRole" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["nominee_user_id", "nominee_issuer", "target_role"],
+          "properties": {
+            "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+            "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "nominee_email": { "type": "string", "minLength": 3, "maxLength": 320 },
+            "target_role": { "$ref": "#/definitions/OrgTransferRole" }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/OrgPendingTransfer" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/OrgPendingTransfer" }
+      }
+    },
+    {
+      "id": "hive.succession_transfers.accept",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/succession-transfers/{transferId}/accept",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/OrgPendingTransfer" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/OrgPendingTransfer" }
+      }
+    },
+    {
+      "id": "hive.succession_transfers.decline",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/succession-transfers/{transferId}/decline",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["transfer_id", "status"],
+          "properties": {
+            "transfer_id": { "$ref": "#/definitions/NonNilUuid" },
+            "status": { "const": "declined" }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["transfer_id", "status"],
+          "properties": {
+            "transfer_id": { "$ref": "#/definitions/NonNilUuid" },
+            "status": { "const": "declined" }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.me.responsibilities",
+      "service": "manifesto",
+      "method": "GET",
+      "path_template": "/manifesto/api/me/responsibilities",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["service", "status", "blocking_count", "projects"],
+          "properties": {
+            "service": { "const": "manifesto" },
+            "status": { "const": "ready" },
+            "blocking_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "projects": { "type": "array", "items": { "$ref": "#/definitions/ProjectResponsibilityItem" } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["service", "status", "blocking_count", "projects"],
+          "properties": {
+            "service": { "const": "manifesto" },
+            "status": { "const": "ready" },
+            "blocking_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "projects": { "type": "array", "items": { "$ref": "#/definitions/ProjectResponsibilityItem" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.me.succession_transfers",
+      "service": "manifesto",
+      "method": "GET",
+      "path_template": "/manifesto/api/me/succession-transfers",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["transfers"],
+          "properties": { "transfers": { "type": "array", "items": { "$ref": "#/definitions/ProjectPendingTransfer" } } }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["transfers"],
+          "properties": { "transfers": { "type": "array", "items": { "$ref": "#/definitions/ProjectPendingTransfer" } } }
+        }
+      }
+    },
+    {
+      "id": "manifesto.projects.succession_transfer_create",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/projects/{projectId}/succession-transfers",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["nominee_user_id", "nominee_issuer"],
+          "properties": {
+            "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+            "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "nominee_email": { "type": "string", "minLength": 3, "maxLength": 320 }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["nominee_user_id", "nominee_issuer"],
+          "properties": {
+            "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+            "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "nominee_email": { "type": "string", "minLength": 3, "maxLength": 320 }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/ProjectPendingTransfer" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/ProjectPendingTransfer" }
+      }
+    },
+    {
+      "id": "manifesto.projects.succession_transfer_bulk",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/projects/succession-transfers/bulk",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["project_ids", "nominee_user_id", "nominee_issuer"],
+          "properties": {
+            "project_ids": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/NonNilUuid" } },
+            "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+            "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "nominee_email": { "type": "string", "minLength": 3, "maxLength": 320 }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["project_ids", "nominee_user_id", "nominee_issuer"],
+          "properties": {
+            "project_ids": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/NonNilUuid" } },
+            "nominee_user_id": { "$ref": "#/definitions/NonNilUuid" },
+            "nominee_issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "nominee_email": { "type": "string", "minLength": 3, "maxLength": 320 }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["created_transfers", "skipped_already_pending_project_ids"],
+          "properties": {
+            "created_transfers": { "type": "array", "items": { "$ref": "#/definitions/ProjectPendingTransfer" } },
+            "skipped_already_pending_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["created_transfers", "skipped_already_pending_project_ids"],
+          "properties": {
+            "created_transfers": { "type": "array", "items": { "$ref": "#/definitions/ProjectPendingTransfer" } },
+            "skipped_already_pending_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.succession_transfers.accept",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/succession-transfers/{transferId}/accept",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/ProjectPendingTransfer" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/ProjectPendingTransfer" }
+      }
+    },
+    {
+      "id": "manifesto.succession_transfers.decline",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/succession-transfers/{transferId}/decline",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["transfer_id", "status"],
+          "properties": {
+            "transfer_id": { "$ref": "#/definitions/NonNilUuid" },
+            "status": { "const": "declined" }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["transfer_id", "status"],
+          "properties": {
+            "transfer_id": { "$ref": "#/definitions/NonNilUuid" },
+            "status": { "const": "declined" }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.organizations.archived_projects",
+      "service": "manifesto",
+      "method": "GET",
+      "path_template": "/manifesto/api/organizations/{organizationId}/archived-projects",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["organization_id", "projects"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "projects": { "type": "array", "items": { "$ref": "#/definitions/ArchivedOrgProjectItem" } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["organization_id", "projects"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "projects": { "type": "array", "items": { "$ref": "#/definitions/ArchivedOrgProjectItem" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.projects.unarchive",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/projects/{projectId}/unarchive",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["project_id", "status", "visibility"],
+          "properties": {
+            "project_id": { "$ref": "#/definitions/NonNilUuid" },
+            "status": { "const": "active" },
+            "visibility": { "enum": ["public", "internal", "private"] }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["project_id", "status", "visibility"],
+          "properties": {
+            "project_id": { "$ref": "#/definitions/NonNilUuid" },
+            "status": { "const": "active" },
+            "visibility": { "enum": ["public", "internal", "private"] }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.organizations.projects_unarchive",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/organizations/{organizationId}/projects/unarchive",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "enum": ["selected", "all_eligible"] },
+            "project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "enum": ["selected", "all_eligible"] },
+            "project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["organization_id", "unarchived_project_ids", "skipped_independent_project_ids"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "unarchived_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } },
+            "skipped_independent_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["organization_id", "unarchived_project_ids", "skipped_independent_project_ids"],
+          "properties": {
+            "organization_id": { "$ref": "#/definitions/NonNilUuid" },
+            "unarchived_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } },
+            "skipped_independent_project_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.projects.contributions_list",
+      "service": "manifesto",
+      "method": "GET",
+      "path_template": "/manifesto/api/projects/{projectId}/contributions",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["project_id", "contributions"],
+          "properties": {
+            "project_id": { "$ref": "#/definitions/NonNilUuid" },
+            "contributions": { "type": "array", "items": { "$ref": "#/definitions/ProjectContributionView" } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object", "additionalProperties": true,
+          "required": ["project_id", "contributions"],
+          "properties": {
+            "project_id": { "$ref": "#/definitions/NonNilUuid" },
+            "contributions": { "type": "array", "items": { "$ref": "#/definitions/ProjectContributionView" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifesto.projects.contributions_create",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/projects/{projectId}/contributions",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "body"],
+          "properties": {
+            "kind": { "$ref": "#/definitions/ContributionKind" },
+            "parent_id": { "$ref": "#/definitions/NonNilUuid" },
+            "author_display_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "co_author_user_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } },
+            "title": { "type": "string", "minLength": 1, "maxLength": 255 },
+            "body": { "type": "string", "minLength": 1, "maxLength": 16384 }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "body"],
+          "properties": {
+            "kind": { "$ref": "#/definitions/ContributionKind" },
+            "parent_id": { "$ref": "#/definitions/NonNilUuid" },
+            "author_display_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "co_author_user_ids": { "type": "array", "items": { "$ref": "#/definitions/NonNilUuid" } },
+            "title": { "type": "string", "minLength": 1, "maxLength": 255 },
+            "body": { "type": "string", "minLength": 1, "maxLength": 16384 }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/ProjectContributionView" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/ProjectContributionView" }
+      }
+    },
+    {
+      "id": "manifesto.projects.contributions_incorporate",
+      "service": "manifesto",
+      "method": "POST",
+      "path_template": "/manifesto/api/projects/{projectId}/contributions/{contributionId}/incorporate",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+        "backend_consumer_schema": { "type": "object", "additionalProperties": false, "required": [], "properties": {} }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/ProjectContributionView" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/ProjectContributionView" }
+      }
     }
   ],
   "refinement_obligations": [
@@ -1992,6 +3034,59 @@
         "lhs": "reported_status",
         "rhs": "http_status",
         "offset": 0
+      }
+    },
+    {
+      "id": "iam.account_lifecycle.grace_days_bounds",
+      "description": "Backend deletion grace window (1..=365 days) implies a strictly positive bounded grace period for Web display.",
+      "variables": {
+        "deletion_grace_days": { "kind": "int" }
+      },
+      "backend_premise": {
+        "op": "and",
+        "args": [
+          { "op": "le", "lhs": 1, "rhs": "deletion_grace_days" },
+          { "op": "le", "lhs": "deletion_grace_days", "rhs": 365 }
+        ]
+      },
+      "frontend_conclusion": {
+        "op": "and",
+        "args": [
+          { "op": "le", "lhs": 1, "rhs": "deletion_grace_days" },
+          { "op": "le", "lhs": "deletion_grace_days", "rhs": 365 }
+        ]
+      }
+    },
+    {
+      "id": "manifesto.project_unarchive.eligible_bulk_excludes_independent",
+      "description": "Bulk organization reopen eligibility holds iff archive_reason is organization_archive (never independent).",
+      "variables": {
+        "archive_reason": { "kind": "enum", "domain": ["independent", "organization_archive"] },
+        "eligible_for_bulk_reopen": { "kind": "bool" }
+      },
+      "backend_premise": {
+        "op": "or",
+        "args": [
+          {
+            "op": "and",
+            "args": [
+              { "op": "eq", "var": "archive_reason", "value": "organization_archive" },
+              { "op": "eq", "var": "eligible_for_bulk_reopen", "value": true }
+            ]
+          },
+          {
+            "op": "and",
+            "args": [
+              { "op": "eq", "var": "archive_reason", "value": "independent" },
+              { "op": "eq", "var": "eligible_for_bulk_reopen", "value": false }
+            ]
+          }
+        ]
+      },
+      "frontend_conclusion": {
+        "op": "iff",
+        "lhs": { "op": "eq", "var": "eligible_for_bulk_reopen", "value": true },
+        "rhs": { "op": "eq", "var": "archive_reason", "value": "organization_archive" }
       }
     }
   ],

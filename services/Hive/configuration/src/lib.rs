@@ -98,6 +98,47 @@ pub struct AuthorizationJournalConfig {
     pub wake: Option<WakeRedisConfig>,
 }
 
+/// Standalone peer settings for account lifecycle and organization archival cascade (ADR 0425).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountLifecycleConfig {
+    /// Manifesto base URL used in standalone mode to cascade organization archival.
+    #[serde(default)]
+    pub manifesto_base_url: Option<String>,
+    /// Bounded HTTP timeout in seconds for Manifesto archive cascade (`1..=5`).
+    #[serde(default = "default_lifecycle_timeout")]
+    pub timeout_seconds: u64,
+    /// Optional CA bundle path for standalone Manifesto mTLS verification.
+    #[serde(default)]
+    pub manifesto_ca_file: Option<String>,
+    /// Optional client certificate PEM path for standalone Manifesto mTLS.
+    #[serde(default)]
+    pub manifesto_client_cert_file: Option<String>,
+    /// Optional client private key PEM path for standalone Manifesto mTLS.
+    #[serde(default)]
+    pub manifesto_client_key_file: Option<String>,
+    /// Optional IAM peer client certificate DNS SAN allowed to call Hive internal lifecycle routes.
+    #[serde(default)]
+    pub iam_peer_san: Option<String>,
+}
+
+const fn default_lifecycle_timeout() -> u64 {
+    3
+}
+
+impl Default for AccountLifecycleConfig {
+    fn default() -> Self {
+        Self {
+            manifesto_base_url: None,
+            timeout_seconds: default_lifecycle_timeout(),
+            manifesto_ca_file: None,
+            manifesto_client_cert_file: None,
+            manifesto_client_key_file: None,
+            iam_peer_san: None,
+        }
+    }
+}
+
 /// Main application configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +190,9 @@ pub struct AppConfig {
     /// Private authorization journal routes and Redis Pub/Sub cache invalidation.
     #[serde(default)]
     pub authorization: Option<AuthorizationJournalConfig>,
+    /// Account lifecycle and organization archive cascade configuration.
+    #[serde(default)]
+    pub account_lifecycle: AccountLifecycleConfig,
 }
 
 /***********************************

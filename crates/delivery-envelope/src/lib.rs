@@ -35,6 +35,7 @@ pub enum Purpose {
     SignUp,
     PasswordReset,
     ProfileVerification,
+    AccountLifecycleChallenge,
 }
 
 /// Reconstruct these values from the actual event, including its transport IDs.

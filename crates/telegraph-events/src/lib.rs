@@ -16,6 +16,29 @@ use rustycog::events::{BaseEvent, DomainEvent};
 pub enum TelegraphDomainEvent {
     #[serde(rename = "notification_created")]
     NotificationCreated(NotificationCreatedEvent),
+    #[serde(rename = "notifications_erased")]
+    NotificationsErased(NotificationsErasedEvent),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationsErasedEvent {
+    #[serde(flatten)]
+    pub base: BaseEvent,
+    pub user_id: Uuid,
+    pub notification_ids: Vec<Uuid>,
+    pub erased_at: DateTime<Utc>,
+}
+
+impl NotificationsErasedEvent {
+    #[must_use]
+    pub fn new(user_id: Uuid, notification_ids: Vec<Uuid>, erased_at: DateTime<Utc>) -> Self {
+        Self {
+            base: BaseEvent::new("notifications_erased".to_owned(), user_id),
+            user_id,
+            notification_ids,
+            erased_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,30 +66,35 @@ impl DomainEvent for TelegraphDomainEvent {
     fn event_type(&self) -> &str {
         match self {
             Self::NotificationCreated(event) => event.base.event_type.as_str(),
+            Self::NotificationsErased(event) => event.base.event_type.as_str(),
         }
     }
 
     fn event_id(&self) -> Uuid {
         match self {
             Self::NotificationCreated(event) => event.base.event_id,
+            Self::NotificationsErased(event) => event.base.event_id,
         }
     }
 
     fn aggregate_id(&self) -> Uuid {
         match self {
             Self::NotificationCreated(event) => event.base.aggregate_id,
+            Self::NotificationsErased(event) => event.base.aggregate_id,
         }
     }
 
     fn occurred_at(&self) -> DateTime<Utc> {
         match self {
             Self::NotificationCreated(event) => event.base.occurred_at,
+            Self::NotificationsErased(event) => event.base.occurred_at,
         }
     }
 
     fn version(&self) -> u32 {
         match self {
             Self::NotificationCreated(event) => event.base.version,
+            Self::NotificationsErased(event) => event.base.version,
         }
     }
 
@@ -78,6 +106,7 @@ impl DomainEvent for TelegraphDomainEvent {
     fn metadata(&self) -> HashMap<String, String> {
         match self {
             Self::NotificationCreated(event) => event.base.metadata.clone(),
+            Self::NotificationsErased(event) => event.base.metadata.clone(),
         }
     }
 }

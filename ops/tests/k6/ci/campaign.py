@@ -51,6 +51,7 @@ BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
 BROWSER_BINDING_CASE = "auth-browser-password-binding"
 SHARED_NAT_ADMISSION_CASE = "auth-shared-nat-admission"
 INSTANT_REVOCATION_CASE = "auth-instant-revocation"
+ACCOUNT_LIFECYCLE_CASE = "auth-account-lifecycle"
 WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
@@ -80,6 +81,7 @@ SHARDS = (
     "enterprise-custody",
     "enterprise-ldap",
     "enterprise-ad",
+    "account-lifecycle",
 )
 SHARD_ASSIGNMENTS = {
     "transport-oauth": frozenset((
@@ -113,12 +115,14 @@ SHARD_ASSIGNMENTS = {
         evidence.LDAP_CASE,
     )),
     "enterprise-ad": frozenset((evidence.AD_CASE,)),
+    "account-lifecycle": frozenset((ACCOUNT_LIFECYCLE_CASE,)),
 }
 COMPANION_MESH_CASES = frozenset((
     "auth-browser-logout",
     WORK_ORGANIZATIONS,
     evidence.CUSTODY_CASE,
     INSTANT_REVOCATION_CASE,
+    ACCOUNT_LIFECYCLE_CASE,
     evidence.LDAP_CASE,
     evidence.AD_CASE,
 ))
@@ -233,6 +237,32 @@ def read_failed_summary(path, run_id, case):
         return {"summary_status": "captured", "failed_summary": value}
     except (OSError, evidence.EvidenceError):
         return {"summary_status": "invalid"}
+
+
+def read_failure_statuses(path, run_id, case):
+    """Read strictly bounded {declared_check: http_status_int} from a failing child."""
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            return None
+        value = evidence.strict_json(raw)
+        if (not isinstance(value, dict) or value.keys() != {"case", "run_id", "statuses"}
+                or value["case"] != case or value["run_id"] != run_id
+                or not isinstance(value["statuses"], dict) or not value["statuses"]
+                or case not in evidence.CASES):
+            return None
+        declared = evidence.CASES[case][1]
+        statuses = {}
+        for name, code in value["statuses"].items():
+            if name not in declared or type(code) is not int or not (code == 0 or 100 <= code <= 599):
+                return None
+            statuses[name] = code
+        return statuses
+    except (OSError, evidence.EvidenceError):
+        return None
 
 
 def read_response_receipt(path, run_id, case, fields):
@@ -953,6 +983,7 @@ class Campaign:
                 if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, SHARED_NAT_ADMISSION_CASE,
                                                              evidence.LINK_EMAIL_CASE, WORK_ORGANIZATIONS,
                                                              evidence.CUSTODY_CASE, INSTANT_REVOCATION_CASE,
+                                                             ACCOUNT_LIFECYCLE_CASE,
                                                              *PROFILE_CASES, *INVITATION_CASES):
                     require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                     fixture = output / "private/browser-account.json"
@@ -1005,6 +1036,11 @@ class Campaign:
             if case not in self.state["completed_cases"]:
                 process.update(read_failed_summary(output / "private/summary.json", self.state["run_id"], case)
                                if child.cleanup is True else {"summary_status": "not_collected"})
+                if child.cleanup is True:
+                    failure_statuses = read_failure_statuses(
+                        output / "private/summary.json.failures.json", self.state["run_id"], case)
+                    if failure_statuses is not None:
+                        process["check_failure_statuses"] = failure_statuses
                 if case == evidence.CUSTODY_CASE and child.cleanup is True:
                     from custody_lab import browser_check_observation, failure_observation
                     process["custody_observation"] = failure_observation(self)
@@ -1182,6 +1218,18 @@ class Campaign:
             expected = self.state["name"] + "-hive-address." + NS + ".svc.cluster.local"
             require(peer == ["DNS:" + expected], "E2E_HIVE_ADDRESS_IDENTITY")
             iam_config = f'verified_address_hive_san = "{expected}"\n' + iam_config
+            iam_config += (
+                "\n[account_lifecycle.hive]\n"
+                f'url = "https://{pki.mesh_hostname(self.state["run_id"], "hive")}:8443"\n'
+                'ca_file = "/app/certs/ca.crt"\n'
+                'client_cert_file = "/app/certs/iam-service.crt"\n'
+                'client_key_file = "/app/certs/iam-service.key"\n'
+                "\n[account_lifecycle.manifesto]\n"
+                f'url = "https://{pki.mesh_hostname(self.state["run_id"], "manifesto")}:8443"\n'
+                'ca_file = "/app/certs/ca.crt"\n'
+                'client_cert_file = "/app/certs/iam-service.crt"\n'
+                'client_key_file = "/app/certs/iam-service.key"\n'
+            )
         if mail_enabled:
             mailbox = smtp_mailbox.provision(self)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
@@ -1299,6 +1347,29 @@ class Campaign:
         self.publish("admission.json", {"loaded_iam_destination": True, "jwks_compatible": True,
                                         "replica_checkpoint_applied": True})
 
+    def _missing_case_prerequisite(self, case, selected_set, browser_accounts, profile, invitation):
+        """Return the unmet prerequisite case id if a dependent case cannot meaningfully run."""
+        completed = set(self.state["completed_cases"])
+        needs_accounts = {
+            BROWSER_RECOVERY_CASE, SHARED_NAT_ADMISSION_CASE, *BROWSER_PASSWORD_CASES,
+            evidence.LINK_EMAIL_CASE, *PROFILE_CASES, INVITATION_CREATE, WORK_ORGANIZATIONS,
+            evidence.CUSTODY_CASE, INSTANT_REVOCATION_CASE, ACCOUNT_LIFECYCLE_CASE,
+            evidence.AD_CASE, evidence.LDAP_CASE,
+        }
+        if case in needs_accounts and browser_accounts is None and BROWSER_SIGNUP_CASE in selected_set:
+            return BROWSER_SIGNUP_CASE
+        if case in PROFILE_CASES and evidence.LINK_EMAIL_CASE not in completed:
+            return evidence.LINK_EMAIL_CASE
+        if case == PROFILE_CONFIRM_CASE and (PROFILE_REQUEST_CASE not in completed or profile is None):
+            return PROFILE_REQUEST_CASE
+        if case == INVITATION_ACCEPT and (INVITATION_CREATE not in completed or invitation is None):
+            return INVITATION_CREATE
+        if case == WORK_ORGANIZATIONS and "auth-browser-logout" not in completed:
+            return "auth-browser-logout"
+        if case == evidence.CUSTODY_CASE and WORK_ORGANIZATIONS not in completed:
+            return WORK_ORGANIZATIONS
+        return None
+
     def run_cases(self, shard=None):
         self.admit_services()
         shard = self.state.get("shard") if shard is None else shard
@@ -1317,89 +1388,126 @@ class Campaign:
                         "E2E_MAIL_CASE_ORDER")
         browser_accounts = None
         profile = invitation = None
+        failed_cases = []
+        first_error = None
         if BROWSER_SIGNUP_CASE not in selected_set and shard_needs_mail(evidence.CATALOG, shard):
             browser_accounts = self.seed_browser_accounts_fixture(list(BROWSER_SIGNUP_ACCOUNTS))
         for case, record in evidence.CATALOG.items():
             if case not in selected_set:
                 continue
-            if case == BROWSER_SIGNUP_CASE:
-                browser_accounts = self.prepare_browser_accounts(list(BROWSER_SIGNUP_ACCOUNTS))
-            elif case == BROWSER_RECOVERY_CASE:
-                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                correlation["browser_recovery"] = self.run_browser_recovery(browser_accounts[case])
-            elif case == SHARED_NAT_ADMISSION_CASE:
-                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                self.run_shared_nat_admission(browser_accounts)
-            elif case in BROWSER_PASSWORD_CASES:
-                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                if case == "auth-browser-logout":
-                    correlation["browser_logout"] = self.run_browser_logout(browser_accounts[case])
-                elif case == BROWSER_BINDING_CASE:
-                    from custody_lab import run_binding
-                    correlation["password_binding"] = run_binding(self, browser_accounts[case], case)
-                else:
-                    self.scenario(case, browser_account=browser_accounts[case])
-            elif case == evidence.LINK_EMAIL_CASE:
-                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                owners = {profile: browser_accounts[f"owner-{profile}"] for profile in LINK_PROFILES}
-                correlation["link_email"] = self.run_link_email(owners)
-            elif case in PROFILE_CASES:
-                require(browser_accounts is not None and evidence.LINK_EMAIL_CASE in self.state["completed_cases"]
-                        and (case == PROFILE_REQUEST_CASE or PROFILE_REQUEST_CASE in self.state["completed_cases"]),
-                        "E2E_PROFILE_CASE_ORDER")
-                owner = browser_accounts["owner-omitted"]
-                if case == PROFILE_REQUEST_CASE:
-                    profile = self.request_profile_confirmation(owner)
-                else:
-                    require(profile is not None, "E2E_PROFILE_CONFIRMATION_MISSING")
-                    self.scenario(case, browser_account=owner, delivery=profile)
-                    profile = None
-                    self.verify_address_record(owner, confirmed=True)
-            elif case == INVITATION_CREATE:
-                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                invitation = self.run_invitation_create(browser_accounts)
-            elif case == INVITATION_ACCEPT:
-                require(invitation is not None, "E2E_INVITATION_CASE_ORDER")
-                self.run_invitation_accept(*invitation)
-                invitation = None
-            elif case == WORK_ORGANIZATIONS:
-                require(browser_accounts is not None and "auth-browser-logout" in self.state["completed_cases"],
-                        "E2E_BROWSER_FIXTURE_MISSING")
-                self.run_work_organizations(browser_accounts)
-            elif case == evidence.CUSTODY_CASE:
-                require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"],
-                        "E2E_CUSTODY_ORDER")
-                correlation["custody"] = self.run_custody(browser_accounts["auth-browser-logout"])
-            elif case == INSTANT_REVOCATION_CASE:
-                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                self.scenario(
-                    INSTANT_REVOCATION_CASE,
-                    browser_account={
-                        "run_id": self.state["run_id"],
-                        "owner": browser_accounts["auth-browser-logout"],
-                        "other": browser_accounts["owner-attested"],
-                    },
-                )
-            elif record["lifecycle"] == "standard":
-                self.scenario(case)
-            elif case == "auth-envoy-san-good":
-                san_good, san_bad, san_restored = self.run_san()
-            elif record["lifecycle"] == "oauth":
-                correlation.update(self.run_oauth())
-            elif case == evidence.WORK_CONNECT_CASE:
-                correlation["work_connect"] = self.run_work_connect()
-            elif case == evidence.AD_CASE:
-                require(browser_accounts is not None, "E2E_AD_ACCOUNTS")
-                correlation["ad_contract"] = self.run_work_ad(browser_accounts)
-            elif case == evidence.LDAP_CASE:
-                require(browser_accounts is not None, "E2E_WORK_LDAP_ORDER")
-                if WORK_ORGANIZATIONS not in self.state["completed_cases"]:
-                    self.seed_work_organizations_fixture(browser_accounts)
-                if evidence.CUSTODY_CASE not in self.state["completed_cases"]:
-                    self.seed_shared_custody_fixture(browser_accounts["auth-browser-logout"])
-                if evidence.WORK_CONNECT_CASE not in self.state["completed_cases"]:
-                    self.seed_work_directory_fixture()
-                correlation["ldap"] = self.run_work_ldap(browser_accounts["auth-browser-logout"])
+            missing_prereq = self._missing_case_prerequisite(
+                case, selected_set, browser_accounts, profile, invitation)
+            if missing_prereq is not None:
+                self.state["process_evidence"][case] = {"skipped_due_to_prerequisite": missing_prereq}
+                self.r.save()
+                self.publish("processes.json", self.state["process_evidence"])
+                failed_cases.append((case, f"SKIPPED_PREREQUISITE:{missing_prereq}"))
+                continue
+            try:
+                if case == BROWSER_SIGNUP_CASE:
+                    browser_accounts = self.prepare_browser_accounts(list(BROWSER_SIGNUP_ACCOUNTS))
+                elif case == BROWSER_RECOVERY_CASE:
+                    require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    correlation["browser_recovery"] = self.run_browser_recovery(browser_accounts[case])
+                elif case == SHARED_NAT_ADMISSION_CASE:
+                    require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    self.run_shared_nat_admission(browser_accounts)
+                elif case in BROWSER_PASSWORD_CASES:
+                    require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    if case == "auth-browser-logout":
+                        correlation["browser_logout"] = self.run_browser_logout(browser_accounts[case])
+                    elif case == BROWSER_BINDING_CASE:
+                        from custody_lab import run_binding
+                        correlation["password_binding"] = run_binding(self, browser_accounts[case], case)
+                    else:
+                        self.scenario(case, browser_account=browser_accounts[case])
+                elif case == evidence.LINK_EMAIL_CASE:
+                    require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    owners = {kind: browser_accounts[f"owner-{kind}"] for kind in LINK_PROFILES}
+                    correlation["link_email"] = self.run_link_email(owners)
+                elif case in PROFILE_CASES:
+                    require(browser_accounts is not None and evidence.LINK_EMAIL_CASE in self.state["completed_cases"]
+                            and (case == PROFILE_REQUEST_CASE or PROFILE_REQUEST_CASE in self.state["completed_cases"]),
+                            "E2E_PROFILE_CASE_ORDER")
+                    owner = browser_accounts["owner-omitted"]
+                    if case == PROFILE_REQUEST_CASE:
+                        profile = self.request_profile_confirmation(owner)
+                    else:
+                        require(profile is not None, "E2E_PROFILE_CONFIRMATION_MISSING")
+                        self.scenario(case, browser_account=owner, delivery=profile)
+                        profile = None
+                        self.verify_address_record(owner, confirmed=True)
+                elif case == INVITATION_CREATE:
+                    require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    invitation = self.run_invitation_create(browser_accounts)
+                elif case == INVITATION_ACCEPT:
+                    require(invitation is not None, "E2E_INVITATION_CASE_ORDER")
+                    self.run_invitation_accept(*invitation)
+                    invitation = None
+                elif case == WORK_ORGANIZATIONS:
+                    require(browser_accounts is not None and "auth-browser-logout" in self.state["completed_cases"],
+                            "E2E_BROWSER_FIXTURE_MISSING")
+                    self.run_work_organizations(browser_accounts)
+                elif case == evidence.CUSTODY_CASE:
+                    require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"],
+                            "E2E_CUSTODY_ORDER")
+                    correlation["custody"] = self.run_custody(browser_accounts["auth-browser-logout"])
+                elif case == INSTANT_REVOCATION_CASE:
+                    require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    self.scenario(
+                        case,
+                        browser_account={
+                            "run_id": self.state["run_id"],
+                            "owner": browser_accounts["auth-browser-logout"],
+                            "other": browser_accounts["owner-attested"],
+                        },
+                    )
+                elif case == ACCOUNT_LIFECYCLE_CASE:
+                    require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    if WORK_ORGANIZATIONS not in self.state["completed_cases"]:
+                        self.seed_work_organizations_fixture(browser_accounts)
+                    if evidence.CUSTODY_CASE not in self.state["completed_cases"]:
+                        self.seed_shared_custody_fixture(browser_accounts["auth-browser-logout"])
+                    self.scenario(
+                        case,
+                        browser_account={
+                            "run_id": self.state["run_id"],
+                            "owner": browser_accounts["auth-browser-logout"],
+                            "other": browser_accounts["owner-attested"],
+                            "organization": self.work_tenants[0],
+                        },
+                    )
+                elif record["lifecycle"] == "standard":
+                    self.scenario(case)
+                elif case == "auth-envoy-san-good":
+                    san_good, san_bad, san_restored = self.run_san()
+                elif record["lifecycle"] == "oauth":
+                    correlation.update(self.run_oauth())
+                elif case == evidence.WORK_CONNECT_CASE:
+                    correlation["work_connect"] = self.run_work_connect()
+                elif case == evidence.AD_CASE:
+                    require(browser_accounts is not None, "E2E_AD_ACCOUNTS")
+                    correlation["ad_contract"] = self.run_work_ad(browser_accounts)
+                elif case == evidence.LDAP_CASE:
+                    require(browser_accounts is not None, "E2E_WORK_LDAP_ORDER")
+                    if WORK_ORGANIZATIONS not in self.state["completed_cases"]:
+                        self.seed_work_organizations_fixture(browser_accounts)
+                    if evidence.CUSTODY_CASE not in self.state["completed_cases"]:
+                        self.seed_shared_custody_fixture(browser_accounts["auth-browser-logout"])
+                    if evidence.WORK_CONNECT_CASE not in self.state["completed_cases"]:
+                        self.seed_work_directory_fixture()
+                    correlation["ldap"] = self.run_work_ldap(browser_accounts["auth-browser-logout"])
+            except (Rejected, Refused, evidence.EvidenceError) as error:
+                if isinstance(error, Refused) and str(error) == "E2E_INTERRUPTED":
+                    raise
+                diag = error.code if isinstance(error, Rejected) else str(error)
+                if first_error is None:
+                    first_error = error
+                failed_cases.append((case, diag))
+        if failed_cases:
+            self.state["failed_cases"] = [{"case": c, "diagnostic": d} for c, d in failed_cases]
+            self.r.save()
+            raise first_error if first_error is not None else Refused(failed_cases[0][1])
         require(self.state["completed_cases"] == selected_list, "E2E_INCOMPLETE_CASES")
         if "auth-envoy-san-good" in selected_set:
             require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
@@ -2006,6 +2114,8 @@ def finish(campaign):
         "stage": state.get("stage"), "resources": state.get("resources", [])}
     if state.get("shard") is not None:
         report_payload["shard"] = state["shard"]
+    if state.get("failed_cases"):
+        report_payload["failed_cases"] = state["failed_cases"]
     campaign.publish("report.json", report_payload)
     provenance = {"harness_sha": state.get("harness_sha") or os.environ["GITHUB_SHA"], "target_sha": state["images"]["target_sha"],
         "sdk_sha": state["images"]["sdk_sha"], "packaging_sha": state["images"]["harness_sha"],
@@ -2015,6 +2125,31 @@ def finish(campaign):
         provenance["inputs"] = packaging_inputs(state["images"])
     campaign.publish("provenance.json", provenance)
     campaign.r.save()
+
+
+def print_shard_failures(campaign):
+    """Emit sanitized itemized failures one by one directly to shard stdout."""
+    if not campaign:
+        return
+    import reporting
+    run_id = campaign.state.get("run_id")
+    completed = set(campaign.state.get("completed_cases") or [])
+    processes = campaign.state.get("process_evidence") or {}
+    for case, process in processes.items():
+        if case in completed:
+            continue
+        info = reporting.failure_details(case, process, run_id)
+        if info is None:
+            continue
+        detail, observed, _ = info
+        print("E2E failure: " + detail)
+        statuses = reporting.validated_failure_statuses(
+            case, process.get("check_failure_statuses") if isinstance(process, dict) else None
+        )
+        for check, counts in sorted(observed.items()):
+            if counts.get("fails"):
+                suffix = f" (HTTP {statuses[check]})" if check in statuses else ""
+                print(f"E2E failed check: {case}.{check}: {reporting.check_counts(counts)}{suffix}")
 
 
 def main():
@@ -2067,6 +2202,7 @@ def main():
         checks = sum(len(evidence.CATALOG[case]["checks"]) for case in executed)
         print(f"Ubuntu k6 E2E PASS; {len(executed)} cases, {checks} checks and parent deltas; cleanup PASS")
         return 0
+    print_shard_failures(campaign)
     print("Three-scenario Ubuntu E2E failed or incomplete; no compiler fallback")
     return 1
 

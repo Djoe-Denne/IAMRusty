@@ -113,6 +113,13 @@ pub trait NotificationWriteRepository: Send + Sync {
         &self,
         delivery_id: Uuid,
     ) -> Result<MessageDelivery, DomainError>;
+
+    /// Permanently delete all notifications and delivery rows for an erased user
+    /// inside a user-scoped RLS transaction and record `NotificationsErased` in outbox (`STORY-019`).
+    #[must_use = "await the future"]
+    async fn erase_user_notifications(&self, _user_id: Uuid) -> Result<Vec<Uuid>, DomainError> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait::async_trait]

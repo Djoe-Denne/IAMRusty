@@ -15,6 +15,11 @@ pub struct Model {
     pub auth_epoch: String,
     pub password_failure_count: i32,
     pub password_sign_in_disabled: bool,
+    pub lifecycle_status: String,
+    pub suspended_at: Option<DateTimeWithTimeZone>,
+    pub deletion_requested_at: Option<DateTimeWithTimeZone>,
+    pub erasure_due_at: Option<DateTimeWithTimeZone>,
+    pub erased_at: Option<DateTimeWithTimeZone>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

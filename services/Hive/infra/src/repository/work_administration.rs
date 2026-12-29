@@ -191,6 +191,10 @@ mod scoped_rls_tests {
             settings: serde_json::json!({}),
             signing_profile_id: None,
             signing_status: None,
+            archived_at: None,
+            archived_by_user_id: None,
+            archived_by_issuer: None,
+            owner_erased: false,
             created_at: now,
             updated_at: now,
         };

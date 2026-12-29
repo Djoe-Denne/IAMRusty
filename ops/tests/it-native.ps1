@@ -35,7 +35,7 @@ function Resolve-ItTestBinary {
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'hive' -and
         $Binary -cin @('invitation_api_tests', 'coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests',
-                        'organization_custody', 'sqs_event_routing_tests', 'hive_custody_scope')) {
+                        'organization_custody', 'sqs_event_routing_tests', 'hive_custody_scope', 'account_lifecycle_tests')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'lazaret' -and $Binary -ceq 'redis_tls') {
@@ -43,7 +43,7 @@ function Resolve-ItTestBinary {
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'telegraph' -and
         $Binary -cin @('outbox_runtime_tests', 'outbox_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test',
-                        'user_signup_event_test', 'event_consumer_resilience_test')) {
+                        'user_signup_event_test', 'event_consumer_resilience_test', 'account_lifecycle_tests')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'iam' -and
@@ -56,7 +56,7 @@ function Resolve-ItTestBinary {
             'verified_idp_https', 'organization_account_guard', 'work_connection_writer',
             'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
             'session_writer_concurrency', 'session_liveness_fallback_db',
-            'profile_email_verification', 'browser_session'
+            'profile_email_verification', 'browser_session', 'account_lifecycle_tests'
         )) {
         return $Binary
     }
@@ -66,7 +66,7 @@ function Resolve-ItTestBinary {
             'apparatus_p1_t1_migration', 'apparatus_p2_t2_migration', 'apparatus_p3_t2_migration',
             'apparatus_p2_t4_resume', 'apparatus_p2_t7_cleanup', 'transaction_readiness_tests',
             'runtime_writer_postgres', 'coverage90_member_persistence', 'apparatus_p1_t6_http',
-            'project_visibility_acl_api_tests'
+            'project_visibility_acl_api_tests', 'account_lifecycle_tests'
         )) {
         throw 'Named IT selection requires one exact approved suite/binary pair; STOP before runtime'
     }

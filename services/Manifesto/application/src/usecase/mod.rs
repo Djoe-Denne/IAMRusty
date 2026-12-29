@@ -1,3 +1,4 @@
+pub mod account_lifecycle;
 pub mod binding_grant;
 pub mod component;
 pub mod member;

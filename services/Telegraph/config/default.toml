@@ -54,14 +54,27 @@ timeout_seconds = 30
 
 [queue.queues]
 notification_created = ["sentinel-sync-events"]
+notifications_erased = ["sentinel-sync-events"]
 
 # Telegraph-specific queue configurations
 # Telegraph consumes IAM communication events from its dedicated physical queue.
 [queues.telegraph-events]
-events = ["user_signed_up", "password_reset_requested", "profile_email_verification_requested", "authenticator_changed", "invitation_created"]
+events = ["user_signed_up", "password_reset_requested", "profile_email_verification_requested", "authenticator_changed", "invitation_created", "organization_succession_transfer_invited", "project_succession_transfer_invited", "account_lifecycle_challenge_requested", "user_erased"]
 
 [queues.telegraph-events.invitation_created]
 modes = ["email"]
+
+[queues.telegraph-events.organization_succession_transfer_invited]
+modes = ["email", "notification"]
+
+[queues.telegraph-events.project_succession_transfer_invited]
+modes = ["email", "notification"]
+
+[queues.telegraph-events.account_lifecycle_challenge_requested]
+modes = ["email"]
+
+[queues.telegraph-events.user_erased]
+modes = ["erasure"]
 
 # Event-specific configuration for user_signed_up event
 [queues.telegraph-events.user_signed_up]

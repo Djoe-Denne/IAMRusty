@@ -16,10 +16,11 @@ impl ProjectStatus {
     #[must_use]
     pub fn can_transition_to(&self, target: &Self) -> bool {
         match (self, target) {
-            // Draft→Active, Active→Archived|Suspended
-            (Self::Draft, Self::Active)
-            | (Self::Active, Self::Archived | Self::Suspended)
-            | (Self::Suspended, Self::Active | Self::Archived) => true,
+            // Draft→Active|Archived, Active→Archived|Suspended, Suspended→Active|Archived
+            // Allowing Draft→Archived lets project owners independently archive unpublished
+            // projects to resolve STORY-015/STORY-017 account lifecycle responsibilities.
+            (Self::Draft | Self::Suspended, Self::Active | Self::Archived)
+            | (Self::Active, Self::Archived | Self::Suspended) => true,
             // Same status is always allowed (no-op)
             (current, target) if current == target => true,
             // All other transitions are invalid
@@ -39,6 +40,23 @@ impl ProjectStatus {
             Err(DomainError::business_rule_violation(&format!(
                 "Cannot transition project from {self:?} to {target:?}"
             )))
+        }
+    }
+
+    /// Explicitly unarchive an archived project (`STORY-018`).
+    ///
+    /// Kept distinct from [`Self::transition_to`] so `/resume` cannot bypass
+    /// parent-organization and `archive_reason` checks.
+    ///
+    /// # Errors
+    /// Returns [`DomainError`] if the project is not currently archived.
+    pub fn unarchive(&self) -> Result<Self, DomainError> {
+        if *self == Self::Archived {
+            Ok(Self::Active)
+        } else {
+            Err(DomainError::business_rule_violation(
+                "Only archived projects can be unarchived",
+            ))
         }
     }
 
@@ -87,6 +105,7 @@ mod tests {
     #[test]
     fn test_valid_transitions() {
         assert!(ProjectStatus::Draft.can_transition_to(&ProjectStatus::Active));
+        assert!(ProjectStatus::Draft.can_transition_to(&ProjectStatus::Archived));
         assert!(ProjectStatus::Active.can_transition_to(&ProjectStatus::Archived));
         assert!(ProjectStatus::Active.can_transition_to(&ProjectStatus::Suspended));
     }
@@ -104,5 +123,16 @@ mod tests {
     fn test_same_status_allowed() {
         assert!(ProjectStatus::Draft.can_transition_to(&ProjectStatus::Draft));
         assert!(ProjectStatus::Active.can_transition_to(&ProjectStatus::Active));
+    }
+
+    #[test]
+    fn unarchive_is_distinct_from_resume_transition() {
+        assert!(!ProjectStatus::Archived.can_transition_to(&ProjectStatus::Active));
+        assert_eq!(
+            ProjectStatus::Archived.unarchive().expect("unarchive ok"),
+            ProjectStatus::Active
+        );
+        assert!(ProjectStatus::Suspended.unarchive().is_err());
+        assert!(ProjectStatus::Active.unarchive().is_err());
     }
 }

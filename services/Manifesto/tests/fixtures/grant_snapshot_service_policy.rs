@@ -147,6 +147,8 @@ fn harness() -> Harness {
                 owner_id: command.actor.subject,
                 created_by: command.actor.subject,
                 visibility: "private".to_owned(),
+                archive_reason: None,
+                created_by_label: None,
                 created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
                 updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
                 published_at: None,

@@ -1,3 +1,4 @@
+pub mod account_lifecycle;
 pub mod browser_session;
 pub mod factory;
 pub mod login;

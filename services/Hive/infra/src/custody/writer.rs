@@ -356,6 +356,48 @@ impl ProtectedStore {
         tx.commit().await.map_err(storage)?;
         Ok(record)
     }
+
+    pub(super) async fn purge_project_records(
+        &self,
+        tx: &CustodyTxn,
+        project: Uuid,
+        records: &[Uuid],
+    ) -> Result<usize, Fault> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let org = tx.organization();
+        let record_ids: Vec<Uuid> = records.to_vec();
+        let _ = tx
+            .transaction()
+            .execute_raw(sql(
+                "DELETE FROM hive_protected_copies
+                 WHERE organization_id=$1 AND object_id=$2 AND record_id = ANY($3)",
+                [org.into(), project.into(), record_ids.clone().into()],
+            ))
+            .await
+            .map_err(storage)?;
+        let _ = tx
+            .transaction()
+            .execute_raw(sql(
+                "DELETE FROM hive_project_preparations
+                 WHERE organization_id=$1 AND object_id=$2 AND record_id = ANY($3)",
+                [org.into(), project.into(), record_ids.clone().into()],
+            ))
+            .await
+            .map_err(storage)?;
+        let res = tx
+            .transaction()
+            .execute_raw(sql(
+                "DELETE FROM hive_protected_records
+                 WHERE organization_id=$1 AND object_id=$2 AND record_id = ANY($3)
+                   AND purpose <> 'project' AND purpose <> 'backup_manifest'",
+                [org.into(), project.into(), record_ids.into()],
+            ))
+            .await
+            .map_err(storage)?;
+        Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
+    }
 }
 
 fn purpose(scope: Scope) -> Result<Value, Fault> {

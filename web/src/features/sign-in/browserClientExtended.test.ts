@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   browserAccount, browserBeginTotp, browserCancelTotp, browserChangePassword, browserConfirmTotp,
-  browserLogout, browserPatchProfile, browserProtectionRequest, browserRenew, browserSignup, browserStepUp,
+  browserLifecycleRequest, browserLogout, browserPatchProfile, browserProtectionRequest, browserRenew, browserSignup, browserStepUp,
   browserTotpStatus, browserWorkConnections,
   browserWorkRequest, browserWorkTest, cancelApp, cancelWorkLink, cancelWorkSignup, confirmAddressLink,
   confirmApp, confirmGithubLink, confirmProviderSignup, confirmWorkLink, consumeRecommendation,
@@ -68,9 +68,10 @@ describe("browserClient session hints and error mappers", () => {
     expect(hasReplacementSessionHint(KEY_ID)).toBe(false);
     expect(hasReplacementSessionHint(OTHER_KEY)).toBe(true);
 
-    vi.spyOn(window.localStorage, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
     expect(hasSessionHint()).toBe(true);
     expect(hasReplacementSessionHint(KEY_ID)).toBe(false);
+    getItemSpy.mockRestore();
 
     expect(passwordChangeError(new BrowserSignInError("password_too_short")).field).toBe("next");
     expect(passwordChangeError(new BrowserSignInError("incorrect_current_password")).field).toBe("current");
@@ -324,5 +325,32 @@ describe("browserClient bound endpoints", () => {
       .mockResolvedValueOnce(new Response("{bad-json", { status: 403, headers: { "content-type": "application/json" } }));
     await expect(browserProtectionRequest(KEY_ID, ORG_ID, signal, { action: "rotate" }))
       .resolves.toMatchObject({ status: 403, value: undefined });
+  });
+
+  it("enforces browserLifecycleRequest allowlist and clears session hint/binding on confirmed suspend", async () => {
+    vi.spyOn(browserKey, "browserBinding").mockResolvedValue(await testBinding());
+    const forgetSpy = vi.spyOn(browserKey, "forgetBrowserBinding").mockResolvedValue(undefined);
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const signal = new AbortController().signal;
+
+    // Disallowed path fails closed before any network call.
+    await expect(browserLifecycleRequest(KEY_ID, "/iam/api/admin/override", "POST", signal, {}))
+      .rejects.toMatchObject({ code: "invalid_response" });
+    expect(fetch).not.toHaveBeenCalled();
+
+    // Solo project archive path is allowlisted.
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(jsonResp(200, { archived: true }));
+    await expect(browserLifecycleRequest(KEY_ID, `/manifesto/api/projects/${ORG_ID}/archive`, "POST", signal, {}))
+      .resolves.toMatchObject({ status: 200, value: { archived: true } });
+
+    // Confirmed suspend clears persisted session hint and forgets browser DPoP binding.
+    window.localStorage.setItem(sessionHintKey, KEY_ID);
+    fetch.mockResolvedValueOnce(challengeResp(true))
+      .mockResolvedValueOnce(jsonResp(200, { status: "suspended" }));
+    await expect(browserLifecycleRequest(KEY_ID, "/iam/api/me/lifecycle/suspend", "POST", signal, {}))
+      .resolves.toMatchObject({ status: 200, value: { status: "suspended" } });
+    expect(hasSessionHint()).toBe(false);
+    expect(forgetSpy).toHaveBeenCalledWith(KEY_ID);
   });
 });

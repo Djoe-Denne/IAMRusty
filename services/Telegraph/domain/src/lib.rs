@@ -40,5 +40,6 @@ pub fn is_private_delivery(event_type: &str) -> bool {
             | "user_signed_up"
             | PASSWORD_RESET_REQUESTED
             | PROFILE_EMAIL_VERIFICATION_REQUESTED
+            | ACCOUNT_LIFECYCLE_CHALLENGE_REQUESTED
     )
 }

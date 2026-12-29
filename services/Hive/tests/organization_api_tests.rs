@@ -830,7 +830,7 @@ async fn remove_empty_enrollment_table_from_legacy_fixture(tx: &sea_orm::Databas
     )
     .await
     .unwrap();
-    tx.execute_unprepared("DROP TABLE hive_directory_permits, hive_directory_rules, hive_directory_reviews, hive_directory_subjects, hive_directory_bindings, hive_directory_enrollments")
+    tx.execute_unprepared("DROP TABLE IF EXISTS organization_succession_transfers, hive_directory_permits, hive_directory_rules, hive_directory_reviews, hive_directory_subjects, hive_directory_bindings, hive_directory_enrollments")
         .await
         .unwrap();
 }
@@ -1000,6 +1000,7 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
             "m20261221_000001_invitation_delivery",
             "m20261221_000002_authorization_journal",
             "m20261226_000001_tenant_rls_policies",
+            "m20261229_000001_account_lifecycle_and_org_archival",
         ],
             "all Hive migrations must be recorded after reset");
         let directory = reset["columns"].as_array().unwrap().iter()
@@ -1134,16 +1135,31 @@ async fn owner_issuer_upgrade_preserves_legacy_rows_without_backfill() {
             .find(|migration| migration.name() == "m20261028_000002_owner_issuer")
             .expect("registered additive owner provenance migration");
         provenance.up(&SchemaManager::new(&txn)).await.unwrap();
-        let migrated = organizations::Entity::find().all(&txn).await.unwrap();
+        let migrated: Vec<(Uuid, Uuid, Option<String>)> = txn
+            .query_all_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT id, owner_user_id, owner_issuer FROM organizations".to_owned(),
+            ))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.try_get("", "id").unwrap(),
+                    row.try_get("", "owner_user_id").unwrap(),
+                    row.try_get("", "owner_issuer").unwrap(),
+                )
+            })
+            .collect();
         let after = organization_migration_oracle_snapshot(&txn).await;
         txn.rollback().await.unwrap();
         let restored = organization_migration_oracle_snapshot(db.as_ref()).await;
         assert!(restored == original, "outer rollback must restore the whole original fixture database");
         assert_eq!(migrated.len(), legacy.len(), "upgrade must retain every historical organization");
         for (id, owner, _) in legacy {
-            let row = migrated.iter().find(|row| row.id == id).expect("historical organization UUID must survive");
-            assert_eq!(row.owner_user_id, owner);
-            assert!(row.owner_issuer.is_none(), "upgrade must not infer an owner authority from memberships or platform configuration");
+            let (_, owner_user_id, owner_issuer) = migrated.iter().find(|row| row.0 == id).expect("historical organization UUID must survive");
+            assert_eq!(*owner_user_id, owner);
+            assert!(owner_issuer.is_none(), "upgrade must not infer an owner authority from memberships or platform configuration");
         }
         assert_legacy_owner_upgrade_snapshot(before, after);
     }).await;

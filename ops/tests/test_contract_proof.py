@@ -32,7 +32,7 @@ class ContractProofTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         summary = json.loads(result.stdout)
         self.assertGreaterEqual(summary["schema_inclusions_proven"], 18)
-        self.assertEqual(summary["refinements_proven"], 5)
+        self.assertEqual(summary["refinements_proven"], 7)
         self.assertGreaterEqual(summary["transcript_steps_verified"], 7)
         self.assertEqual(summary["mutants_killed"], 8)
 

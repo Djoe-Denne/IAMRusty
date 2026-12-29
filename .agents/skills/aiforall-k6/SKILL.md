@@ -61,6 +61,25 @@ registration, Python or PowerShell verdict, or workflow edit.
   explicit user approval; split the scenario or add a Kind shard in
   `.github/workflows/k6-e2e.yml` instead.
 
+- **Never fail-fast on independent assertions (deterministic guard + rule):**
+  Reserve `record(..., true)` (`BROWSER_CASE_PREREQUISITE_FAILED`) strictly for
+  hard technical prerequisites without which later requests cannot be formed
+  (e.g., failed login with no session cookie, or an uncreated root entity ID).
+  Every independent assertion in new or modified scenarios must run
+  non-fatally via `createFailureTracker` in `ops/tests/k6/lib/summary.js` so
+  all remaining checks execute and report every failure one by one with its
+  sanitized HTTP status code (`summary.json.failures.json`, integers only —
+  zero tokens, headers, URLs, or bodies). This is enforced mechanically by
+  `test_scenarios_keep_non_fatal_checks_and_no_fail_fast_observe` in
+  `ops/tests/k6/tests/test_scenario_k6_contract.py` (`observe()` may never pass
+  `required = true`, and new scenarios are capped at `<= 3` fatal prerequisites).
+  Likewise, `campaign.py` continues executing independent scenarios within a
+  shard after a failure (skipping only strict prerequisite dependents) and
+  prints every failed case and check individually before failing closed.
+  Always compute and update the exact `catalog.json` `"requests"` count upfront
+  before pushing, and never use variable-length retry loops without excluding
+  retries via `transient_retry: 'true'`.
+
 ## Receive a verdict, not just an exit code
 
 Require the exact revision and producer attempt, fresh receipts, named check

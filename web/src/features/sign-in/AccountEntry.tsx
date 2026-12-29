@@ -5,8 +5,17 @@ import { BrowserSignInError, browserAccount, browserLogout, hasSessionHint, sess
 import { useActivityRenewal } from "./useActivityRenewal";
 import { ProtectionNotice } from "./ProtectionNotice";
 
-export function AccountEntry({ signInPath }: Readonly<{ signInPath: string }>) {
+export function AccountEntry({
+  signInPath,
+  onAccountChange,
+}: Readonly<{
+  signInPath: string;
+  onAccountChange?: (account: VerifiedBrowserAccount | null) => void;
+}>) {
   const [account, setAccount] = useState<VerifiedBrowserAccount | null>(null);
+  useEffect(() => {
+    onAccountChange?.(account);
+  }, [account, onAccountChange]);
   const [logout, setLogout] = useState<"idle" | "pending" | "failed">("idle");
   const reading = useRef<AbortController | null>(null);
   const ending = useRef<AbortController | null>(null);

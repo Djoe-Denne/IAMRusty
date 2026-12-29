@@ -39,6 +39,13 @@ impl Translator for TelegraphTranslator {
                     evt.user_id,
                 ))
             }
+            TelegraphDomainEvent::NotificationsErased(evt) => {
+                let mut d = TupleDelta::default();
+                for id in evt.notification_ids {
+                    d = d.delete(Tuple::user("notification", id, "recipient", evt.user_id));
+                }
+                d
+            }
         };
 
         Ok(Some(delta))
@@ -75,5 +82,25 @@ mod tests {
         assert_eq!(delta.writes[0].object_id, notification_id.to_string());
         assert_eq!(delta.writes[0].user_id, user_id.to_string());
         assert_eq!(delta.deletes, [] as [Tuple; 0]);
+    }
+
+    #[test]
+    fn notifications_erased_deletes_all_recipient_tuples() {
+        let user_id = Uuid::new_v4();
+        let n1 = Uuid::new_v4();
+        let n2 = Uuid::new_v4();
+        let evt = TelegraphDomainEvent::NotificationsErased(
+            telegraph_events::NotificationsErasedEvent::new(user_id, vec![n1, n2], Utc::now()),
+        );
+        let delta = TelegraphTranslator::new()
+            .translate(&to_json(evt))
+            .unwrap()
+            .unwrap();
+        assert_eq!(delta.writes, [] as [Tuple; 0]);
+        assert_eq!(delta.deletes.len(), 2);
+        assert!(delta
+            .deletes
+            .iter()
+            .all(|t| t.object_type == "notification" && t.relation == "recipient"));
     }
 }

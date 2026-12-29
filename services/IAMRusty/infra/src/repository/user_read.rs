@@ -1,11 +1,15 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use iam_domain::entity::{provider::Provider, user::User as DomainUser};
+use iam_domain::entity::{
+    provider::Provider,
+    user::{AccountLifecycleStatus, User as DomainUser},
+};
 use iam_domain::port::repository::UserReadRepository;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
     Statement,
 };
+use std::str::FromStr;
 use std::sync::Arc;
 use tracing::debug;
 use uuid::Uuid;
@@ -41,11 +45,18 @@ impl UserReadRepositoryImpl {
 
     /// Convert a database model to a domain user
     pub(super) fn to_domain(model: users::Model) -> Result<DomainUser, DbErr> {
+        let lifecycle_status =
+            AccountLifecycleStatus::from_str(&model.lifecycle_status).map_err(DbErr::Custom)?;
         Ok(DomainUser {
             id: model.id,
             username: model.username,
             password_hash: model.password_hash,
             auth_epoch: super::authentication_session::read_epoch(&model.auth_epoch)?,
+            lifecycle_status,
+            suspended_at: model.suspended_at.map(|dt| dt.with_timezone(&Utc)),
+            deletion_requested_at: model.deletion_requested_at.map(|dt| dt.with_timezone(&Utc)),
+            erasure_due_at: model.erasure_due_at.map(|dt| dt.with_timezone(&Utc)),
+            erased_at: model.erased_at.map(|dt| dt.with_timezone(&Utc)),
             avatar_url: model.avatar_url,
             created_at: DateTime::<Utc>::from_naive_utc_and_offset(model.created_at, Utc),
             updated_at: DateTime::<Utc>::from_naive_utc_and_offset(model.updated_at, Utc),

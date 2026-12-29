@@ -218,7 +218,9 @@ fn lifecycle_order(raw: &serde_json::Value) -> Result<Option<LifecycleOrder>, Se
     let payload = payload_object(raw);
     let revision_field = match event_type {
         "project_visibility_changed" => "visibility_revision",
-        "project_suspended" | "project_resumed" | "project_archived" => "lifecycle_revision",
+        "project_suspended" | "project_resumed" | "project_archived" | "project_unarchived" => {
+            "lifecycle_revision"
+        }
         _ => return Ok(None),
     };
     let revision = payload
@@ -350,6 +352,7 @@ fn unbound_authorization(event_type: &str, raw: &serde_json::Value) -> bool {
             kind,
             "organization_created"
                 | "organization_deleted"
+                | "organization_succession_transfer_accepted"
                 | "member_joined"
                 | "member_roles_updated"
                 | "member_removed"
@@ -357,9 +360,11 @@ fn unbound_authorization(event_type: &str, raw: &serde_json::Value) -> bool {
                 | "project_deleted"
                 | "project_visibility_changed"
                 | "project_archived"
+                | "project_unarchived"
                 | "project_suspended"
                 | "project_resumed"
                 | "project_ownership_transferred"
+                | "project_succession_transfer_accepted"
                 | "component_added"
                 | "component_removed"
                 | "member_added"

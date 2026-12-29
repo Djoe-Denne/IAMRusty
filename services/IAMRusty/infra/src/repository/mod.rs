@@ -1,6 +1,8 @@
 //! Repository implementations using `SeaORM`
 
 // pub mod user; // Legacy - replaced by user_read and user_write
+pub mod account_lifecycle;
+pub mod account_lifecycle_peers;
 pub mod authentication_session;
 pub mod browser_session;
 pub mod entity;

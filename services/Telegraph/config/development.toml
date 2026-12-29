@@ -56,13 +56,26 @@ timeout_seconds = 30
 
 [queue.queues]
 notification_created = ["sentinel-sync-events"]
+notifications_erased = ["sentinel-sync-events"]
 
 # Telegraph-specific queue → event routing
 [queues.telegraph-events]
-events = ["user_signed_up", "password_reset_requested", "user_email_verified", "profile_email_verification_requested", "authenticator_changed", "invitation_created"]
+events = ["user_signed_up", "password_reset_requested", "user_email_verified", "profile_email_verification_requested", "authenticator_changed", "invitation_created", "organization_succession_transfer_invited", "project_succession_transfer_invited", "account_lifecycle_challenge_requested", "user_erased"]
 
 [queues.telegraph-events.invitation_created]
 modes = ["email"]
+
+[queues.telegraph-events.organization_succession_transfer_invited]
+modes = ["email", "notification"]
+
+[queues.telegraph-events.project_succession_transfer_invited]
+modes = ["email", "notification"]
+
+[queues.telegraph-events.account_lifecycle_challenge_requested]
+modes = ["email"]
+
+[queues.telegraph-events.user_erased]
+modes = ["erasure"]
 
 [queues.telegraph-events.user_signed_up]
 modes = ["email"]

@@ -252,6 +252,7 @@ class ShippedScenarioTests(unittest.TestCase):
                 "auth-organization-custody",
                 "auth-shared-nat-admission",
                 "auth-instant-revocation",
+                "auth-account-lifecycle",
             }:
                 fixture = directory / "work-organizations.json"
                 tenant_input = {
@@ -467,3 +468,40 @@ export default async function () {
                 result = self.inspect(case, {**self.target, key: value})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("NATIVE_CAMPAIGN_INVALID", result.stderr)
+
+    def test_scenarios_keep_non_fatal_checks_and_no_fail_fast_observe(self):
+        """Deterministic guard: prevent scenarios from aborting all checks on the first failure."""
+        # Shrinking ratchet for pre-existing scenarios. New scenarios are strictly capped at <= 3
+        # hard prerequisites (e.g. login/session/root-entity creation) and must never pass
+        # `required = true` inside an `observe(...)` helper.
+        legacy_required_ceilings = {
+            "auth/browser-logout.js": 11,
+            "auth/browser-password-binding.js": 17,
+            "auth/browser-recovery-cutoff.js": 16,
+            "auth/browser-totp.js": 43,
+            "auth/invitation-email.js": 7,
+            "auth/profile-email.js": 5,
+            "auth/shared-nat-admission.js": 6,
+            "auth/work-ldap.js": 7,
+            "auth/work-organizations.js": 13,
+        }
+        new_scenario_required_ceiling = 3
+        observe_fn_re = re.compile(r"function\s+observe\s*\([^)]*\)\s*\{(?P<body>[^}]*)\}", re.S)
+        required_record_re = re.compile(r"\brecord\s*\([^;]*,\s*true\s*\)")
+
+        catalogue = json.loads((HERE / "scenarios/catalog.json").read_text(encoding="utf-8"))
+        for relative in sorted({case["script"] for case in catalogue["cases"]}):
+            source = (HERE / "scenarios" / relative).read_text(encoding="utf-8")
+            with self.subTest(script=relative):
+                for match in observe_fn_re.finditer(source):
+                    self.assertIsNone(
+                        required_record_re.search(match.group("body")),
+                        f"{relative}: observe() must not pass required=true to record(); use createFailureTracker().observe() so all checks execute and report individually",
+                    )
+                required_count = len(required_record_re.findall(source))
+                ceiling = legacy_required_ceilings.get(relative, new_scenario_required_ceiling)
+                self.assertLessEqual(
+                    required_count,
+                    ceiling,
+                    f"{relative}: {required_count} fatal record(..., true) calls exceed ceiling {ceiling}; reserve required=true strictly for hard technical prerequisites (missing session/entity ID)",
+                )

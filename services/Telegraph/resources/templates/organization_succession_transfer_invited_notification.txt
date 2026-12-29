@@ -1,0 +1,1 @@
+You have been nominated to take over {{ target_role }} responsibility for organization "{{ organization_name }}" (expires {{ expires_at }}).

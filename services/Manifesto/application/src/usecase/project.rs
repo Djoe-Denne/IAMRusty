@@ -365,6 +365,9 @@ pub struct ProjectUseCaseImpl {
     directory: Option<Arc<dyn OrganizationDirectory>>,
     custody: Option<Arc<dyn manifesto_domain::ProjectCustody>>,
     publications: Option<super::ProjectPublications>,
+    lifecycle_repo: Option<
+        Arc<dyn manifesto_domain::port::repository::account_lifecycle::ProjectLifecycleRepository>,
+    >,
 }
 
 impl ProjectUseCaseImpl {
@@ -392,7 +395,20 @@ impl ProjectUseCaseImpl {
             directory: None,
             custody: None,
             publications: None,
+            lifecycle_repo: None,
         }
+    }
+
+    /// Attach lifecycle repository for STORY-016 private-material author tracking and erasure placeholders.
+    #[must_use]
+    pub fn with_lifecycle_repo(
+        mut self,
+        repo: Arc<
+            dyn manifesto_domain::port::repository::account_lifecycle::ProjectLifecycleRepository,
+        >,
+    ) -> Self {
+        self.lifecycle_repo = Some(repo);
+        self
     }
 
     /// Require shared budget after resolving an authorized organization owner.
@@ -526,6 +542,11 @@ impl ProjectUseCaseImpl {
             owner_id: project.owner_id,
             created_by: project.created_by,
             visibility: project.visibility.as_str().to_string(),
+            archive_reason: project.archive_reason.clone(),
+            created_by_label: project.created_by_erased.then(|| {
+                manifesto_domain::port::repository::account_lifecycle::DELETED_ACCOUNT_LABEL
+                    .to_owned()
+            }),
             created_at: project.created_at,
             updated_at: project.updated_at,
             published_at: project.published_at,
@@ -1079,6 +1100,11 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         project
             .transition_status(ProjectStatus::Archived)
             .map_err(ApplicationError::from)?;
+        let now = Utc::now();
+        project.archive_reason = Some("independent".to_owned());
+        project.archived_at = Some(now);
+        project.archived_by_user_id = Some(user_id);
+        project.archived_by_issuer = Some(actor.issuer.clone());
 
         let event = ManifestoDomainEvent::ProjectArchived(
             ProjectArchivedEvent::new(
@@ -1087,9 +1113,10 @@ impl ProjectUseCase for ProjectUseCaseImpl {
                 project.owner_type.as_str().to_string(),
                 project.owner_id,
                 user_id,
-                Utc::now(),
+                now,
             )
-            .with_lifecycle_revision(project.revision),
+            .with_lifecycle_revision(project.revision)
+            .with_archive_reason("independent"),
         );
         let archived_project = self
             .persist_project_with_authz_events(project, vec![event.into()])

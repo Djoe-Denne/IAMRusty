@@ -83,3 +83,43 @@ export function observationSummary(data, gauges, decoders = {}, booleanFields = 
   }
   return observation;
 }
+
+function validHttpStatus(status) {
+  return Number.isInteger(status) && (status === 0 || (status >= 100 && status <= 599));
+}
+
+// Track per-check sanitized HTTP status codes across the VU -> handleSummary boundary
+// without ever throwing on failure or exporting URLs, headers, tokens, or response bodies.
+export function createFailureTracker(caseId, checkNames) {
+  const gauges = Object.create(null);
+  for (const name of checkNames) {
+    const metric = `fail_status_${name.replace(/-/g, '_')}`;
+    if (!observationIdentifier.test(metric) || Object.prototype.hasOwnProperty.call(gauges, name)) {
+      throw new Error('FAILURE_TRACKER_DEFINITION_INVALID');
+    }
+    gauges[name] = { metric, gauge: new Gauge(metric) };
+  }
+  return {
+    observe(contract, name, condition, response) {
+      const passed = contract.check(Boolean(condition), { [name]: (value) => value });
+      if (!passed && response && validHttpStatus(response.status)
+          && Object.prototype.hasOwnProperty.call(gauges, name)) {
+        gauges[name].gauge.add(response.status);
+      }
+      return passed;
+    },
+    attach(summary, data) {
+      const statuses = {};
+      for (const [name, target] of Object.entries(gauges)) {
+        const value = data.metrics[target.metric]?.values?.value;
+        if (validHttpStatus(value)) statuses[name] = value;
+      }
+      if (Object.keys(statuses).length > 0 && __ENV.K6_SUMMARY_PATH) {
+        summary[`${__ENV.K6_SUMMARY_PATH}.failures.json`] = JSON.stringify({
+          case: caseId, run_id: __ENV.K6_RUN_ID, statuses,
+        });
+      }
+      return summary;
+    },
+  };
+}

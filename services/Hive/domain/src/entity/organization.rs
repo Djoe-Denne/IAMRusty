@@ -24,6 +24,18 @@ pub struct Organization {
     /// UX-only signing status (`active` / `disabled` / …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_status: Option<String>,
+    /// When the organization was archived, if currently archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<DateTime<Utc>>,
+    /// User ID that archived this organization, if archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_by_user_id: Option<Uuid>,
+    /// Issuer of the principal that archived this organization, if archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_by_issuer: Option<String>,
+    /// True if the original owner account was definitively erased while archived.
+    #[serde(default)]
+    pub owner_erased: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -57,9 +69,19 @@ impl Organization {
             }),
             signing_profile_id: None,
             signing_status: None,
+            archived_at: None,
+            archived_by_user_id: None,
+            archived_by_issuer: None,
+            owner_erased: false,
             created_at: now,
             updated_at: now,
         })
+    }
+
+    /// True when the organization is currently archived.
+    #[must_use]
+    pub const fn is_archived(&self) -> bool {
+        self.archived_at.is_some()
     }
 
     /// Update organization name

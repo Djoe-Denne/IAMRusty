@@ -37,6 +37,15 @@ BEGIN
     END IF;
     ALTER ROLE manifesto_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 
+    -- Dedicated non-login internal lookup owner for narrow SECURITY DEFINER ID-only
+    -- helpers (`list_creator_project_ids`, `list_organization_project_owners`).
+    -- Cannot authenticate (NOLOGIN), holds zero write privileges, and is granted only
+    -- column-level SELECT on non-content scoping columns of `public.projects`.
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manifesto_rls_lookup') THEN
+        CREATE ROLE manifesto_rls_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+    END IF;
+    ALTER ROLE manifesto_rls_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telegraph_migrator') THEN
         CREATE ROLE telegraph_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
     END IF;
@@ -157,6 +166,57 @@ DROP POLICY IF EXISTS hive_project_preparations_tenant_isolation ON hive_project
 CREATE POLICY hive_project_preparations_tenant_isolation ON hive_project_preparations
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+
+ALTER TABLE IF EXISTS organization_succession_transfers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS organization_succession_transfers FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS org_succession_transfers_select ON organization_succession_transfers;
+DROP POLICY IF EXISTS org_succession_transfers_insert ON organization_succession_transfers;
+DROP POLICY IF EXISTS org_succession_transfers_update ON organization_succession_transfers;
+DROP POLICY IF EXISTS org_succession_transfers_delete ON organization_succession_transfers;
+CREATE POLICY org_succession_transfers_select ON organization_succession_transfers FOR SELECT
+    USING (
+        organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            nominee_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND nominee_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR (
+            initiator_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND initiator_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR token_digest = NULLIF(current_setting('app.current_invitation_token_digest', true), '')
+    );
+CREATE POLICY org_succession_transfers_insert ON organization_succession_transfers FOR INSERT
+    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE POLICY org_succession_transfers_update ON organization_succession_transfers FOR UPDATE
+    USING (
+        organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            nominee_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND nominee_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR (
+            initiator_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND initiator_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+    )
+    WITH CHECK (
+        organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            nominee_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND nominee_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR (
+            initiator_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND initiator_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+    );
+CREATE POLICY org_succession_transfers_delete ON organization_succession_transfers FOR DELETE
+    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+CREATE INDEX IF NOT EXISTS idx_org_succession_transfers_org_id_id
+    ON organization_succession_transfers (organization_id, id);
+CREATE INDEX IF NOT EXISTS idx_hive_protected_copies_org_record
+    ON hive_protected_copies (organization_id, record_id);
 
 -- ---------------------------------------------------------------------------
 -- 3. Manifesto tenant tables — enforced by Manifesto migration m20261226_000001_tenant_rls_policies
@@ -279,6 +339,180 @@ CREATE POLICY project_components_scope_delete ON project_components FOR DELETE
     USING (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
 CREATE INDEX IF NOT EXISTS idx_project_components_project_id_id
     ON project_components (project_id, id);
+
+ALTER TABLE IF EXISTS project_succession_transfers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS project_succession_transfers FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_succession_transfers_select ON project_succession_transfers;
+DROP POLICY IF EXISTS project_succession_transfers_insert ON project_succession_transfers;
+DROP POLICY IF EXISTS project_succession_transfers_update ON project_succession_transfers;
+DROP POLICY IF EXISTS project_succession_transfers_delete ON project_succession_transfers;
+CREATE POLICY project_succession_transfers_select ON project_succession_transfers FOR SELECT
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            nominee_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND nominee_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR (
+            initiator_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND initiator_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR token_digest = NULLIF(current_setting('app.current_invitation_token_digest', true), '')
+    );
+CREATE POLICY project_succession_transfers_insert ON project_succession_transfers FOR INSERT
+    WITH CHECK (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE POLICY project_succession_transfers_update ON project_succession_transfers FOR UPDATE
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            nominee_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND nominee_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR (
+            initiator_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND initiator_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+    )
+    WITH CHECK (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            nominee_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND nominee_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR (
+            initiator_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND initiator_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+    );
+CREATE POLICY project_succession_transfers_delete ON project_succession_transfers FOR DELETE
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    );
+CREATE INDEX IF NOT EXISTS idx_project_succession_transfers_project_id_id
+    ON project_succession_transfers (project_id, id);
+
+ALTER TABLE IF EXISTS project_contributions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS project_contributions FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_contributions_select ON project_contributions;
+DROP POLICY IF EXISTS project_contributions_insert ON project_contributions;
+DROP POLICY IF EXISTS project_contributions_update ON project_contributions;
+DROP POLICY IF EXISTS project_contributions_delete ON project_contributions;
+CREATE POLICY project_contributions_select ON project_contributions FOR SELECT
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR (
+            author_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND author_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR NULLIF(current_setting('app.current_user_id', true), '')::uuid = ANY(co_author_user_ids)
+    );
+CREATE POLICY project_contributions_insert ON project_contributions FOR INSERT
+    WITH CHECK (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE POLICY project_contributions_update ON project_contributions FOR UPDATE
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR (
+            author_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND author_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+        OR NULLIF(current_setting('app.current_user_id', true), '')::uuid = ANY(co_author_user_ids)
+    )
+    WITH CHECK (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE POLICY project_contributions_delete ON project_contributions FOR DELETE
+    USING (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE INDEX IF NOT EXISTS idx_project_contributions_project_id_created
+    ON project_contributions (project_id, created_at ASC, id ASC);
+
+ALTER TABLE IF EXISTS project_contribution_attachments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS project_contribution_attachments FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_contribution_attachments_select ON project_contribution_attachments;
+DROP POLICY IF EXISTS project_contribution_attachments_insert ON project_contribution_attachments;
+DROP POLICY IF EXISTS project_contribution_attachments_update ON project_contribution_attachments;
+DROP POLICY IF EXISTS project_contribution_attachments_delete ON project_contribution_attachments;
+CREATE POLICY project_contribution_attachments_select ON project_contribution_attachments FOR SELECT
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR (
+            author_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND author_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+    );
+CREATE POLICY project_contribution_attachments_insert ON project_contribution_attachments FOR INSERT
+    WITH CHECK (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE POLICY project_contribution_attachments_update ON project_contribution_attachments FOR UPDATE
+    USING (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid)
+    WITH CHECK (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE POLICY project_contribution_attachments_delete ON project_contribution_attachments FOR DELETE
+    USING (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE INDEX IF NOT EXISTS idx_project_contribution_attachments_contrib
+    ON project_contribution_attachments (project_id, contribution_id);
+
+ALTER TABLE IF EXISTS manifesto_private_material_authors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS manifesto_private_material_authors FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS manifesto_private_material_authors_select ON manifesto_private_material_authors;
+DROP POLICY IF EXISTS manifesto_private_material_authors_insert ON manifesto_private_material_authors;
+DROP POLICY IF EXISTS manifesto_private_material_authors_update ON manifesto_private_material_authors;
+DROP POLICY IF EXISTS manifesto_private_material_authors_delete ON manifesto_private_material_authors;
+CREATE POLICY manifesto_private_material_authors_select ON manifesto_private_material_authors FOR SELECT
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+        OR (
+            author_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            AND author_issuer = NULLIF(current_setting('app.current_issuer', true), '')
+        )
+    );
+CREATE POLICY manifesto_private_material_authors_insert ON manifesto_private_material_authors FOR INSERT
+    WITH CHECK (project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid);
+CREATE POLICY manifesto_private_material_authors_update ON manifesto_private_material_authors FOR UPDATE
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    )
+    WITH CHECK (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    );
+CREATE POLICY manifesto_private_material_authors_delete ON manifesto_private_material_authors FOR DELETE
+    USING (
+        project_id = NULLIF(current_setting('app.current_project_id', true), '')::uuid
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    );
+CREATE INDEX IF NOT EXISTS idx_manifesto_private_material_authors_project
+    ON manifesto_private_material_authors (project_id, record_id);
+
+DO $$
+BEGIN
+    GRANT USAGE ON SCHEMA public TO manifesto_rls_lookup;
+    IF EXISTS (
+        SELECT 1 FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = 'projects'
+    ) THEN
+        GRANT SELECT (id, owner_type, owner_id, created_by, created_by_erased, archived_by_user_id, archived_by_issuer)
+            ON TABLE public.projects TO manifesto_rls_lookup;
+    END IF;
+    IF to_regprocedure('public.list_creator_project_ids(uuid)') IS NOT NULL THEN
+        ALTER FUNCTION public.list_creator_project_ids(uuid) OWNER TO manifesto_rls_lookup;
+        REVOKE ALL ON FUNCTION public.list_creator_project_ids(uuid) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.list_creator_project_ids(uuid) TO manifesto_app;
+    END IF;
+    IF to_regprocedure('public.list_archived_by_project_ids(uuid, text)') IS NOT NULL THEN
+        ALTER FUNCTION public.list_archived_by_project_ids(uuid, text) OWNER TO manifesto_rls_lookup;
+        REVOKE ALL ON FUNCTION public.list_archived_by_project_ids(uuid, text) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.list_archived_by_project_ids(uuid, text) TO manifesto_app;
+    END IF;
+    IF to_regprocedure('public.list_organization_project_owners(uuid, integer)') IS NOT NULL THEN
+        ALTER FUNCTION public.list_organization_project_owners(uuid, integer) OWNER TO manifesto_rls_lookup;
+        REVOKE ALL ON FUNCTION public.list_organization_project_owners(uuid, integer) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.list_organization_project_owners(uuid, integer) TO manifesto_app;
+    END IF;
+END
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 4. Telegraph principal tables — enforced by Telegraph migration m20261226_000001_tenant_rls_policies

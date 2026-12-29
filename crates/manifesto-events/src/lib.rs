@@ -6,11 +6,18 @@
 
 pub mod authz;
 pub mod component;
+pub mod lifecycle;
 pub mod member;
 pub mod project;
 
 pub use authz::*;
 pub use component::*;
+pub use lifecycle::{
+    ProjectSuccessionTransferAcceptedEvent, ProjectSuccessionTransferAcceptedInput,
+    ProjectSuccessionTransferCancelledEvent, ProjectSuccessionTransferDeclinedEvent,
+    ProjectSuccessionTransferInvitedEvent, ProjectSuccessionTransferInvitedInput,
+    ProjectUnarchivedEvent, ProjectUnarchivedInput,
+};
 pub use member::*;
 pub use project::*;
 
@@ -45,6 +52,16 @@ pub enum ManifestoDomainEvent {
     ProjectResumed(ProjectResumedEvent),
     #[serde(rename = "project_ownership_transferred")]
     ProjectOwnershipTransferred(ProjectOwnershipTransferredEvent),
+    #[serde(rename = "project_unarchived")]
+    ProjectUnarchived(ProjectUnarchivedEvent),
+    #[serde(rename = "project_succession_transfer_invited")]
+    ProjectSuccessionTransferInvited(ProjectSuccessionTransferInvitedEvent),
+    #[serde(rename = "project_succession_transfer_accepted")]
+    ProjectSuccessionTransferAccepted(ProjectSuccessionTransferAcceptedEvent),
+    #[serde(rename = "project_succession_transfer_cancelled")]
+    ProjectSuccessionTransferCancelled(ProjectSuccessionTransferCancelledEvent),
+    #[serde(rename = "project_succession_transfer_declined")]
+    ProjectSuccessionTransferDeclined(ProjectSuccessionTransferDeclinedEvent),
 
     // Component events
     #[serde(rename = "component_added")]
@@ -81,6 +98,11 @@ impl ManifestoDomainEvent {
             Self::ProjectSuspended(event) => &event.base,
             Self::ProjectResumed(event) => &event.base,
             Self::ProjectOwnershipTransferred(event) => &event.base,
+            Self::ProjectUnarchived(event) => &event.base,
+            Self::ProjectSuccessionTransferInvited(event) => &event.base,
+            Self::ProjectSuccessionTransferAccepted(event) => &event.base,
+            Self::ProjectSuccessionTransferCancelled(event) => &event.base,
+            Self::ProjectSuccessionTransferDeclined(event) => &event.base,
             Self::ComponentAdded(event) => &event.base,
             Self::ComponentStatusChanged(event) => &event.base,
             Self::ComponentRemoved(event) => &event.base,

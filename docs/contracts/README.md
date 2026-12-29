@@ -17,6 +17,9 @@ Conventions :
 
 Contrats :
 
+- [`account-lifecycle.md`](account-lifecycle.md)
+  — Proposed: account suspension, pending deletion, limited follow-up, community responsibility planning, organization/project archival and unarchival, and definitive content erasure; companion to ADR 0425 (`STORY-015`–`STORY-019`).
+
 - [`work-connect.md`](work-connect.md)
   — Proposed: enterprise LDAP/SAML bridge and its OIDC boundary; companion to ADR 0419.
 

@@ -1,7 +1,8 @@
 import { Alert, Button, Container, Stack, Typography } from "@mui/material";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
-import { browserProtectionRequest } from "../features/sign-in/browserClient";
+import { OrganizationLifecyclePanel } from "../features/account-lifecycle/OrganizationLifecyclePanel";
+import { browserLifecycleRequest, browserProtectionRequest } from "../features/sign-in/browserClient";
 import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
 import { uuid } from "../features/work-admin/contract";
 import { CreateOrganization } from "../features/work-admin/protection/CreateOrganization";
@@ -31,6 +32,14 @@ export function ProtectionRoute() {
   }, [retry]);
 
   const account = state.account;
+  const bindingKeyId = account?.bindingKeyId ?? null;
+  const lifecycleTransport = useCallback(
+    (path: string, method: "GET" | "POST", signal: AbortSignal, body?: unknown) =>
+      bindingKeyId
+        ? browserLifecycleRequest(bindingKeyId, path, method, signal, body)
+        : Promise.resolve({ status: 0, value: undefined }),
+    [bindingKeyId],
+  );
   const pending = state.kind === "pending" || leaving;
   const key = account && `${location.key}:${account.id}:${account.bindingKeyId}`;
   return (
@@ -51,8 +60,15 @@ export function ProtectionRoute() {
             <CreateOrganization key={key} actor={account} request={browserProtectionRequest} />
           )}
           {!pending && account && organizationId !== undefined && (uuid(organizationId)
-            ? <ProtectionPanel key={key} organization={organizationId} keyId={account.bindingKeyId}
-                request={browserProtectionRequest} />
+            ? <>
+                <ProtectionPanel key={key} organization={organizationId} keyId={account.bindingKeyId}
+                  request={browserProtectionRequest} />
+                <OrganizationLifecyclePanel
+                  key={`lifecycle:${key ?? ""}`}
+                  organizationId={organizationId}
+                  transport={lifecycleTransport}
+                />
+              </>
             : <Alert severity="error">Identifiant d’organisation invalide.</Alert>)}
         </Stack>
       </Container>

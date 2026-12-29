@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use iam_application::usecase::{
-    login::LoginUseCase, profile_email_verification::ProfileEmailVerification,
+    account_lifecycle::AccountLifecycleUseCase, login::LoginUseCase,
+    profile_email_verification::ProfileEmailVerification,
 };
 
 use crate::{
@@ -22,6 +23,8 @@ pub struct InternalPeerSans {
     /// Explicit non-gateway callers permitted on `/internal/{provider}/token` and `/revoke`.
     /// Empty by default (deny-all) until a dedicated workload caller is configured.
     pub provider_token: Vec<String>,
+    /// Explicit internal callers permitted to invoke due account erasure sweeps.
+    pub erasure: Vec<String>,
 }
 
 impl InternalPeerSans {
@@ -70,11 +73,23 @@ impl InternalPeerSans {
             &[],
             gateway,
         )?;
+        let erasure = parse_peer_sans(
+            std::env::var("IAM_INTERNAL_ERASURE_SAN")
+                .ok()
+                .as_deref()
+                .or(config
+                    .account_lifecycle
+                    .internal_erasure_peer_san
+                    .as_deref()),
+            &[],
+            gateway,
+        )?;
         Ok(Some(Self {
             hive,
             ext_authz,
             telegraph,
             provider_token,
+            erasure,
         }))
     }
 }
@@ -130,6 +145,7 @@ pub struct IamHttpSecurityContext {
     session_fallback: Option<Arc<SessionFallback>>,
     reset_delivery: Option<Arc<crate::handlers::reset_delivery::ResetDeliveryCapability>>,
     browser: Option<Arc<crate::browser_session::BrowserHttpContext>>,
+    account_lifecycle: Option<Arc<AccountLifecycleUseCase>>,
 }
 
 impl IamHttpSecurityContext {
@@ -155,6 +171,7 @@ impl IamHttpSecurityContext {
             session_fallback: None,
             reset_delivery: None,
             browser: None,
+            account_lifecycle: None,
         }
     }
 
@@ -327,6 +344,16 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn totp(&self) -> Arc<dyn LoginUseCase> {
         self.totp.clone()
+    }
+
+    #[must_use]
+    pub fn with_account_lifecycle(mut self, lifecycle: Arc<AccountLifecycleUseCase>) -> Self {
+        self.account_lifecycle = Some(lifecycle);
+        self
+    }
+
+    pub(crate) fn account_lifecycle(&self) -> Option<Arc<AccountLifecycleUseCase>> {
+        self.account_lifecycle.clone()
     }
 }
 

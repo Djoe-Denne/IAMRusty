@@ -1,5 +1,6 @@
 //! Ports (interfaces) for the domain layer
 
+pub mod account_lifecycle;
 pub mod browser_link;
 pub mod browser_session;
 pub mod directory_enrollment;

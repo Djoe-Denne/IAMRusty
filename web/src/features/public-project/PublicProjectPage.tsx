@@ -1,5 +1,5 @@
 import { Stack, Typography } from "@mui/material";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 
 const canonicalProjectId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -8,6 +8,7 @@ type PublicProject = {
   id: string;
   name: string;
   description: string | null;
+  createdByLabel?: string | undefined;
 };
 
 function readPublicProject(data: unknown, id: string): PublicProject | null {
@@ -19,7 +20,12 @@ function readPublicProject(data: unknown, id: string): PublicProject | null {
     || !("description" in data) || (data.description !== null && typeof data.description !== "string")) {
     return null;
   }
-  return { id, name: data.name, description: data.description };
+  const createdByLabel = "created_by_label" in data && typeof data.created_by_label === "string" && data.created_by_label.trim()
+    ? data.created_by_label
+    : undefined;
+  return createdByLabel
+    ? { id, name: data.name, description: data.description, createdByLabel }
+    : { id, name: data.name, description: data.description };
 }
 
 export async function publicProjectLoader({ request, params }: LoaderFunctionArgs): Promise<PublicProject | null> {
@@ -50,7 +56,10 @@ export async function publicProjectLoader({ request, params }: LoaderFunctionArg
   }
 }
 
-export function PublicProjectPage({ project }: Readonly<{ project: PublicProject | null }>) {
+export function PublicProjectPage({
+  project,
+  contributions,
+}: Readonly<{ project: PublicProject | null; contributions?: ReactNode }>) {
   const heading = project?.name ?? "Project unavailable";
   useEffect(() => {
     const previousTitle = document.title;
@@ -61,10 +70,16 @@ export function PublicProjectPage({ project }: Readonly<{ project: PublicProject
   return (
     <Stack component="article" spacing={2} sx={{ overflowWrap: "anywhere" }}>
       <Typography variant="h4" component="h1">{heading}</Typography>
+      {project?.createdByLabel && (
+        <Typography variant="body2" color="text.secondary">
+          Créé par : {project.createdByLabel}
+        </Typography>
+      )}
       {project?.description && (
         <Typography sx={{ whiteSpace: "pre-line" }}>{project.description}</Typography>
       )}
       {!project && <Typography>This project isn’t available to read.</Typography>}
+      {project && contributions}
     </Stack>
   );
 }

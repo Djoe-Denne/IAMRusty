@@ -54,6 +54,11 @@ impl UserWriteRepositoryImpl {
             auth_epoch: ActiveValue::NotSet,
             password_failure_count: ActiveValue::NotSet,
             password_sign_in_disabled: ActiveValue::NotSet,
+            lifecycle_status: ActiveValue::NotSet,
+            suspended_at: ActiveValue::NotSet,
+            deletion_requested_at: ActiveValue::NotSet,
+            erasure_due_at: ActiveValue::NotSet,
+            erased_at: ActiveValue::NotSet,
             avatar_url: ActiveValue::Set(user.avatar_url.clone()),
             created_at: ActiveValue::Set(user.created_at.naive_utc()),
             updated_at: ActiveValue::Set(user.updated_at.naive_utc()),
@@ -77,6 +82,9 @@ impl UserWriteRepository for UserWriteRepositoryImpl {
                 DbErr::RecordNotFound(_) => DomainError::UserNotFound,
                 other => profile_storage_error(other),
             })?;
+        if existing.lifecycle_status != "active" {
+            return Err(DomainError::UserNotFound);
+        }
         let user = if patch.username.is_none() && matches!(patch.avatar_url, OptionalField::Unset) {
             existing
         } else {
@@ -174,6 +182,11 @@ mod profile_tests {
             auth_epoch: "0".into(),
             password_failure_count: 0,
             password_sign_in_disabled: false,
+            lifecycle_status: "active".into(),
+            suspended_at: None,
+            deletion_requested_at: None,
+            erasure_due_at: None,
+            erased_at: None,
             created_at: now,
             updated_at: now,
         };

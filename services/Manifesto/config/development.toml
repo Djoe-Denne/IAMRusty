@@ -69,6 +69,11 @@ project_deleted = ["sentinel-sync-events"]
 project_suspended = ["sentinel-sync-events"]
 project_resumed = ["sentinel-sync-events"]
 project_ownership_transferred = ["sentinel-sync-events"]
+project_unarchived = ["sentinel-sync-events"]
+project_succession_transfer_invited = ["telegraph-events"]
+project_succession_transfer_accepted = ["sentinel-sync-events"]
+project_succession_transfer_declined = ["sentinel-sync-events"]
+project_succession_transfer_cancelled = ["sentinel-sync-events"]
 
 [logging]
 level = "debug"

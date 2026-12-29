@@ -3,7 +3,10 @@
 
 use super::JsonEventExtractor;
 use delivery_envelope::{Binding, Envelope, Purpose};
-use iam_events::{PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED};
+use iam_events::{
+    ACCOUNT_LIFECYCLE_CHALLENGE_REQUESTED, PASSWORD_RESET_REQUESTED,
+    PROFILE_EMAIL_VERIFICATION_REQUESTED,
+};
 use reqwest::Url;
 use rustycog::events::DomainEvent;
 use serde_json::Value;
@@ -61,6 +64,11 @@ fn context<'a>(
         PROFILE_EMAIL_VERIFICATION_REQUESTED => {
             (Purpose::ProfileVerification, id(&data["user_id"])?, None)
         }
+        ACCOUNT_LIFECYCLE_CHALLENGE_REQUESTED => (
+            Purpose::AccountLifecycleChallenge,
+            id(&data["user_id"])?,
+            None,
+        ),
         _ => return Err(invalid()),
     };
     if event.aggregate_id() != aggregate_id || event.event_id() != id(&data["event_id"])? {
@@ -93,6 +101,7 @@ impl JsonEventExtractor {
                 "verification_token",
                 "verification_url",
                 "invitation_token",
+                "code",
             ]
             .iter()
             .any(|field| data.get(*field).is_some())
@@ -154,6 +163,12 @@ impl JsonEventExtractor {
                     return Err(invalid());
                 }
                 variables.insert("verification_url".into(), proof.to_string());
+            }
+            Purpose::AccountLifecycleChallenge => {
+                if proof.len() != 6 || !proof.bytes().all(|c| c.is_ascii_digit()) {
+                    return Err(invalid());
+                }
+                variables.insert("code".into(), proof.to_string());
             }
         }
         Ok(variables)

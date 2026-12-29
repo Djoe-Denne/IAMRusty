@@ -215,6 +215,23 @@ async fn wait_until_ready(
     }
 }
 
+async fn wait_dual_bind_ready(
+    handle: &tokio::task::JoinHandle<anyhow::Result<()>>,
+    pki: &TestPki,
+    cleartext_port: u16,
+    tls_port: u16,
+) {
+    let cleartext = format!("http://127.0.0.1:{cleartext_port}/health");
+    let tls_health = format!("https://127.0.0.1:{tls_port}/health");
+    wait_until_ready(handle, &http_client(), &cleartext).await;
+    wait_until_ready(
+        handle,
+        &https_client(Some(&pki.client_identity_pem)),
+        &tls_health,
+    )
+    .await;
+}
+
 async fn assert_2xx(client: &reqwest::Client, url: &str) {
     let response = client.get(url).send().await.unwrap();
     assert!(
@@ -346,10 +363,10 @@ async fn administration_transport_preserves_issuer_and_never_redirects_credentia
                 },
             ),
         );
-    let cleartext = format!("http://127.0.0.1:{}/health", server.port);
+    let http_port = server.port;
     drop(reservations);
     let handle = tokio::spawn(async move { serve_router(peer, server).await });
-    wait_until_ready(&handle, &http_client(), &cleartext).await;
+    wait_dual_bind_ready(&handle, &pki, http_port, tls_port).await;
     let client = HttpWorkConnectionClient::from_config(&config).unwrap();
     let request = WorkRequest::Test {
         operation_id: operation,

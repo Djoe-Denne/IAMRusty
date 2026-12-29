@@ -36,6 +36,10 @@ impl OrganizationMapper {
             settings: model.settings,
             signing_profile_id: model.signing_profile_id,
             signing_status: model.signing_status,
+            archived_at: model.archived_at,
+            archived_by_user_id: model.archived_by_user_id,
+            archived_by_issuer: model.archived_by_issuer,
+            owner_erased: model.owner_erased,
             created_at: model.created_at,
             updated_at: model.updated_at,
         }
@@ -54,6 +58,10 @@ impl OrganizationMapper {
             settings: ActiveValue::Set(organization.settings.clone()),
             signing_profile_id: ActiveValue::Set(organization.signing_profile_id),
             signing_status: ActiveValue::Set(organization.signing_status.clone()),
+            archived_at: ActiveValue::Set(organization.archived_at),
+            archived_by_user_id: ActiveValue::Set(organization.archived_by_user_id),
+            archived_by_issuer: ActiveValue::Set(organization.archived_by_issuer.clone()),
+            owner_erased: ActiveValue::Set(organization.owner_erased),
             created_at: ActiveValue::Set(organization.created_at),
             updated_at: ActiveValue::Set(organization.updated_at),
         }
@@ -741,6 +749,10 @@ mod scoped_read_tests {
             settings: serde_json::json!({}),
             signing_profile_id: None,
             signing_status: Some("active".into()),
+            archived_at: None,
+            archived_by_user_id: None,
+            archived_by_issuer: None,
+            owner_erased: false,
             created_at: now,
             updated_at: now,
         };
@@ -779,6 +791,10 @@ mod scoped_read_tests {
             settings: serde_json::json!({}),
             signing_profile_id: None,
             signing_status: Some("active".into()),
+            archived_at: None,
+            archived_by_user_id: None,
+            archived_by_issuer: None,
+            owner_erased: false,
             created_at: now,
             updated_at: now,
         };

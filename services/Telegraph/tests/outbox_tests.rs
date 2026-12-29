@@ -215,7 +215,10 @@ async fn outbox_row(db: &DatabaseConnection, id: Uuid) -> outbox::Model {
 
 fn assert_payload(row: &outbox::Model, created: &NotificationCommunication) {
     let TelegraphDomainEvent::NotificationCreated(event) =
-        serde_json::from_value(row.payload_json.clone()).expect("unchanged Telegraph event schema");
+        serde_json::from_value(row.payload_json.clone()).expect("unchanged Telegraph event schema")
+    else {
+        panic!("expected NotificationCreated event");
+    };
     assert_eq!(row.status, STATUS_PENDING);
     assert_eq!(row.attempts, 0);
     assert_ne!(

@@ -68,9 +68,63 @@ pub fn create_router(state: AppState) -> Router {
         )
         .authenticated()
         .with_permission_on(Permission::Admin, "organization");
-    with_organization_signer_routes(with_invitation_routes(with_membership_routes(builder)))
-        .into_router()
-        .merge(readiness::honey::router())
+    with_account_lifecycle_routes(with_organization_signer_routes(with_invitation_routes(
+        with_membership_routes(builder),
+    )))
+    .into_router()
+    .merge(readiness::honey::router())
+}
+
+fn with_account_lifecycle_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
+        .get(
+            "/api/me/responsibilities",
+            handlers::account_lifecycle::get_my_organization_responsibilities,
+        )
+        .authenticated()
+        .get(
+            "/api/me/succession-transfers",
+            handlers::account_lifecycle::list_my_incoming_org_transfers,
+        )
+        .authenticated()
+        .route(
+            "/api/organizations/{organization_id}/archive",
+            scoped(post(handlers::account_lifecycle::archive_organization)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "organization")
+        .route(
+            "/api/organizations/{organization_id}/unarchive",
+            scoped(post(handlers::account_lifecycle::unarchive_organization)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "organization")
+        .route(
+            "/api/organizations/{organization_id}/succession-transfers",
+            scoped(post(
+                handlers::account_lifecycle::create_org_succession_transfer,
+            )),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "organization")
+        .route(
+            "/api/organizations/{organization_id}/succession-transfers/{transfer_id}/cancel",
+            scoped(post(
+                handlers::account_lifecycle::cancel_org_succession_transfer,
+            )),
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Admin, "organization", "organization_id")
+        .post(
+            "/api/succession-transfers/{transfer_id}/accept",
+            handlers::account_lifecycle::accept_org_succession_transfer,
+        )
+        .authenticated()
+        .post(
+            "/api/succession-transfers/{transfer_id}/decline",
+            handlers::account_lifecycle::decline_org_succession_transfer,
+        )
+        .authenticated()
 }
 
 fn with_membership_routes(builder: RouteBuilder) -> RouteBuilder {

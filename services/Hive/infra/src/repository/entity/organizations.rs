@@ -20,6 +20,10 @@ pub struct Model {
     pub settings: Value,
     pub signing_profile_id: Option<Uuid>,
     pub signing_status: Option<String>,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_by_user_id: Option<Uuid>,
+    pub archived_by_issuer: Option<String>,
+    pub owner_erased: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

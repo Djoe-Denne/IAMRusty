@@ -16,7 +16,7 @@ function creation(actor: string, name: string, slug: string, mode: string) {
   const now = new Date().toISOString();
   return {
     id: randomUUID(), name, slug, owner_user_id: actor, settings: { visibility: "Private", protection: mode },
-    is_owner: true, role_count: 0, member_count: 0, user_role: null, description: null, avatar_url: null,
+    is_owner: true, archived: false, role_count: 0, member_count: 0, user_role: null, description: null, avatar_url: null,
     created_at: now, updated_at: now,
   };
 }

@@ -264,6 +264,7 @@ impl PostgresBrowserSessionStore {
         if row.user_id != Some(id)
             || row.auth_epoch.as_deref() != Some(user.auth_epoch.as_str())
             || user.username.is_none()
+            || user.lifecycle_status != "active"
         {
             return Err(BrowserSessionError::SessionUnavailable);
         }
@@ -1108,6 +1109,7 @@ async fn check_password_snapshot(
 ) -> Result<String, BrowserSessionError> {
     if user.id != snapshot.user_id
         || user.username.is_none()
+        || user.lifecycle_status != "active"
         || user.password_sign_in_disabled
         || user.password_hash.as_deref() != Some(snapshot.password_hash.as_str())
         || read_epoch(&user.auth_epoch).map_err(unavailable)? != snapshot.auth_epoch

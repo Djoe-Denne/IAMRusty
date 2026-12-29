@@ -31,6 +31,22 @@ pub enum MaterialPurpose {
     Generated,
 }
 
+impl MaterialPurpose {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Draft => "draft",
+            Self::AttachmentChunk => "attachment_chunk",
+            Self::AttachmentManifest => "attachment_manifest",
+            Self::SearchIndex => "search_index",
+            Self::Embedding => "embedding",
+            Self::Prompt => "prompt",
+            Self::Generated => "generated",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct MaterialPart<'a> {
     pub record: Uuid,
@@ -65,6 +81,26 @@ pub trait ProjectCustody: Send + Sync {
         record: Uuid,
         purpose: MaterialPurpose,
     ) -> Result<String, DomainError>;
+    /// Permanently purge encrypted material records owned by an erased user (`STORY-016`).
+    async fn erase_records(
+        &self,
+        _scope: ProjectScope<'_>,
+        _records: &[Uuid],
+    ) -> Result<usize, DomainError> {
+        Err(DomainError::internal_error(
+            "Custody record erasure unavailable",
+        ))
+    }
+}
+
+/// Active organization administrator returned by Hive for project succession suggestions (`STORY-017`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgAdminCandidate {
+    pub user_id: Uuid,
+    pub issuer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_label: Option<String>,
+    pub is_organization_admin: bool,
 }
 
 /// Fresh Hive decision for an authenticated action. Independent grants still
@@ -114,6 +150,22 @@ pub trait OrganizationDirectory: Send + Sync {
         project: Option<uuid::Uuid>,
         action: rustycog::permission::Permission,
     ) -> Result<DirectoryVerdict, DomainError>;
+
+    /// Return whether `organization` is currently archived in Hive (`STORY-018`).
+    async fn is_organization_archived(
+        &self,
+        _organization: uuid::Uuid,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
+    }
+
+    /// Return active admins/owner of `organization` in Hive (`STORY-017`).
+    async fn list_active_admins(
+        &self,
+        _organization: uuid::Uuid,
+    ) -> Result<Vec<OrgAdminCandidate>, DomainError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Component information from the component register service

@@ -63,6 +63,12 @@ timeout_seconds = 30
 
 [queue.queues]
 invitation_created = ["telegraph-events"]
+organization_succession_transfer_invited = ["telegraph-events"]
+organization_archived = ["sentinel-sync-events"]
+organization_unarchived = ["sentinel-sync-events"]
+organization_succession_transfer_accepted = ["sentinel-sync-events"]
+organization_succession_transfer_declined = ["sentinel-sync-events"]
+organization_succession_transfer_cancelled = ["sentinel-sync-events"]
 organization_created = ["sentinel-sync-events"]
 organization_updated = ["sentinel-sync-events"]
 organization_deleted = ["sentinel-sync-events"]

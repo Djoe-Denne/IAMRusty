@@ -4,6 +4,7 @@ title: >-
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/references/account-lifecycle-and-k6-diagnostics-20261230.md
   - projects/aiforall/references/security-review-hardening-20261223.md
   - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md
@@ -25,10 +26,12 @@ provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # Wiki Log
+
+- [2026-12-30] WIKI_UPDATE project=aiforall pages_updated=5 pages_created=1 source_commit=e1178085 source="projects/aiforall/references/account-lifecycle-and-k6-diagnostics-20261230.md" scope="PR #201 (STORY-015..019 Done, ADR 0425 account lifecycle, responsibilities, archival, content erasure, RLS/GDPR outbox hardening, rustls mTLS + dual-bind readiness fixes, k6 continue-on-failure + itemized diagnostics + deterministic fail-fast guard, and wave sizing retrospective; 71/71 CI checks + SonarCloud OK 90.0% on run 52627919680)"
 
 - [2026-12-24] WIKI_UPDATE project=aiforall pages_updated=5 pages_created=0 source_commit=b8e4a926 scope="PR #184 (selective offline Goja DPoP preflight guard, work-ldap.js 503 retry, automatic parallel PR k6-e2e in ci.yml) and direct master anti-500 artifact download deduplication/retry (ops/ci/artifact_download.py & artifacts.py)"
 

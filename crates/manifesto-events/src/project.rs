@@ -240,6 +240,9 @@ pub struct ProjectArchivedEvent {
     /// Source revision used to order lifecycle `AuthZ` changes. `0` on v1.
     #[serde(default)]
     pub lifecycle_revision: i64,
+    /// Why the project was archived (`independent` or `organization_archive`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<String>,
 }
 
 impl ProjectArchivedEvent {
@@ -261,12 +264,19 @@ impl ProjectArchivedEvent {
             archived_by,
             archived_at,
             lifecycle_revision: 0,
+            archive_reason: Some("independent".to_owned()),
         }
     }
 
     #[must_use]
     pub const fn with_lifecycle_revision(mut self, lifecycle_revision: i64) -> Self {
         self.lifecycle_revision = lifecycle_revision;
+        self
+    }
+
+    #[must_use]
+    pub fn with_archive_reason(mut self, reason: impl Into<String>) -> Self {
+        self.archive_reason = Some(reason.into());
         self
     }
 }

@@ -106,6 +106,48 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
+                            path: /iam/api/browser/account-lifecycle/challenge-code
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/reactivate
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/authenticate
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/cancel-deletion
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/cancel-transfer
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/close
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/account-lifecycle/follow-up/status
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: iam}
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                          typed_per_filter_config: *public_route
+                        - match:
                             safe_regex: {google_re2: {}, regex: '^/iam/api/auth/password/(reset-request|reset-confirm)$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
@@ -116,7 +158,7 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/(login|signup|account/settings)?$'}
+                            safe_regex: {google_re2: {}, regex: '^/(login|signup|account/(settings|lifecycle-followup))?$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: web}
                           request_headers_to_remove: &web_strip [cookie, authorization, dpop, x-iam-internal-token]
@@ -160,7 +202,7 @@ static_resources:
                           route: {cluster: browser_check, timeout: 1s}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/(browser/account|me/(totp|email-addresses))$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/(browser/account|me/(totp|email-addresses|lifecycle(/responsibilities)?))$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: &browser_only
@@ -177,6 +219,11 @@ static_resources:
                           typed_per_filter_config: *browser_only
                         - match:
                             safe_regex: {google_re2: {}, regex: '^/iam/api/me/email-verification/(request|confirm)$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *browser_only
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/me/lifecycle/(suspend|deletion)$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *browser_only
@@ -249,13 +296,22 @@ static_resources:
                       default_source_code:
                         inline_string: |
                           function envoy_on_request(handle)
+                            local headers = handle:headers()
+                            local path = headers:get(":path") or ""
+                            local base_path = string.match(path, "^([^?]*)") or path
+                            local allow_followup =
+                              base_path == "/iam/api/browser/account-lifecycle/follow-up/status"
+                              or base_path == "/iam/api/browser/account-lifecycle/follow-up/cancel-deletion"
+                              or base_path == "/iam/api/browser/account-lifecycle/follow-up/cancel-transfer"
+                              or base_path == "/iam/api/browser/account-lifecycle/follow-up/close"
                             local doomed = {}
-                            for key, _ in pairs(handle:headers()) do
-                              if string.sub(string.lower(key), 1, 12) == "x-principal-" then
+                            for key, _ in pairs(headers) do
+                              local lower = string.lower(key)
+                              if string.sub(lower, 1, 12) == "x-principal-" or (not allow_followup and lower == "x-account-followup-token") then
                                 table.insert(doomed, key)
                               end
                             end
-                            for _, key in ipairs(doomed) do handle:headers():remove(key) end
+                            for _, key in ipairs(doomed) do headers:remove(key) end
                           end
                   - name: envoy.filters.http.ext_authz
                     typed_config:

@@ -29,6 +29,13 @@ pub struct Project {
     pub data_classification: DataClassification,
     /// Monotonic revision used to order authorization-relevant changes.
     pub revision: i64,
+    /// Why the project was archived (`independent` or `organization_archive`).
+    pub archive_reason: Option<String>,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_by_user_id: Option<Uuid>,
+    pub archived_by_issuer: Option<String>,
+    pub created_by_erased: bool,
+    pub owner_erased: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub published_at: Option<DateTime<Utc>>,
@@ -270,6 +277,12 @@ impl ProjectBuilder {
                 .data_classification
                 .unwrap_or(DataClassification::Internal),
             revision: 0,
+            archive_reason: None,
+            archived_at: None,
+            archived_by_user_id: None,
+            archived_by_issuer: None,
+            created_by_erased: false,
+            owner_erased: false,
             created_at: now,
             updated_at: now,
             published_at: None,

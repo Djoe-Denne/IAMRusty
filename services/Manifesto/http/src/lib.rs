@@ -54,6 +54,7 @@ pub fn create_router_with_snapshot_peers(
     let builder = attach_project_routes(RouteBuilder::new(state.clone()).health_check());
     let builder = attach_component_routes(builder);
     let builder = attach_member_routes(builder);
+    let builder = attach_account_lifecycle_routes(builder);
     attach_permission_routes(builder)
         .into_router()
         .layer(axum::middleware::map_response(private_response))
@@ -327,6 +328,92 @@ fn attach_member_routes(builder: RouteBuilder) -> RouteBuilder {
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
+}
+
+fn attach_account_lifecycle_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
+        .get(
+            "/api/me/responsibilities",
+            handlers::account_lifecycle::get_my_project_responsibilities,
+        )
+        .authenticated()
+        .get(
+            "/api/me/succession-transfers",
+            handlers::account_lifecycle::list_my_incoming_project_transfers,
+        )
+        .authenticated()
+        .route(
+            "/api/projects/{project_id}/succession-transfers",
+            scoped(post(
+                handlers::account_lifecycle::create_project_succession_transfer,
+            )),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Owner, "project")
+        .post(
+            "/api/projects/succession-transfers/bulk",
+            handlers::account_lifecycle::bulk_project_succession_transfers,
+        )
+        .authenticated()
+        .route(
+            "/api/projects/{project_id}/succession-transfers/{transfer_id}/cancel",
+            scoped(post(
+                handlers::account_lifecycle::cancel_project_succession_transfer,
+            )),
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Owner, "project", "project_id")
+        .post(
+            "/api/succession-transfers/{transfer_id}/accept",
+            handlers::account_lifecycle::accept_project_succession_transfer,
+        )
+        .authenticated()
+        .post(
+            "/api/succession-transfers/{transfer_id}/decline",
+            handlers::account_lifecycle::decline_project_succession_transfer,
+        )
+        .authenticated()
+        .get(
+            "/api/organizations/{organization_id}/archived-projects",
+            handlers::account_lifecycle::list_archived_organization_projects,
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Admin, "organization", "organization_id")
+        .route(
+            "/api/projects/{project_id}/unarchive",
+            scoped(post(handlers::account_lifecycle::unarchive_project)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "project")
+        .post(
+            "/api/organizations/{organization_id}/projects/unarchive",
+            handlers::account_lifecycle::bulk_unarchive_organization_projects,
+        )
+        .authenticated()
+        .with_permission_on(Permission::Admin, "organization")
+        .route(
+            "/api/projects/{project_id}/contributions",
+            scoped(get(handlers::account_lifecycle::list_project_contributions)),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Read, "project")
+        .route(
+            "/api/projects/{project_id}/contributions",
+            scoped(
+                post(handlers::account_lifecycle::create_project_contribution)
+                    .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+            ),
+        )
+        .authenticated()
+        .with_permission_on(Permission::Write, "project")
+        .route(
+            "/api/projects/{project_id}/contributions/{contribution_id}/incorporate",
+            scoped(post(
+                handlers::account_lifecycle::incorporate_project_contribution,
+            )),
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Write, "project", "project_id")
 }
 
 fn attach_permission_routes(builder: RouteBuilder) -> RouteBuilder {

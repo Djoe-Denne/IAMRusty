@@ -55,26 +55,48 @@ impl ProcessEventCommand {
         }
     }
 
-    /// Extract recipient information from IAM domain event
+    /// Extract recipient information from domain event
     fn extract_recipient_from_event(event: &Arc<dyn DomainEvent>) -> SendMessageRecipient {
-        // Use aggregation_id as user_id (BaseEvent attribute)
-        // A Hive aggregate is an organization, never the invitation recipient.
-        let user_id = (event.event_type() != "invitation_created").then(|| event.aggregate_id());
-
-        // Convert event to JSON and look for email field
-        let email = event
+        let parsed = event
             .to_json()
             .ok()
-            .and_then(|json_str| serde_json::from_str::<serde_json::Value>(&json_str).ok())
-            .and_then(|value| {
-                if telegraph_domain::is_private_delivery(event.event_type()) {
-                    value.get("data").unwrap_or(&value)["email"]
-                        .as_str()
-                        .map(str::to_owned)
-                } else {
-                    Self::extract_email_from_json(&value)
-                }
-            });
+            .and_then(|json_str| serde_json::from_str::<serde_json::Value>(&json_str).ok());
+        let data = parsed
+            .as_ref()
+            .map(|value| value.get("data").unwrap_or(value));
+
+        let user_id = match event.event_type() {
+            // A Hive aggregate is an organization, never the invitation recipient.
+            "invitation_created" => None,
+            "organization_succession_transfer_invited" | "project_succession_transfer_invited" => {
+                data.and_then(|d| d.get("nominee_user_id"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())
+            }
+            "user_erased" | "account_lifecycle_challenge_requested" => data
+                .and_then(|d| d.get("user_id"))
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .or_else(|| Some(event.aggregate_id())),
+            _ => Some(event.aggregate_id()),
+        };
+
+        let email = parsed.as_ref().and_then(|value| {
+            if matches!(
+                event.event_type(),
+                "organization_succession_transfer_invited" | "project_succession_transfer_invited"
+            ) {
+                value.get("data").unwrap_or(value)["nominee_email"]
+                    .as_str()
+                    .map(str::to_owned)
+            } else if telegraph_domain::is_private_delivery(event.event_type()) {
+                value.get("data").unwrap_or(value)["email"]
+                    .as_str()
+                    .map(str::to_owned)
+            } else {
+                Self::extract_email_from_json(value)
+            }
+        });
 
         SendMessageRecipient { user_id, email }
     }

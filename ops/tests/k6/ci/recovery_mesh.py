@@ -307,8 +307,20 @@ def mesh_files(campaign, listener, config):
     hive_config += '[queue.queues]\n' + ''.join(
         f'{kind} = ["sentinel-sync-events"]\n' for kind in (
             "organization_created", "organization_updated", "organization_deleted",
+            "organization_archived", "organization_unarchived",
+            "organization_succession_transfer_accepted",
+            "organization_succession_transfer_declined",
+            "organization_succession_transfer_cancelled",
             "member_joined", "member_removed", "member_roles_updated"))
     hive_config += 'invitation_created = ["telegraph-events"]\n'
+    hive_config += 'organization_succession_transfer_invited = ["telegraph-events"]\n'
+    hive_config += f"""[account_lifecycle]
+manifesto_base_url = "https://{mesh_hostname(run_id, 'manifesto')}:8443"
+manifesto_ca_file = "/app/certs/ca.crt"
+manifesto_client_cert_file = "/app/certs/mesh-hive.crt"
+manifesto_client_key_file = "/app/certs/mesh-hive.key"
+iam_peer_san = "iam.{NS}.svc.cluster.local"
+"""
     hive_config += f"""[authorization]
 sentinel_san = "{sentinel_san}"
 manifesto_san = "{manifesto_san}"
@@ -323,9 +335,17 @@ channel = "authz:v1:wake:hive"
     manifesto_config += '[queue.queues]\n' + ''.join(
         f'{kind} = ["sentinel-sync-events"]\n' for kind in (
             "project_created", "project_published", "project_visibility_changed",
-            "project_updated", "project_deleted", "member_removed"))
-    if campaign.state.get("shard") == "enterprise-custody":
+            "project_updated", "project_archived", "project_unarchived",
+            "project_succession_transfer_accepted",
+            "project_succession_transfer_declined",
+            "project_succession_transfer_cancelled",
+            "project_deleted", "member_removed"))
+    manifesto_config += 'project_succession_transfer_invited = ["telegraph-events"]\n'
+    if campaign.state.get("shard") in ("enterprise-custody", "account-lifecycle"):
         manifesto_config += 'member_added = ["sentinel-sync-events"]\n'
+    manifesto_config += f"""[account_lifecycle]
+allowed_peer_sans = ["iam.{NS}.svc.cluster.local", "{mesh_hostname(run_id, 'hive')}"]
+"""
     manifesto_config += f"""[authorization]
 sentinel_san = "{sentinel_san}"
 [authorization.hive_reader]

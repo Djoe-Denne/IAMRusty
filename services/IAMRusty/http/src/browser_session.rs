@@ -179,34 +179,68 @@ pub(crate) async fn response_policy(request: Request, next: Next) -> Response {
     response
 }
 
+fn attach_account_lifecycle_browser_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route(
+            "/api/browser/account-lifecycle/challenge-code",
+            any(crate::handlers::account_lifecycle::browser_challenge_code),
+        )
+        .route(
+            "/api/browser/account-lifecycle/reactivate",
+            any(crate::handlers::account_lifecycle::browser_reactivate),
+        )
+        .route(
+            "/api/browser/account-lifecycle/follow-up/authenticate",
+            any(crate::handlers::account_lifecycle::browser_followup_authenticate),
+        )
+        .route(
+            "/api/browser/account-lifecycle/follow-up/status",
+            any(crate::handlers::account_lifecycle::browser_followup_status),
+        )
+        .route(
+            "/api/browser/account-lifecycle/follow-up/cancel-deletion",
+            any(crate::handlers::account_lifecycle::browser_followup_cancel_deletion),
+        )
+        .route(
+            "/api/browser/account-lifecycle/follow-up/cancel-transfer",
+            any(crate::handlers::account_lifecycle::browser_followup_cancel_transfer),
+        )
+        .route(
+            "/api/browser/account-lifecycle/follow-up/close",
+            any(crate::handlers::account_lifecycle::browser_followup_close),
+        )
+}
+
 pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Router {
-    let mut router = Router::new()
-        .route("/api/browser/challenge", any(dispatch))
-        .route("/api/browser/password", any(password))
-        .route("/api/browser/signup", any(signup::start))
-        .route("/api/browser/signup/complete", any(signup::complete))
-        .route("/api/browser/github/start", any(provider::start))
-        .route(
-            "/api/browser/github/signup/start",
-            any(github_signup::start),
-        )
-        .route(
-            "/api/browser/github/signup/complete",
-            any(github_signup::complete),
-        )
-        .route(
-            "/api/browser/github/signup/confirm",
-            any(github_signup::confirm),
-        )
-        .route("/api/browser/complete", any(dispatch))
-        .route("/api/browser/github/link/start", any(link::start))
-        .route("/api/browser/github/link/complete", any(link::complete))
-        .route("/api/browser/github/link/confirm", any(link::confirm))
-        .route("/api/browser/mfa", any(dispatch))
-        .route("/api/browser/authenticator", any(dispatch))
-        .route("/api/browser/renew", any(dispatch))
-        .route("/api/browser/logout", any(dispatch))
-        .route("/api/browser/step-up", any(dispatch));
+    let mut router = attach_account_lifecycle_browser_routes(
+        Router::new()
+            .route("/api/browser/challenge", any(dispatch))
+            .route("/api/browser/password", any(password))
+            .route("/api/browser/signup", any(signup::start))
+            .route("/api/browser/signup/complete", any(signup::complete))
+            .route("/api/browser/github/start", any(provider::start))
+            .route(
+                "/api/browser/github/signup/start",
+                any(github_signup::start),
+            )
+            .route(
+                "/api/browser/github/signup/complete",
+                any(github_signup::complete),
+            )
+            .route(
+                "/api/browser/github/signup/confirm",
+                any(github_signup::confirm),
+            )
+            .route("/api/browser/complete", any(dispatch))
+            .route("/api/browser/github/link/start", any(link::start))
+            .route("/api/browser/github/link/complete", any(link::complete))
+            .route("/api/browser/github/link/confirm", any(link::confirm))
+            .route("/api/browser/mfa", any(dispatch))
+            .route("/api/browser/authenticator", any(dispatch))
+            .route("/api/browser/renew", any(dispatch))
+            .route("/api/browser/logout", any(dispatch))
+            .route("/api/browser/step-up", any(dispatch)),
+    );
     if !context
         .as_ref()
         .is_some_and(|browser| browser.replicated_account())
@@ -318,9 +352,14 @@ async fn boundary(
 ) -> Response {
     let response = async {
         let context = context.as_ref().ok_or_else(unavailable)?;
-        context.check(&request)?;
+        let is_lifecycle = request.uri().path().contains("/account-lifecycle/");
+        if is_lifecycle {
+            context.check_lifecycle(&request)?;
+        } else {
+            context.check(&request)?;
+        }
         let _permit = context.slots.try_acquire().map_err(|_| unavailable())?;
-        if request.uri().path().ends_with("/enterprise/connections") {
+        if is_lifecycle || request.uri().path().ends_with("/enterprise/connections") {
             let peer = context.source(&request)?;
             context.charge(peer).await?;
         }

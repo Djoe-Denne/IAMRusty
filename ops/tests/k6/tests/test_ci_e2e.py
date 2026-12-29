@@ -531,6 +531,18 @@ class RestorationTests(unittest.TestCase):
                         }
                     },
                 )
+            elif case == c.ACCOUNT_LIFECYCLE_CASE:
+                self.assertEqual(
+                    kwargs,
+                    {
+                        "browser_account": {
+                            "run_id": "a" * 32,
+                            "owner": {"email": "auth-browser-logout"},
+                            "other": {"email": "owner-attested"},
+                            "organization": "org-1",
+                        }
+                    },
+                )
             else:
                 self.assertEqual(kwargs, {})
 
@@ -578,7 +590,11 @@ class RestorationTests(unittest.TestCase):
             return c.evidence.WORK_CONNECT_CORRELATION
 
         parent.run_work_connect = Mock(side_effect=bridge)
-        parent.run_work_organizations = Mock(side_effect=lambda _: order.append(c.WORK_ORGANIZATIONS))
+        def work_orgs(_):
+            parent.work_tenants = ("org-1", "org-2", "org-3")
+            order.append(c.WORK_ORGANIZATIONS)
+
+        parent.run_work_organizations = Mock(side_effect=work_orgs)
         def custody(owner):
             self.assertEqual(owner, {"email": "auth-browser-logout"})
             order.append(c.evidence.CUSTODY_CASE)
@@ -983,6 +999,9 @@ class WorkflowTests(unittest.TestCase):
             ])
             self.assertEqual(owners["enterprise-ldap"], [c.evidence.LDAP_CASE])
             self.assertEqual(owners["enterprise-ad"], [c.evidence.AD_CASE])
+            self.assertEqual(owners["account-lifecycle"], [c.ACCOUNT_LIFECYCLE_CASE])
+            self.assertTrue(c.shard_needs_companions(catalog, "account-lifecycle"))
+            self.assertFalse(c.shard_needs_browser(catalog, "account-lifecycle"))
             self.assertTrue(c.shard_needs_companions(catalog, "enterprise-ad"))
             self.assertTrue(c.shard_needs_browser(catalog, "enterprise-ad"))
             self.assertFalse(c.shard_needs_companions(catalog, "transport-oauth"))
@@ -1094,6 +1113,76 @@ class NativeBrowserDiagnosticTests(unittest.TestCase):
     def test_special_file_is_withheld(self):
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(browser_profile.private_log_diagnostic(Path(directory))["log"], "WITHHELD")
+
+
+class ContinueOnFailureAndDiagnosticsTests(unittest.TestCase):
+    def test_read_failure_statuses_is_bounded_and_rejects_untrusted_values(self):
+        run_id = "a" * 32
+        case = c.ACCOUNT_LIFECYCLE_CASE
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json.failures.json"
+            path.write_text(json.dumps({
+                "case": case, "run_id": run_id,
+                "statuses": {"org-and-projects-created": 422, "org-archive-cascades-and-clears-blocker": 0},
+            }), encoding="utf-8")
+            self.assertEqual(
+                c.read_failure_statuses(path, run_id, case),
+                {"org-and-projects-created": 422, "org-archive-cascades-and-clears-blocker": 0},
+            )
+            for bad in (
+                {"case": case, "run_id": "b" * 32, "statuses": {"org-and-projects-created": 422}},
+                {"case": case, "run_id": run_id, "statuses": {"undeclared": 500}},
+                {"case": case, "run_id": run_id, "statuses": {"org-and-projects-created": "SECRET"}},
+                {"case": case, "run_id": run_id, "statuses": {"org-and-projects-created": 999}},
+                {"case": case, "run_id": run_id, "statuses": {}},
+                {"case": case, "run_id": run_id, "statuses": {"org-and-projects-created": 500}, "extra": 1},
+            ):
+                path.write_text(json.dumps(bad), encoding="utf-8")
+                self.assertIsNone(c.read_failure_statuses(path, run_id, case))
+
+    def test_run_cases_continues_independent_cases_and_skips_only_failed_prerequisites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "public").mkdir()
+            runtime = Mock(directory=root, state=dict(
+                run_id="a" * 32, shard="enterprise-custody",
+                completed_cases=[], process_evidence={}, restoration="NOT_REQUIRED",
+            ))
+            parent = c.Campaign(runtime)
+            accounts = {
+                "auth-browser-logout": {"id": "00000000-0000-4000-8000-000000000001"},
+                "owner-attested": {"id": "00000000-0000-4000-8000-000000000002"},
+            }
+            executed = []
+
+            def fail_logout(_account):
+                executed.append("auth-browser-logout")
+                raise c.evidence.EvidenceError("CHILD_FAILED")
+
+            def run_instant_revocation(case, **_kwargs):
+                executed.append(case)
+                parent.state["completed_cases"].append(case)
+
+            with patch.object(parent, "admit_services"), \
+                 patch.object(parent, "seed_browser_accounts_fixture", return_value=accounts), \
+                 patch.object(parent, "run_browser_logout", side_effect=fail_logout), \
+                 patch.object(parent, "scenario", side_effect=run_instant_revocation):
+                with self.assertRaisesRegex(c.evidence.EvidenceError, "CHILD_FAILED"):
+                    parent.run_cases(shard="enterprise-custody")
+
+            # auth-work-organizations and auth-organization-custody depend on auth-browser-logout,
+            # whereas auth-instant-revocation is independent and MUST still execute!
+            self.assertEqual(executed, ["auth-browser-logout", c.INSTANT_REVOCATION_CASE])
+            self.assertEqual(parent.state["completed_cases"], [c.INSTANT_REVOCATION_CASE])
+            self.assertEqual(
+                parent.state["process_evidence"][c.WORK_ORGANIZATIONS],
+                {"skipped_due_to_prerequisite": "auth-browser-logout"},
+            )
+            self.assertEqual(
+                parent.state["process_evidence"][c.evidence.CUSTODY_CASE],
+                {"skipped_due_to_prerequisite": c.WORK_ORGANIZATIONS},
+            )
+            self.assertEqual(len(parent.state["failed_cases"]), 3)
 
 
 if __name__ == "__main__":

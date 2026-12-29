@@ -93,6 +93,12 @@ impl std::ops::Deref for ManifestoServerFixture {
 }
 
 impl ManifestoServerFixture {
+    /// Access the live Manifesto application composition root owned by this fixture.
+    #[must_use]
+    pub const fn app(&self) -> &manifesto_setup::Application {
+        &self.app
+    }
+
     /// A separate direct listener has no TLS peer provenance. Only refusal
     /// controls should use it; business requests use the gateway transport.
     ///

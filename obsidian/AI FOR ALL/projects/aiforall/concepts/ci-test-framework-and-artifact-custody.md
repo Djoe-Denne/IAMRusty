@@ -19,22 +19,24 @@ sources:
   - ops/tests/k6/ci/package.py
   - ops/tests/k6/ci/campaign.py
   - ops/tests/k6/ci/reporting.py
+  - ops/tests/k6/lib/summary.js
+  - ops/tests/k6/tests/test_scenario_k6_contract.py
   - .github/workflows/ci.yml
   - .github/workflows/ci-coverage.yml
   - .github/workflows/k6-e2e.yml
 summary: >-
-  Trace five build inputs through six isolated k6 shards, independent cleanup and artifact checks. Pair deployed results with four Playwright shards and the exact PR revision.
+  Trace five build inputs through seven isolated k6 shards, continue-on-failure diagnostics, and attested artifact checks. Pair deployed results with five Playwright shards and the exact PR revision.
 provenance:
   extracted: 0.90
   inferred: 0.10
   ambiguous: 0.00
 created: 2026-12-20T10:30:00Z
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # CI Test Orchestration Framework and Attested Artifact Custody
 
-oodhive coordinates Rust coverage, selective pull-request builds, Clippy base comparisons and six hosted Kind shards through `ops/ci/` and `ops/tests/k6/ci/`. `ops/ci/budget_check.py` checks the assignment and limits before execution. The four Playwright shards independently exercise Web journeys against the contract Twin.
+oodhive coordinates Rust coverage, selective pull-request builds, Clippy base comparisons and seven hosted Kind shards through `ops/ci/` and `ops/tests/k6/ci/`. `ops/ci/budget_check.py` checks the assignment and limits before execution. The five Playwright shards independently exercise Web journeys against the contract Twin.
 
 ## Why Not Standard Actions Caches or `cargo-nextest`?
 
@@ -68,7 +70,7 @@ oodhive coordinates Rust coverage, selective pull-request builds, Clippy base co
 - **Automatic parallel PR E2E (`PR #184`)**: In `ci.yml`, `k6-e2e` runs automatically both on `push` to `master` **and** on same-repo `pull_request` events targeting `master` as soon as all five producer builds succeed—executing all six Kind shards in parallel with `web-e2e` and coverage without requiring a post-CI `/k6-e2e` comment round-trip. Fork PRs, docs-only PRs, and narrow single-service PRs remain strictly excluded; GitHub Pages publication (`e2e-pages-stage` / `e2e-pages`) stays strictly `push` to `master` only. `artifacts.py` (`internal_pr_ci_source` + `validate_run(event="pull_request")`), `runtime.py`, and `campaign_browser.py` enforce same-repo identity, exact run/attempt/head SHA bindings, and immutable artifact digests while allowing bounded transient `5xx/429` download retries inside `GitHub.download()` (keeping admission metadata queries single-shot).
 - **Retrieval & parallel packaging**: `artifacts.py` (`push` / internal `pull_request`) or `pr_qualification.py acquire` (`/k6-e2e`, after live collaborator write-permission, bounded transient `mergeable: null` retry, and two-parent `verify-tree` checks) downloads all role zips in parallel (`ThreadPoolExecutor`), verifies API `sha256:` digests before extraction, and validates `aiforall.k6-binaries/v2` ELF headers (rejecting LLVM coverage instrumentation or forbidden `RUSTFLAGS`/`CARGO_PROFILE_*`). `package.py` unpacks all 4 role bundles in parallel (`os.link` with `shutil.copyfile` fallback), builds the four Docker images and runs `--network none` `ldd -v` ABI probes concurrently, supports same-VM `--local-daemon` packaging (skipping the ~1.8 GB `images.tar.gz` export/load while still verifying exact `image_id`s and OCI labels via `docker image inspect`), and proves probe teardown (`cleanup.py`) before `campaign.py` loads all four images in one `kind load docker-image` call.
 
-### 4. Six-shard Kind E2E evidence (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
+### 4. Seven-shard Kind E2E evidence (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
 
 - **Disjoint catalogue partition (`campaign.py:SHARD_ASSIGNMENTS`)**:
   - `transport-oauth` (Chromium, no companions): `iam-health`, 3× `auth-envoy-san-*` (with TLS SAN restoration), `auth-oauth-browser`, and `work-connect-browser`.
@@ -77,12 +79,15 @@ oodhive coordinates Rust coverage, selective pull-request builds, Clippy base co
   - `enterprise-custody` (HTTP-only, companions): `auth-browser-logout`, `auth-work-organizations`, and `auth-organization-custody`.
   - `enterprise-ldap` (Chromium, companions): `auth-work-ldap` alone, with private fixtures seeding accounts, organizations, peers, and verified `shared` Hive custody (`seed_shared_custody_fixture` + `verify-shared-custody.js`) so exact scenario request cardinality stays unchanged.
   - `enterprise-ad` (Chromium, companions): `auth-work-ad-contract` uses a non-root Samba AD domain, independent OpenLDAP directory and Kerberos-backed Dex. The parent correlates directory binds, HTTP ticket issuance, challenged callbacks, ticket withdrawal and sealed imports with writer outcomes.
-- **Shard merge (`reporting.py merge-shards`)**: Each VM issues its own `run_id`. Check all six receipts against the same source, SDK, packaging recipe and five artifact IDs and digests. Preserve each runner's image identities and the mapping from case to originating run. Each scenario must appear once with all named checks, exact request count and successful child cleanup. Require certificate restoration, six successful campaign cleanups, six packaging cleanups and a final live PR revision check.
+  - `account-lifecycle` (HTTP-only, companions + shared custody): `auth-account-lifecycle` (`STORY-015`..`STORY-019`, ADR 0425, 16 checks, 81 exact requests) and `auth-instant-revocation`.
+- **Continue-on-failure diagnostics & deterministic anti-fail-fast guard (PR #201):** `ops/tests/k6/lib/summary.js` (`createFailureTracker`) emits a strictly sanitized `{declared_check: http_status_int}` sidecar (`summary.json.failures.json`, zero PII/tokens/bodies). `campaign.py` continues independent cases in a shard after a failure (marking only unmet prerequisite dependents `skipped_due_to_prerequisite`) and prints itemized stdout failures; `reporting.py` annotates every failed check with `(HTTP <code>)` and exact `requests=<got> (expected <N>)`. `ops/tests/k6/tests/test_scenario_k6_contract.py` mechanically bans `record(..., true)` inside `observe()`, locks shrinking ceilings on legacy scenarios, and caps new scenarios at `<= 3` fatal prerequisites. See [[projects/aiforall/references/account-lifecycle-and-k6-diagnostics-20261230|PR #201 delivery & k6 diagnostics]].
+- **Shard merge (`reporting.py merge-shards`)**: Each VM issues its own `run_id`. Check all seven receipts against the same source, SDK, packaging recipe and five artifact IDs and digests. Preserve each runner's image identities and the mapping from case to originating run. Each scenario must appear once with all named checks, exact request count and successful child cleanup. Require certificate restoration, seven successful campaign cleanups, seven packaging cleanups and a final live PR revision check.
 - **Mechanical CI budget gate (`ops/ci/budget_check.py`)**: Enforced in `.githooks/pre-commit`, `ci.yml` (`plan` `--rust-only` + `infra-static` full), and `k6-e2e.yml` so future PRs cannot silently exceed k6 shard/case ceilings (`550s` / `225` checks per shard, `540s` / `220` per case), Rust LPT shard budgets (`320` weight / `18` targets), or workflow performance invariants (`CARGO_BUILD_JOBS <= 8`, flat DAG, `--local-daemon`).
 - **Fast local preflight Goja/DPoP guard (`ops/ci/preflight.py`, PR #184)**: Whenever `ops/tests/k6/`, `workers/ext-authz/`, `crates/browser-session-proof/`, or `services/IAMRusty/` changes, `preflight.py` selectively runs `k6-node-tests` (~0.7s) and `ops/tests/k6/tests/test_goja_dpop_protocol.py` (~1.5s, executing the real local `k6` Goja runtime against a loopback stdlib HTTP verifier with zero Docker or Kind, skipped cleanly when `k6` is absent) to catch Goja map-key reordering, UTF-8 encoding, and bodyless `DELETE` `payload_hash` regressions locally before pushing (0.0s overhead on unrelated edits).
 
 ## Related Pages
 
+- [[projects/aiforall/references/account-lifecycle-and-k6-diagnostics-20261230|Account Lifecycle Delivery (STORY-015..019), Rustls mTLS & k6 Diagnostics (PR #201)]]
 - [[projects/aiforall/references/security-review-hardening-20261223|Post-Fortress Security Review Hardening (PR #183, PR #184 & rustycog #14)]]
 
 - [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023: deployed evidence and limits]]

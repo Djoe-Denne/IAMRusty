@@ -1,3 +1,4 @@
+pub mod account_lifecycle;
 pub mod directory_enrollment;
 pub mod directory_policy;
 pub mod external_link;

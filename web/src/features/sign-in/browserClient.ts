@@ -873,6 +873,89 @@ export async function browserProtectionRequest(
   return hiveRequest(keyId, `${root}/${organization}/protection`, signal, body, 45_000, 128 * 1024);
 }
 
+const UUID_SEG = "[a-f0-9-]{36}";
+const LIFECYCLE_ALLOWED_PATHS: readonly RegExp[] = [
+  /^\/iam\/api\/me\/lifecycle$/,
+  /^\/iam\/api\/me\/lifecycle\/(?:responsibilities|suspend|deletion)$/,
+  /^\/hive\/api\/me\/(?:responsibilities|succession-transfers)$/,
+  new RegExp(`^/hive/api/organizations/${UUID_SEG}/(?:archive|unarchive|succession-transfers)$`),
+  new RegExp(`^/hive/api/organizations/${UUID_SEG}/succession-transfers/${UUID_SEG}/cancel$`),
+  new RegExp(`^/hive/api/succession-transfers/${UUID_SEG}/(?:accept|decline)$`),
+  /^\/manifesto\/api\/me\/(?:responsibilities|succession-transfers)$/,
+  /^\/manifesto\/api\/projects\/succession-transfers\/bulk$/,
+  new RegExp(`^/manifesto/api/projects/${UUID_SEG}/(?:archive|unarchive|succession-transfers|contributions)$`),
+  new RegExp(`^/manifesto/api/projects/${UUID_SEG}/succession-transfers/${UUID_SEG}/cancel$`),
+  new RegExp(`^/manifesto/api/projects/${UUID_SEG}/contributions/${UUID_SEG}/incorporate$`),
+  new RegExp(`^/manifesto/api/organizations/${UUID_SEG}/(?:archived-projects|projects/unarchive)$`),
+  new RegExp(`^/manifesto/api/succession-transfers/${UUID_SEG}/(?:accept|decline)$`),
+];
+
+function isLifecycleAllowedPath(path: string): boolean {
+  return LIFECYCLE_ALLOWED_PATHS.some((pattern) => pattern.test(path));
+}
+
+/** DPoP-bound request helper for account lifecycle, archival, transfers, and contributions with transparent step-up replay. */
+export async function browserLifecycleRequest(
+  keyId: string,
+  path: string,
+  method: "GET" | "POST",
+  signal: AbortSignal,
+  body?: unknown,
+): Promise<{ status: number; value: unknown }> {
+  if (!isLifecycleAllowedPath(path)) return invalidResponse();
+  const runOnce = () => withDeadline(signal, 20_000, async (deadline) => {
+    const serializedBody = method === "POST" ? JSON.stringify(body ?? {}) : undefined;
+    const proof = await resourceProof(keyId, path, method, deadline, serializedBody);
+    const response = await fetch(path, {
+      method,
+      signal: deadline,
+      mode: "same-origin",
+      credentials: "same-origin",
+      referrerPolicy: "strict-origin",
+      cache: "no-store",
+      redirect: "error",
+      headers: {
+        Accept: "application/json",
+        DPoP: proof,
+        ...(serializedBody === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(serializedBody === undefined ? {} : { body: serializedBody }),
+    });
+    let value: unknown;
+    const isJson = response.headers.get("content-type")?.toLowerCase().includes("application/json");
+    if (isJson) {
+      try {
+        value = JSON.parse(await boundedResponseText(response, 128 * 1024)) as unknown;
+      } catch {
+        value = undefined;
+      }
+    }
+    deadline.throwIfAborted();
+    if (method === "POST" && response.status === 403) {
+      const stepUp = parseStepUpRequired(403, value);
+      if (stepUp) return { status: 403, value: stepUp };
+    }
+    return { status: response.status, value };
+  });
+  if (method === "GET") return runOnce();
+  const outcome = await executeWithStepUpReplay(
+    async () => {
+      const result = await runOnce();
+      return { status: result.status, body: result.value, value: result };
+    },
+    (info) => requestRegisteredStepUp({ challenge: info, keyId, signal }),
+  );
+  const finalResult = outcome.value ?? { status: outcome.status, value: outcome.body };
+  if (
+    finalResult.status === 200
+    && (path === "/iam/api/me/lifecycle/suspend" || path === "/iam/api/me/lifecycle/deletion")
+  ) {
+    updateSessionHint(keyId, false);
+    try { await forgetBrowserBinding(keyId); } catch { /* IAM session revocation is already confirmed. */ }
+  }
+  return finalResult;
+}
+
 async function hiveRequest(
   keyId: string, path: string, signal: AbortSignal, body: unknown, timeoutMs: number, limit: number,
   change?: { id: string; version: number },

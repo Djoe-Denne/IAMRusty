@@ -47,7 +47,7 @@ async fn grants(
                    AND ($2::uuid IS NULL OR (user_id=$2 AND issuer=$3))
              )
              SELECT owner_issuer AS issuer,owner_user_id AS user_id,'owner' AS level
-               FROM organizations WHERE id=$1
+               FROM organizations WHERE id=$1 AND NOT owner_erased
                  AND ($2::uuid IS NULL OR (owner_user_id=$2 AND owner_issuer=$3))
              UNION ALL SELECT issuer,user_id,'read' FROM members
              UNION ALL SELECT m.issuer,m.user_id,
@@ -118,11 +118,28 @@ impl Change {
         txn: &DatabaseTransaction,
         org: Uuid,
     ) -> Result<Self, ApplicationError> {
+        Self::organization_all(txn, org).await
+    }
+
+    pub(crate) async fn organization_all(
+        txn: &DatabaseTransaction,
+        org: Uuid,
+    ) -> Result<Self, ApplicationError> {
         Ok(Self {
             org,
             who: None,
             before: grants(txn, org, None).await.map_err(failure)?,
         })
+    }
+
+    pub(crate) async fn has_changed(
+        &self,
+        txn: &DatabaseTransaction,
+    ) -> Result<bool, ApplicationError> {
+        let after = grants(txn, self.org, self.who.as_ref())
+            .await
+            .map_err(failure)?;
+        Ok(self.before != after)
     }
 
     pub(crate) async fn record(

@@ -3,6 +3,7 @@
 //! This crate provides IAM-specific configuration structures including federated `IdP`
 //! connectors and JWT configuration, while re-exporting core configuration utilities from rustycog-config.
 
+pub mod account_lifecycle;
 pub mod directory_enrollment;
 pub mod password;
 
@@ -1027,6 +1028,9 @@ pub struct AppConfig {
     /// Mounted file holding the dedicated reset delivery capability.
     #[serde(default)]
     pub reset_delivery_token_file: Option<std::path::PathBuf>,
+    /// Account suspension, pending deletion, and definitive erasure settings (ADR 0425).
+    #[serde(default)]
+    pub account_lifecycle: account_lifecycle::AccountLifecycleConfig,
 }
 
 /// Explicit, deployment-qualified limits for the reserved IAM lane.
@@ -1181,6 +1185,7 @@ impl ConfigLoader<Self> for AppConfig {
             browser: BrowserSessionConfig::default(),
             reset_delivery_token_file: None,
             profile_email_verification: ProfileEmailVerificationConfig::default(),
+            account_lifecycle: account_lifecycle::AccountLifecycleConfig::default(),
         }
     }
 

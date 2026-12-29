@@ -63,6 +63,24 @@ impl EmailEventProcessor {
         }
 
         let email_communication = email_communication?;
+        // Succession transfer events always create an in-app notification; if the nominee
+        // has no email address attached on the event, skip email delivery without failing.
+        if matches!(
+            event.event_type.as_str(),
+            "organization_succession_transfer_invited" | "project_succession_transfer_invited"
+        ) && email_communication
+            .recipient
+            .email
+            .as_deref()
+            .is_none_or(|e| e.trim().is_empty())
+        {
+            info!(
+                event_id = %event.event_id,
+                event_type = %event.event_type,
+                "Skipping email for succession transfer without nominee email; in-app notification still delivered"
+            );
+            return Ok(());
+        }
         // Validate recipient has email
         email_communication
             .recipient

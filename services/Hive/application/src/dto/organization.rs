@@ -80,6 +80,10 @@ pub struct OrganizationResponse {
     pub settings: Value,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<DateTime<Utc>>,
 
     // Additional computed fields
     pub member_count: Option<i64>,
@@ -144,6 +148,8 @@ impl From<Organization> for OrganizationResponse {
             settings: org.settings,
             created_at: org.created_at,
             updated_at: org.updated_at,
+            archived: org.archived_at.is_some(),
+            archived_at: org.archived_at,
             member_count: None,
             role_count: None,
             is_owner: None,
@@ -172,6 +178,8 @@ impl OrganizationResponse {
             settings: organization.settings,
             created_at: organization.created_at,
             updated_at: organization.updated_at,
+            archived: organization.archived_at.is_some(),
+            archived_at: organization.archived_at,
             member_count,
             role_count,
             is_owner,

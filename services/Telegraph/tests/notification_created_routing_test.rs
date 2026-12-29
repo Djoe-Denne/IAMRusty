@@ -809,38 +809,7 @@ fn recovery134_clock(
     Ok(())
 }
 
-#[tokio::test]
-#[serial]
-async fn user_email_verified_routes_same_event_through_sentinel_and_real_authorization_after_publisher_recovery(
-) {
-    let fixture = TelegraphTestFixture::new(Arc::new(TelegraphTestDescriptor))
-        .await
-        .unwrap();
-    let db = fixture.db();
-    let mut real = config();
-    browser_gateway::configure(&mut real.auth).expect("canonical browser issuer");
-    // Reuse the existing logger, once in this binary, with no external exporter.
-    // INFO exposes consumer/SQL failures without dumping credentials/JWTs.
-    real.logging.level = "info".into();
-    real.logging.filter = Some("info".into());
-    real.logging.scaleway_loki = None;
-    telegraph_configuration::setup_logging(&real);
-    assert_eq!(real.openfga.cache_ttl_seconds, Some(0));
-    let rustycog::config::QueueConfig::Sqs(sqs_config) = &real.queue else {
-        panic!("real SQS config");
-    };
-    assert_eq!(
-        sqs_config.get_queue_names("notification_created"),
-        vec![OUTBOUND]
-    );
-    assert!(!sqs_config
-        .default_queues
-        .iter()
-        .any(|name| name == OUTBOUND));
-    let outbound_url = fixture.sqs().queue_url_for(OUTBOUND).unwrap().to_string();
-
-    // Third, explicitly authorized experiment: change ONLY visibility timing,
-    // before the first app, and preserve the original stop/restart chronology.
+async fn configure_visibility_experiment(fixture: &TelegraphTestFixture) {
     let experiment_started = tokio::time::Instant::now();
     let initial = inbound_queue_snapshot(
         fixture.sqs(),
@@ -884,367 +853,524 @@ async fn user_email_verified_routes_same_event_through_sentinel_and_real_authori
             .map(String::as_str),
         Some("5")
     );
+}
 
-    for outage in [false, true] {
-        if outage {
-            // Only the outbound destination is unavailable; never stop the
-            // LocalStack instance which also carries IAM ingress.
-            fixture
-                .sqs()
-                .client
-                .delete_queue()
-                .queue_url(&outbound_url)
-                .send()
-                .await
-                .unwrap();
-        }
-        let mut runtime = Some(RunningApp::start(real.clone()).await);
-        let mut recovered = None;
-        assert_eq!(
-            runtime.as_ref().unwrap().tasks.len(),
-            2,
-            "both transports remain Live even when the queue is absent"
-        );
-        runtime.as_ref().unwrap().assert_http_healthy().await;
-        let user_id = Uuid::new_v4();
-        let other = Uuid::new_v4();
-        let event = IamDomainEvent::UserEmailVerified(UserEmailVerifiedEvent {
-            base: BaseEvent::new("user_email_verified".into(), user_id),
-            user_id,
-            email: format!("outbox-{user_id}@example.test"),
-        });
-        let message_id = fixture.sqs().send_event(&event).await.unwrap();
-        tracing::info!(publisher_outage = outage, iam_event_id = %event.event_id(), %message_id, %user_id, queue_url = %fixture.sqs().queue_url, "Waiting for inbound IAM commit");
-        let wait_started = tokio::time::Instant::now();
-        let deadline = wait_started + Duration::from_secs(25);
-        let created = tokio::select! {
-            created = async {
-                let sql = async {
-                    let created = stored_notification(db.as_ref(), user_id, deadline).await;
-                    tracing::info!(publisher_outage = outage, %user_id, notification_id = %created.id, elapsed_ms = wait_started.elapsed().as_millis(), "Expected IAM notification committed");
-                    if outage {
-                        assert_first_failed_retry_is_future(db.as_ref(), created.id, deadline).await;
-                    }
-                    created
-                };
-                // Both futures are owned by this select; no detached sampler.
-                // Passive observations finish inside the SAME absolute 25s
-                // deadline; SQL completion time is logged when it actually occurs.
-                let (created, ()) = tokio::join!(sql, inbound_snapshot_schedule(fixture.sqs(), outage, wait_started, deadline));
+async fn wait_for_iam_notification_commit(
+    fixture: &TelegraphTestFixture,
+    db: &sea_orm::DatabaseConnection,
+    runtime: &mut RunningApp,
+    user_id: Uuid,
+    outage: bool,
+) -> notifications::Model {
+    let event = IamDomainEvent::UserEmailVerified(UserEmailVerifiedEvent {
+        base: BaseEvent::new("user_email_verified".into(), user_id),
+        user_id,
+        email: format!("outbox-{user_id}@example.test"),
+    });
+    let message_id = fixture.sqs().send_event(&event).await.unwrap();
+    tracing::info!(
+        publisher_outage = outage,
+        iam_event_id = %event.event_id(),
+        %message_id,
+        %user_id,
+        queue_url = %fixture.sqs().queue_url,
+        "Waiting for inbound IAM commit"
+    );
+    let wait_started = tokio::time::Instant::now();
+    let deadline = wait_started + Duration::from_secs(25);
+    tokio::select! {
+        created = async {
+            let sql = async {
+                let created = stored_notification(db, user_id, deadline).await;
+                tracing::info!(publisher_outage = outage, %user_id, notification_id = %created.id, elapsed_ms = wait_started.elapsed().as_millis(), "Expected IAM notification committed");
+                if outage {
+                    assert_first_failed_retry_is_future(db, created.id, deadline).await;
+                }
                 created
-            } => created,
-            result = telegraph_setup::runtime::wait_for_background_failure(&mut runtime.as_mut().unwrap().tasks) => {
-                panic!("Owned runtime exited before IAM commit (publisher_outage={outage}): {result:?}");
-            }
-        };
-        let durable = row(db.as_ref(), created.id).await;
-        assert_business_counts(db.as_ref(), user_id, created.id).await;
-        let object = format!("notification:{}", created.id);
-        assert!(
-            fixture
-                .openfga()
-                .read_tuples(None, None, Some(&object))
-                .await
-                .unwrap()
-                .is_empty(),
-            "no grant preloaded for new UUID"
-        );
-        let (published, messages) = if outage {
-            let failed = wait_status(db.as_ref(), created.id, STATUS_FAILED).await;
-            assert!(failed.attempts > 0 && failed.attempts < 20);
-            assert!(failed
-                .last_error
-                .as_deref()
-                .is_some_and(|error| !error.is_empty()));
-            assert_eq!(failed.event_id, durable.event_id);
-            assert_eq!(failed.payload_json, durable.payload_json);
-            // Destroy the first instance and its state; reconstruct on the SAME
-            // writer only after restoring that one real destination.
-            runtime.take().unwrap().stop().await;
-            let queue = fixture
-                .sqs()
-                .client
-                .create_queue()
-                .queue_name(OUTBOUND)
-                .send()
-                .await
-                .unwrap();
-            assert!(queue.queue_url().is_some());
-            // G-134-E/D: starts BEFORE eligibility SQL and application factory.
-            let t0 = tokio::time::Instant::now();
-            let utc0 = chrono::Utc::now();
-            let eligible =
-                tokio::time::timeout_at(t0 + Duration::from_secs(25), row(db.as_ref(), created.id))
-                    .await
-                    .expect("134 PRECONDITION: bootstrap eligibility SQL exceeded25s");
-            assert!(
-                tokio::time::Instant::now() < t0 + Duration::from_secs(25),
-                "134 PRECONDITION: bootstrap SQL completed at/after25s"
-            );
-            recovery134_clock(t0, utc0).expect("134 clock precondition");
-            assert_eq!(
-                (
-                    eligible.id,
-                    eligible.event_id,
-                    eligible.aggregate_id,
-                    eligible.version
-                ),
-                (durable.id, durable.event_id, created.id, durable.version)
-            );
-            assert_eq!(eligible.payload_json, durable.payload_json);
-            assert!(
-                eligible.attempts > 0 && eligible.attempts < 20,
-                "134 PRECONDITION: retry budget unavailable"
-            );
-            let eligibility = match eligible.status.as_str() {
-                rustycog::outbox::entity::STATUS_PUBLISHING => {
-                    assert!(
-                        eligible
-                            .locked_by
-                            .as_deref()
-                            .is_some_and(|owner| !owner.is_empty()),
-                        "134 PRECONDITION: publishing owner missing"
-                    );
-                    Some(
-                        eligible
-                            .locked_until
-                            .expect("134 PRECONDITION: publishing expiry missing"),
-                    )
-                }
-                rustycog::outbox::entity::STATUS_PENDING | STATUS_FAILED => {
-                    assert!(
-                        eligible.locked_by.is_none() && eligible.locked_until.is_none(),
-                        "134 PRECONDITION: retry state has incompatible lock"
-                    );
-                    Some(eligible.next_attempt_at)
-                }
-                STATUS_PUBLISHED => {
-                    assert!(
-                        eligible.locked_by.is_none() && eligible.locked_until.is_none(),
-                        "134 PRECONDITION: published state still locked"
-                    );
-                    None // No invented E: already published still requires real SQS bytes.
-                }
-                _ => panic!("134 PRECONDITION: unsupported durable status"),
             };
-            let residual = eligibility.map_or(Duration::ZERO, |at| {
-                at.signed_duration_since(utc0)
-                    .to_std()
-                    .unwrap_or(Duration::ZERO)
-            });
+            let (created, ()) = tokio::join!(sql, inbound_snapshot_schedule(fixture.sqs(), outage, wait_started, deadline));
+            created
+        } => created,
+        result = telegraph_setup::runtime::wait_for_background_failure(&mut runtime.tasks) => {
+            panic!("Owned runtime exited before IAM commit (publisher_outage={outage}): {result:?}");
+        }
+    }
+}
+
+fn recovery134_eligibility(
+    eligible: &rustycog::outbox::entity::Model,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    match eligible.status.as_str() {
+        rustycog::outbox::entity::STATUS_PUBLISHING => {
             assert!(
-                residual <= Duration::from_secs(30),
-                "134 PRECONDITION: residual exceeds30s"
+                eligible
+                    .locked_by
+                    .as_deref()
+                    .is_some_and(|owner| !owner.is_empty()),
+                "134 PRECONDITION: publishing owner missing"
             );
-            let deadline = t0 + residual + Duration::from_secs(25);
-            let deadline_utc =
-                utc0 + chrono::Duration::from_std(residual + Duration::from_secs(25)).unwrap();
-            tracing::info!(t0_utc = %utc0, eligibility_utc = ?eligibility,
-                residual_us = residual.as_micros(), deadline_utc = %deadline_utc,
-                deadline_us = deadline.duration_since(t0).as_micros(), event_id = %durable.event_id,
-                "134 fixed recovery budget before reconstruction");
-            let rebuilt = Recovery134::start(real.clone(), deadline)
+            Some(
+                eligible
+                    .locked_until
+                    .expect("134 PRECONDITION: publishing expiry missing"),
+            )
+        }
+        rustycog::outbox::entity::STATUS_PENDING | STATUS_FAILED => {
+            assert!(
+                eligible.locked_by.is_none() && eligible.locked_until.is_none(),
+                "134 PRECONDITION: retry state has incompatible lock"
+            );
+            Some(eligible.next_attempt_at)
+        }
+        STATUS_PUBLISHED => {
+            assert!(
+                eligible.locked_by.is_none() && eligible.locked_until.is_none(),
+                "134 PRECONDITION: published state still locked"
+            );
+            None
+        }
+        _ => panic!("134 PRECONDITION: unsupported durable status"),
+    }
+}
+
+async fn verify_recovery134_sqs_and_counts(
+    db: &sea_orm::DatabaseConnection,
+    durable: &rustycog::outbox::entity::Model,
+    created: &notifications::Model,
+    user_id: Uuid,
+    messages: &[aws_sdk_sqs::types::Message],
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        messages.len() == 1,
+        "134 expected exactly one real SQS message"
+    );
+    let bytes = messages[0]
+        .body()
+        .ok_or_else(|| anyhow::anyhow!("134 SQS body missing"))?;
+    let envelope: serde_json::Value = serde_json::from_str(bytes)
+        .map_err(|_| anyhow::anyhow!("134 actual SQS envelope invalid"))?;
+    anyhow::ensure!(
+        envelope["event_type"] == "notification_created"
+            && envelope["event_id"] == durable.event_id.to_string()
+            && envelope["aggregate_id"] == created.id.to_string()
+            && envelope["version"] == durable.version
+            && envelope["data"] == durable.payload_json,
+        "134 actual SQS identity/version/payload mismatch"
+    );
+    let received: TelegraphDomainEvent = serde_json::from_value(envelope["data"].clone())
+        .map_err(|_| anyhow::anyhow!("134 actual SQS event invalid"))?;
+    let TelegraphDomainEvent::NotificationCreated(payload) = &received else {
+        anyhow::bail!("134 expected notification_created event");
+    };
+    anyhow::ensure!(
+        received.event_id() == durable.event_id
+            && payload.user_id == user_id
+            && payload.notification_id == created.id
+            && payload.created_at == created.created_at,
+        "134 actual event recipient/notification/timestamp mismatch"
+    );
+    let notifications_count = notifications::Entity::find()
+        .filter(notifications::Column::UserId.eq(user_id))
+        .count(db)
+        .await
+        .map_err(|_| anyhow::anyhow!("134 notification count unavailable"))?;
+    let deliveries = notification_deliveries::Entity::find()
+        .filter(notification_deliveries::Column::NotificationId.eq(created.id))
+        .count(db)
+        .await
+        .map_err(|_| anyhow::anyhow!("134 delivery count unavailable"))?;
+    let intentions = rustycog::outbox::entity::OutboxEvents::find()
+        .filter(rustycog::outbox::entity::Column::AggregateId.eq(created.id))
+        .count(db)
+        .await
+        .map_err(|_| anyhow::anyhow!("134 intention count unavailable"))?;
+    anyhow::ensure!(
+        (notifications_count, deliveries, intentions) == (1, 1, 1),
+        "134 business counts changed"
+    );
+    Ok(())
+}
+
+async fn observe_recovery134_delivery(
+    fixture: &TelegraphTestFixture,
+    db: &sea_orm::DatabaseConnection,
+    durable: &rustycog::outbox::entity::Model,
+    created: &notifications::Model,
+    user_id: Uuid,
+    timing: (
+        tokio::time::Instant,
+        chrono::DateTime<chrono::Utc>,
+        tokio::time::Instant,
+    ),
+) -> anyhow::Result<(
+    rustycog::outbox::entity::Model,
+    Vec<aws_sdk_sqs::types::Message>,
+)> {
+    let (t0, utc0, deadline) = timing;
+    recovery134_clock(t0, utc0)?;
+    let published = loop {
+        let state = rustycog::outbox::entity::OutboxEvents::find_by_id(durable.id)
+            .one(db)
+            .await
+            .map_err(|_| anyhow::anyhow!("134 durable SQL unavailable"))?
+            .ok_or_else(|| anyhow::anyhow!("134 durable intention disappeared"))?;
+        anyhow::ensure!(
+            (
+                &state.event_id,
+                &state.aggregate_id,
+                &state.version,
+                &state.payload_json
+            ) == (
+                &durable.event_id,
+                &created.id,
+                &durable.version,
+                &durable.payload_json
+            ),
+            "134 durable identity/version/payload changed"
+        );
+        if state.status == STATUS_PUBLISHED {
+            break state;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let messages = fixture
+        .sqs()
+        .receive_messages_from_queue(OUTBOUND, 10, 2)
+        .await
+        .map_err(|_| anyhow::anyhow!("134 real SQS receive failed"))?;
+    verify_recovery134_sqs_and_counts(db, durable, created, user_id, &messages).await?;
+    recovery134_clock(t0, utc0)?;
+    let completed_at = tokio::time::Instant::now();
+    anyhow::ensure!(
+        completed_at < deadline,
+        "134 observations completed at/after D"
+    );
+    Ok((published, messages))
+}
+
+async fn recover_outbox_after_outage(
+    fixture: &TelegraphTestFixture,
+    db: &sea_orm::DatabaseConnection,
+    real: &telegraph_configuration::TelegraphConfig,
+    runtime: &mut Option<RunningApp>,
+    durable: &rustycog::outbox::entity::Model,
+    created: &notifications::Model,
+    user_id: Uuid,
+) -> (
+    Recovery134,
+    rustycog::outbox::entity::Model,
+    Vec<aws_sdk_sqs::types::Message>,
+) {
+    let failed = wait_status(db, created.id, STATUS_FAILED).await;
+    assert!(failed.attempts > 0 && failed.attempts < 20);
+    assert!(failed
+        .last_error
+        .as_deref()
+        .is_some_and(|error| !error.is_empty()));
+    assert_eq!(failed.event_id, durable.event_id);
+    assert_eq!(failed.payload_json, durable.payload_json);
+    runtime.take().unwrap().stop().await;
+    let queue = fixture
+        .sqs()
+        .client
+        .create_queue()
+        .queue_name(OUTBOUND)
+        .send()
+        .await
+        .unwrap();
+    assert!(queue.queue_url().is_some());
+    let t0 = tokio::time::Instant::now();
+    let utc0 = chrono::Utc::now();
+    let eligible = tokio::time::timeout_at(t0 + Duration::from_secs(25), row(db, created.id))
+        .await
+        .expect("134 PRECONDITION: bootstrap eligibility SQL exceeded25s");
+    assert!(tokio::time::Instant::now() < t0 + Duration::from_secs(25));
+    recovery134_clock(t0, utc0).expect("134 clock precondition");
+    assert_eq!(
+        (
+            eligible.id,
+            eligible.event_id,
+            eligible.aggregate_id,
+            eligible.version
+        ),
+        (durable.id, durable.event_id, created.id, durable.version)
+    );
+    assert_eq!(eligible.payload_json, durable.payload_json);
+    assert!(eligible.attempts > 0 && eligible.attempts < 20);
+    let eligibility = recovery134_eligibility(&eligible);
+    let residual = eligibility.map_or(Duration::ZERO, |at| {
+        at.signed_duration_since(utc0)
+            .to_std()
+            .unwrap_or(Duration::ZERO)
+    });
+    assert!(residual <= Duration::from_secs(30));
+    let deadline = t0 + residual + Duration::from_secs(25);
+    let rebuilt = Recovery134::start(real.clone(), deadline)
+        .await
+        .expect("134 owned reconstruction");
+    let observation = tokio::time::timeout_at(
+        deadline,
+        observe_recovery134_delivery(fixture, db, durable, created, user_id, (t0, utc0, deadline)),
+    )
+    .await;
+    match observation {
+        Ok(Ok((published, messages))) => (rebuilt, published, messages),
+        result => {
+            rebuilt
+                .stop()
                 .await
-                .expect("134 owned reconstruction");
-            let observation = tokio::time::timeout_at(deadline, async {
-                recovery134_clock(t0, utc0)?;
-                let published = loop {
-                    let state = rustycog::outbox::entity::OutboxEvents::find_by_id(durable.id)
-                        .one(db.as_ref()).await.map_err(|_| anyhow::anyhow!("134 durable SQL unavailable"))?
-                        .ok_or_else(|| anyhow::anyhow!("134 durable intention disappeared"))?;
-                    anyhow::ensure!((&state.event_id, &state.aggregate_id, &state.version, &state.payload_json)
-                        == (&durable.event_id, &created.id, &durable.version, &durable.payload_json),
-                        "134 durable identity/version/payload changed");
-                    if state.status == STATUS_PUBLISHED { break state; }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                };
-                let messages = fixture.sqs().receive_messages_from_queue(OUTBOUND, 10, 2)
-                    .await.map_err(|_| anyhow::anyhow!("134 real SQS receive failed"))?;
-                anyhow::ensure!(messages.len() == 1, "134 expected exactly one real SQS message");
-                let bytes = messages[0].body().ok_or_else(|| anyhow::anyhow!("134 SQS body missing"))?;
-                let envelope: serde_json::Value = serde_json::from_str(bytes)
-                    .map_err(|_| anyhow::anyhow!("134 actual SQS envelope invalid"))?;
-                anyhow::ensure!(envelope["event_type"] == "notification_created"
-                    && envelope["event_id"] == durable.event_id.to_string()
-                    && envelope["aggregate_id"] == created.id.to_string()
-                    && envelope["version"] == durable.version && envelope["data"] == durable.payload_json,
-                    "134 actual SQS identity/version/payload mismatch");
-                let received: TelegraphDomainEvent = serde_json::from_value(envelope["data"].clone())
-                    .map_err(|_| anyhow::anyhow!("134 actual SQS event invalid"))?;
-                let TelegraphDomainEvent::NotificationCreated(payload) = &received;
-                anyhow::ensure!(received.event_id() == durable.event_id && payload.user_id == user_id
-                    && payload.notification_id == created.id && payload.created_at == created.created_at,
-                    "134 actual event recipient/notification/timestamp mismatch");
-                let notifications = notifications::Entity::find().filter(notifications::Column::UserId.eq(user_id))
-                    .count(db.as_ref()).await.map_err(|_| anyhow::anyhow!("134 notification count unavailable"))?;
-                let deliveries = notification_deliveries::Entity::find()
-                    .filter(notification_deliveries::Column::NotificationId.eq(created.id)).count(db.as_ref()).await
-                    .map_err(|_| anyhow::anyhow!("134 delivery count unavailable"))?;
-                let intentions = rustycog::outbox::entity::OutboxEvents::find()
-                    .filter(rustycog::outbox::entity::Column::AggregateId.eq(created.id)).count(db.as_ref()).await
-                    .map_err(|_| anyhow::anyhow!("134 intention count unavailable"))?;
-                anyhow::ensure!((notifications, deliveries, intentions) == (1, 1, 1), "134 business counts changed");
-                recovery134_clock(t0, utc0)?;
-                // T-1/G-134-D: strict completion AFTER the final covered await.
-                let completed_at = tokio::time::Instant::now();
-                anyhow::ensure!(completed_at < deadline, "134 observations completed at/after D");
-                tracing::info!(t0_utc = %utc0, eligibility_utc = ?eligibility, residual_us = residual.as_micros(),
-                    deadline_utc = %deadline_utc, deadline_us = deadline.duration_since(t0).as_micros(),
-                    completion_us = completed_at.duration_since(t0).as_micros(), event_id = %durable.event_id,
-                    "134 fixed recovery observations completed before D");
-                Ok::<_, anyhow::Error>((published, messages))
-            }).await;
-            match observation {
-                Ok(Ok(result)) => {
-                    recovered = Some(rebuilt);
-                    result
-                }
-                result => {
-                    let cleanup = rebuilt.stop().await;
-                    cleanup.expect("134 failed observation cleanup");
-                    match result {
-                        Err(elapsed) => panic!("134 fixed recovery deadline exceeded: {elapsed}"),
-                        Ok(Err(error)) => panic!("134 recovery observation failed: {error}"),
-                        Ok(Ok(_)) => unreachable!("successful observation matched above"),
-                    }
-                }
+                .expect("134 failed observation cleanup");
+            match result {
+                Err(elapsed) => panic!("134 fixed recovery deadline exceeded: {elapsed}"),
+                Ok(Err(error)) => panic!("134 recovery observation failed: {error}"),
+                Ok(Ok(_)) => unreachable!("successful observation matched above"),
             }
-        } else {
-            // Nominal deadlines and receive are deliberately unchanged.
-            let published = wait_status(db.as_ref(), created.id, STATUS_PUBLISHED).await;
-            assert_eq!(published.event_id, durable.event_id);
-            assert_eq!(published.payload_json, durable.payload_json);
-            let messages = fixture
-                .sqs()
-                .receive_messages_from_queue(OUTBOUND, 10, 2)
-                .await
-                .unwrap();
-            (published, messages)
-        };
-        assert_eq!(published.event_id, durable.event_id);
-        assert_eq!(published.payload_json, durable.payload_json);
-        assert_eq!(messages.len(), 1);
-        let bytes = messages[0].body().expect("real SQS body");
-        let envelope: serde_json::Value = serde_json::from_str(bytes).unwrap();
-        assert_eq!(envelope["event_type"], "notification_created");
-        assert_eq!(envelope["event_id"], durable.event_id.to_string());
-        assert_eq!(envelope["aggregate_id"], created.id.to_string());
-        assert_eq!(envelope["version"], durable.version);
-        assert_eq!(envelope["data"], durable.payload_json);
-        let received: TelegraphDomainEvent =
-            serde_json::from_value(envelope["data"].clone()).unwrap();
-        assert_eq!(received.event_id(), durable.event_id);
-        let TelegraphDomainEvent::NotificationCreated(payload) = &received;
-        assert_eq!(payload.user_id, user_id);
-        assert_eq!(payload.notification_id, created.id);
-        assert_eq!(payload.created_at, created.created_at);
-        let sync = handler(fixture.openfga());
-        sync.handle_event(Box::new(received)).await.unwrap();
-        // Acknowledge the REAL received message only after the public handler
-        // succeeded. Replays below reuse the exact same bytes and identity.
+        }
+    }
+}
+
+struct SentinelDeliveryCheck<'a> {
+    fixture: &'a TelegraphTestFixture,
+    db: &'a sea_orm::DatabaseConnection,
+    outbound_url: &'a str,
+    durable: &'a rustycog::outbox::entity::Model,
+    created: &'a notifications::Model,
+    published: &'a rustycog::outbox::entity::Model,
+    messages: &'a [aws_sdk_sqs::types::Message],
+    actors: (Uuid, Uuid),
+    endpoint: (&'a reqwest::Client, &'a str),
+    outage: bool,
+}
+
+async fn assert_notification_read_http_authz(
+    fixture: &TelegraphTestFixture,
+    db: &sea_orm::DatabaseConnection,
+    client: &reqwest::Client,
+    base_url: &str,
+    created: &notifications::Model,
+    user_id: Uuid,
+    other: Uuid,
+) {
+    let url = format!("{base_url}/api/notifications/{}/read", created.id);
+    let before = notifications::Entity::find_by_id(created.id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    let forbidden = client.put(&url).admitted_as(other).send().await.unwrap();
+    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+    let after = notifications::Entity::find_by_id(created.id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (after.is_read, after.read_at, after.updated_at),
+        (before.is_read, before.read_at, before.updated_at)
+    );
+    let allowed = client.put(&url).admitted_as(user_id).send().await.unwrap();
+    assert_eq!(allowed.status(), reqwest::StatusCode::OK);
+    let read = notifications::Entity::find_by_id(created.id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(read.is_read && read.read_at.is_some());
+    assert_business_counts(db, user_id, created.id).await;
+    let inbound = fixture.sqs().receive_messages(10, 0).await.unwrap();
+    assert!(inbound.iter().all(|m| {
+        let env: serde_json::Value = serde_json::from_str(m.body().unwrap()).unwrap();
+        env["event_type"] != "notification_created"
+    }));
+}
+
+async fn assert_sentinel_and_http_authz(check: SentinelDeliveryCheck<'_>) {
+    let SentinelDeliveryCheck {
+        fixture,
+        db,
+        outbound_url,
+        durable,
+        created,
+        published,
+        messages,
+        actors: (user_id, other),
+        endpoint: (client, base_url),
+        outage,
+    } = check;
+    assert_eq!(published.event_id, durable.event_id);
+    assert_eq!(published.payload_json, durable.payload_json);
+    assert_eq!(messages.len(), 1);
+    let bytes = messages[0].body().expect("real SQS body");
+    let envelope: serde_json::Value = serde_json::from_str(bytes).unwrap();
+    assert_eq!(envelope["event_type"], "notification_created");
+    assert_eq!(envelope["event_id"], durable.event_id.to_string());
+    assert_eq!(envelope["aggregate_id"], created.id.to_string());
+    assert_eq!(envelope["version"], durable.version);
+    assert_eq!(envelope["data"], durable.payload_json);
+    let received: TelegraphDomainEvent = serde_json::from_value(envelope["data"].clone()).unwrap();
+    assert_eq!(received.event_id(), durable.event_id);
+    let TelegraphDomainEvent::NotificationCreated(payload) = &received else {
+        panic!("expected notification_created event");
+    };
+    assert_eq!(
+        (payload.user_id, payload.notification_id, payload.created_at),
+        (user_id, created.id, created.created_at)
+    );
+    let sync = handler(fixture.openfga());
+    sync.handle_event(Box::new(received)).await.unwrap();
+    fixture
+        .sqs()
+        .client
+        .delete_message()
+        .queue_url(outbound_url)
+        .receipt_handle(messages[0].receipt_handle().unwrap())
+        .send()
+        .await
+        .unwrap();
+    for sync in [&sync, &handler(fixture.openfga())] {
+        let replay: serde_json::Value = serde_json::from_str(bytes).unwrap();
+        let event: TelegraphDomainEvent = serde_json::from_value(replay["data"].clone()).unwrap();
+        assert_eq!(event.event_id(), durable.event_id);
+        sync.handle_event(Box::new(event)).await.unwrap();
+    }
+    let object = format!("notification:{}", created.id);
+    let tuples = fixture
+        .openfga()
+        .read_tuples(None, None, Some(&object))
+        .await
+        .unwrap();
+    assert_eq!(tuples.len(), 1);
+    assert_eq!(
+        (
+            tuples[0].user.as_str(),
+            tuples[0].relation.as_str(),
+            tuples[0].object.as_str()
+        ),
+        (
+            format!("user:{user_id}").as_str(),
+            "recipient",
+            object.as_str()
+        )
+    );
+    assert_notification_read_http_authz(fixture, db, client, base_url, created, user_id, other)
+        .await;
+    tracing::info!(publisher_outage = outage, event_id = %durable.event_id, notification_id = %created.id, "TELEGRAPH_OUTBOX_PROOF verified");
+}
+
+async fn run_outbox_routing_iteration(
+    fixture: &TelegraphTestFixture,
+    db: &sea_orm::DatabaseConnection,
+    real: &telegraph_configuration::TelegraphConfig,
+    outbound_url: &str,
+    outage: bool,
+) {
+    if outage {
         fixture
             .sqs()
             .client
-            .delete_message()
-            .queue_url(&outbound_url)
-            .receipt_handle(messages[0].receipt_handle().unwrap())
+            .delete_queue()
+            .queue_url(outbound_url)
             .send()
             .await
             .unwrap();
-        for sync in [&sync, &handler(fixture.openfga())] {
-            let replay: serde_json::Value = serde_json::from_str(bytes).unwrap();
-            let event: TelegraphDomainEvent =
-                serde_json::from_value(replay["data"].clone()).unwrap();
-            assert_eq!(event.event_id(), durable.event_id);
-            sync.handle_event(Box::new(event)).await.unwrap();
-        }
-        let tuples = fixture
-            .openfga()
-            .read_tuples(None, None, Some(&object))
+    }
+    let mut runtime = Some(RunningApp::start(real.clone()).await);
+    let mut recovered = None;
+    assert_eq!(runtime.as_ref().unwrap().tasks.len(), 2);
+    runtime.as_ref().unwrap().assert_http_healthy().await;
+    let (user_id, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let created =
+        wait_for_iam_notification_commit(fixture, db, runtime.as_mut().unwrap(), user_id, outage)
+            .await;
+    let durable = row(db, created.id).await;
+    assert_business_counts(db, user_id, created.id).await;
+    let object = format!("notification:{}", created.id);
+    assert!(fixture
+        .openfga()
+        .read_tuples(None, None, Some(&object))
+        .await
+        .unwrap()
+        .is_empty());
+    let (published, messages) = if outage {
+        let (rebuilt, published, messages) = recover_outbox_after_outage(
+            fixture,
+            db,
+            real,
+            &mut runtime,
+            &durable,
+            &created,
+            user_id,
+        )
+        .await;
+        recovered = Some(rebuilt);
+        (published, messages)
+    } else {
+        let published = wait_status(db, created.id, STATUS_PUBLISHED).await;
+        let messages = fixture
+            .sqs()
+            .receive_messages_from_queue(OUTBOUND, 10, 2)
             .await
             .unwrap();
-        assert_eq!(
-            tuples.len(),
-            1,
-            "same and fresh ledgers converge on one real tuple"
-        );
-        assert_eq!(tuples[0].user, format!("user:{user_id}"));
-        assert_eq!(tuples[0].relation, "recipient");
-        assert_eq!(tuples[0].object, object);
-        let (client, base_url) = recovered.as_ref().map_or_else(
-            || {
-                let owner = runtime.as_ref().unwrap();
-                (&owner.client, &owner.url)
-            },
-            |owner| (&owner.client, &owner.url),
-        );
-        let url = format!("{base_url}/api/notifications/{}/read", created.id);
-        let before = notifications::Entity::find_by_id(created.id)
-            .one(db.as_ref())
-            .await
-            .unwrap()
-            .unwrap();
-        let forbidden = client.put(&url).admitted_as(other).send().await.unwrap();
-        assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
-        let after = notifications::Entity::find_by_id(created.id)
-            .one(db.as_ref())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (after.is_read, after.read_at, after.updated_at),
-            (before.is_read, before.read_at, before.updated_at),
-            "denial cannot mutate the notification"
-        );
-        let allowed = client.put(&url).admitted_as(user_id).send().await.unwrap();
-        assert_eq!(allowed.status(), reqwest::StatusCode::OK);
-        let read = notifications::Entity::find_by_id(created.id)
-            .one(db.as_ref())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(read.is_read && read.read_at.is_some());
-        assert_business_counts(db.as_ref(), user_id, created.id).await;
-        let inbound = fixture.sqs().receive_messages(10, 0).await.unwrap();
-        tracing::info!(publisher_outage = outage, message_ids = ?inbound.iter().filter_map(|message| message.message_id()).collect::<Vec<_>>(), "Existing fallback/inbound routing check (no additional Receive)");
-        assert!(
-            inbound.iter().all(|message| {
-                let envelope: serde_json::Value =
-                    serde_json::from_str(message.body().unwrap()).unwrap();
-                envelope["event_type"] != "notification_created"
-            }),
-            "AuthZ event must not land on fallback/inbound"
-        );
-        // A bounded, non-secret evidence line survives libtest's successful-test
-        // capture. No JWT, transport credential, or full payload is logged.
-        {
-            use std::io::Write;
-            let mut output = std::io::stdout().lock();
-            writeln!(
-                output,
-                "TELEGRAPH_OUTBOX_PROOF {}",
-                serde_json::json!({
-                    "publisher_outage": outage,
-                    "event_id": durable.event_id,
-                    "notification_id": created.id,
-                    "recipient_id": user_id,
-                    "other_user_id": other,
-                    "published_status": published.status,
-                    "tuple_count": tuples.len(),
-                    "tuple_user": tuples[0].user,
-                    "other_http_status": forbidden.status().as_u16(),
-                    "recipient_http_status": allowed.status().as_u16(),
-                    "is_read": read.is_read,
-                })
-            )
-            .expect("persist bounded correlation witness");
-            output.flush().expect("flush correlation witness");
-        }
-        if let Some(recovered) = recovered {
-            recovered.stop().await.expect("134 final owned cleanup");
-        }
-        if let Some(runtime) = runtime {
-            runtime.stop().await;
-        }
+        (published, messages)
+    };
+    let endpoint = recovered.as_ref().map_or_else(
+        || {
+            let owner = runtime.as_ref().unwrap();
+            (&owner.client, owner.url.as_str())
+        },
+        |owner| (&owner.client, owner.url.as_str()),
+    );
+    assert_sentinel_and_http_authz(SentinelDeliveryCheck {
+        fixture,
+        db,
+        outbound_url,
+        durable: &durable,
+        created: &created,
+        published: &published,
+        messages: &messages,
+        actors: (user_id, other),
+        endpoint,
+        outage,
+    })
+    .await;
+    if let Some(recovered) = recovered {
+        recovered.stop().await.expect("134 final owned cleanup");
+    }
+    if let Some(runtime) = runtime {
+        runtime.stop().await;
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn user_email_verified_routes_same_event_through_sentinel_and_real_authorization_after_publisher_recovery(
+) {
+    let fixture = TelegraphTestFixture::new(Arc::new(TelegraphTestDescriptor))
+        .await
+        .unwrap();
+    let db = fixture.db();
+    let mut real = config();
+    browser_gateway::configure(&mut real.auth).expect("canonical browser issuer");
+    real.logging.level = "info".into();
+    real.logging.filter = Some("info".into());
+    real.logging.scaleway_loki = None;
+    telegraph_configuration::setup_logging(&real);
+    assert_eq!(real.openfga.cache_ttl_seconds, Some(0));
+    let rustycog::config::QueueConfig::Sqs(sqs_config) = &real.queue else {
+        panic!("real SQS config");
+    };
+    assert_eq!(
+        sqs_config.get_queue_names("notification_created"),
+        vec![OUTBOUND]
+    );
+    assert!(!sqs_config
+        .default_queues
+        .iter()
+        .any(|name| name == OUTBOUND));
+    let outbound_url = fixture.sqs().queue_url_for(OUTBOUND).unwrap().to_string();
+    configure_visibility_experiment(&fixture).await;
+
+    for outage in [false, true] {
+        run_outbox_routing_iteration(&fixture, db.as_ref(), &real, &outbound_url, outage).await;
     }
 }

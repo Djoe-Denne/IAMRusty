@@ -61,6 +61,10 @@ pub struct ProjectResponse {
     pub owner_id: Uuid,
     pub created_by: Uuid,
     pub visibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_label: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub published_at: Option<DateTime<Utc>>,
