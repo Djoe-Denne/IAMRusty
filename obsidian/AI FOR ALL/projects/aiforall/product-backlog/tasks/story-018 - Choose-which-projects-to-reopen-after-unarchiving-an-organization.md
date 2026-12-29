@@ -1,10 +1,10 @@
 ---
 id: STORY-018
 title: Choose which projects to reopen after unarchiving an organization
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-22T12:55:27Z'
-updated_date: '2026-12-29T17:47:54Z'
+updated_date: '2026-12-29T23:03:00Z'
 labels: []
 dependencies: []
 references:
@@ -41,3 +41,9 @@ This story covers reopening projects disabled by organization archival. It compl
 <!-- SECTION:NOTES:BEGIN -->
 Implemented explicit organization unarchival without auto-reopening projects, selective/bulk eligible-only project unarchival (excluding archive_reason = independent), public project <300s step-up guard, and reactivation non-unarchival on branch feat/account-lifecycle-stories-015-019. Verified via Hive/Manifesto ITs and 3-theme Playwright E2E. Pending Draft PR UI review and CI merge.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #201 (e1178085, ADR 0425): explicit organization unarchival without auto-reopening projects, archived-projects review dialog distinguishing organization_archive vs independent archival, individual and all_eligible bulk reopen, and make_project_public step-up enforcement. Verified by Rust unit/IT suites, Playwright, k6 Kind, and 71/71 CI checks.
+<!-- SECTION:FINAL_SUMMARY:END -->

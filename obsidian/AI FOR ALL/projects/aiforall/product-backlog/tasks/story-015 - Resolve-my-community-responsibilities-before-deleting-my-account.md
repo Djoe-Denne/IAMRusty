@@ -1,10 +1,10 @@
 ---
 id: STORY-015
 title: Resolve my community responsibilities before deleting my account
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-22T12:29:25Z'
-updated_date: '2026-12-29T17:47:54Z'
+updated_date: '2026-12-29T23:02:59Z'
 labels: []
 dependencies: []
 references:
@@ -45,3 +45,9 @@ The invitation lifetime, handling of notification delivery failures, and authori
 <!-- SECTION:NOTES:BEGIN -->
 Implemented on branch feat/account-lifecycle-stories-015-019 (ADR 0425, docs/contracts/account-lifecycle.md). Verified via IAM/Hive/Manifesto/Telegraph container-backed ITs (it-native.ps1), preflight.py, contract_proof.py --verify-mutations, Web Vitest (220/220), and 3-theme Playwright E2E (13/13). Pending Draft PR UI review and CI merge.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #201 (e1178085, ADR 0425): live IAM+Hive+Manifesto responsibility checks blocking suspension/deletion until resolved, fail-closed on unreachable peers, and 14-day PII-free succession transfers. Verified by Rust unit/IT suites, Playwright Web E2E, k6 Kind account-lifecycle (16/16 checks), security-reviewer APPROVE, and 71/71 CI checks including SonarCloud OK (90.0%, 0 smells).
+<!-- SECTION:FINAL_SUMMARY:END -->

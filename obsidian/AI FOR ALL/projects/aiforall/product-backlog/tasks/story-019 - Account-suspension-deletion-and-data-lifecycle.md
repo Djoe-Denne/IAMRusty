@@ -1,10 +1,10 @@
 ---
 id: STORY-019
 title: Account suspension, deletion, and data lifecycle
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-11-22T13:58:29Z'
-updated_date: '2026-12-29T17:47:54Z'
+updated_date: '2026-12-29T23:03:01Z'
 labels:
   - epic
 dependencies: []
@@ -39,3 +39,9 @@ This entry groups product intent; it does not approve an end-to-end release. The
 <!-- SECTION:NOTES:BEGIN -->
 Per-service lifecycle coverage matrix updated for branch feat/account-lifecycle-stories-015-019 (ADR 0425): IAMRusty (suspension, 30-day pending_deletion, isolated follow-up token + password/6-digit code+TOTP, idempotent due erasure sweep), Hive (org responsibilities, 14-day owner/admin succession transfers, org archival cascade to Manifesto, unarchive without auto-reopening projects, custody purge & member/transfer erasure), Manifesto (project responsibilities, org-inheritance coverage, bulk/single succession transfers, org-archive cascade, selective/bulk eligible unarchive + public step-up, STORY-016 contributions/attachments erasure & two-phase custody purge), Telegraph (challenge-code envelope decryption, succession invite email+in-app dedupe, tenant-isolated notification erasure), sentinel-sync (chunked <=50-tuple OpenFGA projections for org/project archive, unarchive, succession accept, member removal), Web (3-theme MUI AccountLifecyclePanel, OrganizationLifecyclePanel, ProjectContributionsPanel, AccountLifecycleFollowUpPage). Epic remains open (Accepted intent) for future services.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered in PR #201 (e1178085, ADR 0425): end-to-end account lifecycle state machine (active, suspended, pending_deletion, erased), immediate session cutoff, sessionless reactivation and pending-deletion follow-up via X-Account-Followup-Token (no browser session cookie), 6-digit email challenge for passwordless accounts, and due-erasure sweep. Verified by Rust unit/IT suites, Playwright, k6 Kind, and 71/71 CI checks.
+<!-- SECTION:FINAL_SUMMARY:END -->

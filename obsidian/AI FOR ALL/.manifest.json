@@ -2,12 +2,36 @@
     "version":  1,
     "stats":  {
                   "total_sources_ingested":  1424,
-                  "total_pages":  385,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Updated on 2026-12-24 with core/Kind security hardening reference.",
-                  "last_commit_synced":  "3e47796f"
+                  "total_pages":  386,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Updated on 2026-12-30 with PR #201 account lifecycle & k6 diagnostics distillation.",
+                  "last_commit_synced":  "e1178085"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261230_account_lifecycle_and_k6_diagnostics": {
+                                          "at": "2026-12-30",
+                                          "source_commit": "e11780851b7e54b81fb242c4f9eccb55f6be69ae",
+                                          "branch": "feat/account-lifecycle-stories-015-019",
+                                          "pr": "https://github.com/Djoe-Denne/IAMRusty/pull/201",
+                                          "ci_run": "https://github.com/Djoe-Denne/IAMRusty/actions/runs/52627919680",
+                                          "scope": "STORY-015..019 Done (ADR 0425 cross-service account lifecycle, responsibilities, archival attribution, Manifesto content & Hive custody erasure, manifesto_rls_lookup RLS & GDPR outbox purge), explicit .use_rustls_tls() mTLS + dual-bind readiness fixes, k6 continue-on-failure + itemized sanitized HTTP status diagnostics + test_scenario_k6_contract.py deterministic guard, and delivery wave sizing retrospective.",
+                                          "pages_created": [
+                                              "projects/aiforall/references/account-lifecycle-and-k6-diagnostics-20261230.md"
+                                          ],
+                                          "pages_updated": [
+                                              "index.md",
+                                              "log.md",
+                                              "projects/aiforall/aiforall.md",
+                                              "projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md",
+                                              "projects/aiforall/product-stories.md",
+                                              "projects/aiforall/product-backlog/tasks/story-015 - Resolve-my-community-responsibilities-before-deleting-my-account.md",
+                                              "projects/aiforall/product-backlog/tasks/story-016 - Handle-my-messages-and-contributions-on-account-deletion.md",
+                                              "projects/aiforall/product-backlog/tasks/story-017 - Plan-my-responsibilities-across-organizations-and-projects.md",
+                                              "projects/aiforall/product-backlog/tasks/story-018 - Choose-which-projects-to-reopen-after-unarchiving-an-organization.md",
+                                              "projects/aiforall/product-backlog/tasks/story-019 - Account-suspension-deletion-and-data-lifecycle.md"
+                                          ],
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261224_security_hardening_core_and_kind": {
                                           "at": "2026-12-24",
                                           "source_base_commit": "3e47796f",
@@ -404,6 +428,7 @@
                                       "conversations_ingested":  131,
                                       "conversations_total":  649,
                                       "pages_in_vault":  [
+                                                             "projects/aiforall/references/account-lifecycle-and-k6-diagnostics-20261230.md",
                                                              "projects/aiforall/references/security-hardening-core-and-kind-20261224.md",
                                                              "projects/aiforall/references/security-review-hardening-20261223.md",
                                                              "projects/aiforall/product-evidence/enterprise-access-and-protection.md",
