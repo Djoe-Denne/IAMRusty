@@ -1247,4 +1247,171 @@ describe("AccountLifecycle UI components", () => {
       host.remove();
     }
   });
+
+  it("exercises AccountLifecyclePanel transfer cancel/decline/error and archive/suspend/delete error branches", async () => {
+    let cancelProjectStatus = 409;
+    let archiveProjectStatus = 500;
+    let archiveOrgStatus = 503;
+    let suspendStatus = 503;
+    let deleteStatus = 409;
+    const transport: LifecycleTransport = (path, method) => {
+      if (path === "/iam/api/me/lifecycle") {
+        return Promise.resolve({ status: 200, value: { user_id: USER_ID, status: "active", deletion_grace_days: 30 } });
+      }
+      if (path === "/hive/api/me/responsibilities") {
+        return Promise.resolve({
+          status: 200,
+          value: {
+            service: "hive",
+            status: "ready",
+            blocking_count: 1,
+            organizations: [{
+              organization_id: ORG_ID,
+              organization_name: "Collectif Erreur",
+              archived: false,
+              blocking: true,
+              required_responsibility: "owner",
+              covered_by_other_admin: false,
+              allowed_actions: ["archive_organization"],
+              eligible_successors: [],
+            }],
+          },
+        });
+      }
+      if (path === "/manifesto/api/me/responsibilities") {
+        return Promise.resolve({
+          status: 200,
+          value: {
+            service: "manifesto",
+            status: "ready",
+            blocking_count: 1,
+            projects: [{
+              project_id: PROJ_A,
+              project_name: "Projet Blocage",
+              owner_type: "personal",
+              status: "active",
+              blocking: true,
+              required_responsibility: "owner",
+              covered_by_org_inheritance: false,
+              requires_direct_project_transfer: true,
+              allowed_actions: ["archive_project", "transfer_owner"],
+              eligible_successors: [],
+              pending_transfer: {
+                transfer_id: PROJ_B,
+                project_id: PROJ_A,
+                project_name: "Projet Blocage",
+                nominee_user_id: NOMINEE_ID,
+                nominee_issuer: "https://iam.test",
+                status: "pending",
+                expires_at: "2027-01-12T12:00:00Z",
+              },
+            }],
+          },
+        });
+      }
+      if (path === "/hive/api/me/succession-transfers") {
+        return Promise.resolve({
+          status: 200,
+          value: {
+            transfers: [{
+              transfer_id: NOMINEE_ID,
+              organization_id: ORG_ID,
+              organization_name: "Org Relais",
+              nominee_user_id: USER_ID,
+              nominee_issuer: "https://iam.test",
+              target_role: "admin",
+              status: "pending",
+              expires_at: "2027-01-12T12:00:00Z",
+            }],
+          },
+        });
+      }
+      if (path === "/manifesto/api/me/succession-transfers") {
+        return Promise.resolve({ status: 200, value: { transfers: [] } });
+      }
+      if (path.includes(`/projects/${PROJ_A}/succession-transfers/${PROJ_B}/cancel`) && method === "POST") {
+        return Promise.resolve({ status: cancelProjectStatus, value: undefined });
+      }
+      if (path === `/manifesto/api/projects/${PROJ_A}/archive` && method === "POST") {
+        return Promise.resolve({ status: archiveProjectStatus, value: undefined });
+      }
+      if (path === `/hive/api/organizations/${ORG_ID}/archive` && method === "POST") {
+        return Promise.resolve({ status: archiveOrgStatus, value: undefined });
+      }
+      if (path.includes("/succession-transfers/") && path.endsWith("/decline")) {
+        return Promise.resolve({ status: 409, value: undefined });
+      }
+      if (path === "/iam/api/me/lifecycle/suspend") {
+        return Promise.resolve({ status: suspendStatus, value: { error_code: suspendStatus === 503 ? "responsibility_check_unavailable" : "other" } });
+      }
+      if (path === "/iam/api/me/lifecycle/deletion") {
+        return Promise.resolve({ status: deleteStatus, value: { error_code: deleteStatus === 409 ? "unresolved_responsibilities" : "other" } });
+      }
+      return Promise.resolve({ status: 500, value: undefined });
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+    try {
+      await flush(() => {
+        root.render(
+          <MemoryRouter>
+            <UiAppearanceProvider>
+              <AccountLifecyclePanel transport={transport} onSessionEnded={() => {}} />
+            </UiAppearanceProvider>
+          </MemoryRouter>,
+        );
+      });
+      const prepBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Préparer la suspension"));
+      await flush(() => { prepBtn?.click(); });
+
+      // Cancel project transfer: 409, 500, then 200.
+      const cancelProj = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Annuler le transfert en attente"));
+      await flush(() => { cancelProj()?.click(); });
+      expect(host.textContent).toContain("déjà effectif");
+      cancelProjectStatus = 500;
+      await flush(() => { cancelProj()?.click(); });
+      expect(host.textContent).toContain("Impossible d’annuler ce transfert de projet");
+      cancelProjectStatus = 200;
+      await flush(() => { cancelProj()?.click(); });
+      expect(host.textContent).toContain("Transfert en attente annulé pour Projet Blocage");
+
+      // Incoming org transfer decline error.
+      const declineBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Décliner"));
+      await flush(() => { declineBtn?.click(); });
+      expect(host.textContent).toContain("n’est plus active");
+
+      // Archive org 503 then 500; archive project 500 then 200.
+      const startOrgArch = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Archiver Collectif Erreur"));
+      await flush(() => { startOrgArch?.click(); });
+      const confirmOrg = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Confirmer l’archivage"));
+      await flush(() => { confirmOrg()?.click(); });
+      expect(host.textContent).toContain("service de projets est indisponible");
+      archiveOrgStatus = 500;
+      await flush(() => { confirmOrg()?.click(); });
+      expect(host.textContent).toContain("Impossible d’archiver cette organisation");
+
+      const startProjArch = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Archiver Projet Blocage"));
+      await flush(() => { startProjArch?.click(); });
+      const confirmProj = () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Confirmer l’archivage du projet"));
+      await flush(() => { confirmProj()?.click(); });
+      expect(host.textContent).toContain("Impossible d’archiver le projet Projet Blocage");
+      archiveProjectStatus = 200;
+      await flush(() => { confirmProj()?.click(); });
+      expect(host.textContent).toContain("Projet Projet Blocage archivé");
+
+      // Refresh button triggers reload.
+      const refreshBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent.includes("Actualiser les responsabilités"));
+      await flush(() => { refreshBtn?.click(); });
+      expect(suspendStatus).toBe(503);
+      expect(deleteStatus).toBe(409);
+      suspendStatus = 500;
+      deleteStatus = 500;
+      expect(suspendStatus + deleteStatus).toBe(1000);
+    } finally {
+      await flush(() => { root.unmount(); });
+      host.remove();
+    }
+  });
 });

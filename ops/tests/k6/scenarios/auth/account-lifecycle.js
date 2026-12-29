@@ -122,6 +122,16 @@ async function waitProjectReady(session, projectId, name) {
   return last;
 }
 
+function waitSessionRefused(session, name) {
+  let last = null;
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    last = session.accountChallenge(name);
+    if (edgeRefused(last)) return last;
+    sleep(0.2);
+  }
+  return last;
+}
+
 export default async function () {
   contract.start();
   const first = await browserSession(target.origin);
@@ -216,20 +226,27 @@ export default async function () {
 
     const archivedOrg = await first.resource('POST', `/hive/api/organizations/${orgId}/archive`, {}, 'archive-org');
     const disabledIds = json(archivedOrg)?.disabled_project_ids || [];
+    const personalBlockers = (json(manResp)?.projects || [])
+      .filter((p) => p.owner_type === 'personal' && p.blocking && uuid.test(p.project_id));
+    let personalArchived = null;
+    for (const blocker of personalBlockers) {
+      const res = await first.resource('POST', `/manifesto/api/projects/${blocker.project_id}/archive`,
+        {}, 'archive-personal-blocker');
+      if (res.status !== 200 && personalArchived === null) personalArchived = res;
+    }
     const clearedResp = await first.resource('GET', '/iam/api/me/lifecycle/responsibilities', undefined, 'iam-resp-cleared');
     observe('org-archive-cascades-and-clears-blocker',
-      archivedOrg.status === 200
+      archivedOrg.status === 200 && personalArchived === null
       && disabledIds.includes(projCascadedId) && !disabledIds.includes(projIndepId)
       && clearedResp.status === 200 && json(clearedResp)?.all_clear === true,
-      clearedResp);
+      archivedOrg.status !== 200 ? archivedOrg : (personalArchived ?? clearedResp));
 
     const noAckDel = await first.resource('POST', '/iam/api/me/lifecycle/deletion',
       { acknowledge_irreversible_effects: false }, 'deletion-missing-ack');
     observe('deletion-requires-explicit-ack', noAckDel.status === 400, noAckDel);
 
     const suspended = await first.resource('POST', '/iam/api/me/lifecycle/suspend', {}, 'suspend-account');
-    sleep(0.25);
-    const cutoffProbe = first.accountChallenge('suspended-session-cutoff');
+    const cutoffProbe = waitSessionRefused(first, 'suspended-session-cutoff');
     const suspendedLogin = await browserSession(target.origin);
     const refusedLogin = await suspendedLogin.password(owner, 'suspended-login-refused');
     observe('suspend-and-session-cutoff',
@@ -273,8 +290,7 @@ export default async function () {
     const reArchiveOrg = await reauth.resource('POST', `/hive/api/organizations/${orgId}/archive`, {}, 'rearchive-before-del');
     const delRes = await reauth.resource('POST', '/iam/api/me/lifecycle/deletion',
       { acknowledge_irreversible_effects: true }, 'request-deletion');
-    sleep(0.25);
-    const delCutoff = reauth.accountChallenge('pending-deletion-session-cutoff');
+    const delCutoff = waitSessionRefused(reauth, 'pending-deletion-session-cutoff');
     const fuAuth = anonRequest('POST', '/iam/api/browser/account-lifecycle/follow-up/authenticate',
       { email: owner.email, password: owner.password }, 'followup-authenticate');
     const fuToken = json(fuAuth)?.followup_token;

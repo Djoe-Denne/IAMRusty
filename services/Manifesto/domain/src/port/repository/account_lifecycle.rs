@@ -419,3 +419,34 @@ pub trait ProjectLifecycleRepository: Send + Sync {
         issuer: &str,
     ) -> Result<(), ProjectLifecycleError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ContributionKind, ProjectArchiveReason};
+
+    #[test]
+    fn archive_reason_and_contribution_kind_round_trip_canonical_strings() {
+        for (variant, raw) in [
+            (ProjectArchiveReason::Independent, "independent"),
+            (
+                ProjectArchiveReason::OrganizationArchive,
+                "organization_archive",
+            ),
+        ] {
+            assert_eq!(variant.as_str(), raw);
+            assert_eq!(ProjectArchiveReason::parse(raw), Some(variant));
+        }
+        assert_eq!(ProjectArchiveReason::parse("other"), None);
+
+        for (variant, raw) in [
+            (ContributionKind::Message, "message"),
+            (ContributionKind::Draft, "draft"),
+            (ContributionKind::Proposal, "proposal"),
+            (ContributionKind::Incorporated, "incorporated"),
+        ] {
+            assert_eq!(variant.as_str(), raw);
+            assert_eq!(ContributionKind::parse(raw), Some(variant));
+        }
+        assert_eq!(ContributionKind::parse("unknown"), None);
+    }
+}
