@@ -140,6 +140,8 @@ fn build_http_client(
     require_https: bool,
 ) -> Result<reqwest::Client, LifecyclePeerError> {
     let mut builder = reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
         .timeout(PEER_TIMEOUT)
         .connect_timeout(Duration::from_secs(2))
         .redirect(reqwest::redirect::Policy::none());
@@ -148,9 +150,15 @@ fn build_http_client(
     }
     if let Some(ca_path) = &config.ca_file {
         let bytes = std::fs::read(ca_path).map_err(|_| LifecyclePeerError::Unavailable)?;
-        let cert =
-            reqwest::Certificate::from_pem(&bytes).map_err(|_| LifecyclePeerError::Unavailable)?;
-        builder = builder.add_root_certificate(cert);
+        let certs = reqwest::Certificate::from_pem_bundle(&bytes)
+            .map_err(|_| LifecyclePeerError::Unavailable)?;
+        if certs.is_empty() {
+            return Err(LifecyclePeerError::Unavailable);
+        }
+        builder = builder.tls_built_in_root_certs(false);
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
     }
     if let (Some(cert_path), Some(key_path)) = (&config.client_cert_file, &config.client_key_file) {
         let mut combined = std::fs::read(cert_path).map_err(|_| LifecyclePeerError::Unavailable)?;
@@ -594,5 +602,39 @@ mod tests {
             .apply_account_erasure(uid, "https://iam.test")
             .await
             .expect("man erasure");
+    }
+
+    #[test]
+    fn http_peer_clients_accept_valid_rustls_mtls_pem_material_and_reject_empty_ca() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("cert");
+        let ca_path = dir.path().join("ca.crt");
+        let cert_path = dir.path().join("client.crt");
+        let key_path = dir.path().join("client.key");
+        let empty_ca = dir.path().join("empty.crt");
+        std::fs::write(&ca_path, cert.cert.pem()).expect("ca");
+        std::fs::write(&cert_path, cert.cert.pem()).expect("cert");
+        std::fs::write(&key_path, cert.key_pair.serialize_pem()).expect("key");
+        std::fs::write(&empty_ca, b"").expect("empty");
+
+        let valid = LifecyclePeerConfig {
+            url: Some("https://hive.internal:8443".to_owned()),
+            ca_file: Some(ca_path),
+            client_cert_file: Some(cert_path.clone()),
+            client_key_file: Some(key_path.clone()),
+            token_file: None,
+        };
+        assert!(HttpHiveLifecycleClient::from_config(&valid).is_ok());
+        assert!(HttpManifestoLifecycleClient::from_config(&valid).is_ok());
+
+        let invalid = LifecyclePeerConfig {
+            url: Some("https://hive.internal:8443".to_owned()),
+            ca_file: Some(empty_ca),
+            client_cert_file: Some(cert_path),
+            client_key_file: Some(key_path),
+            token_file: None,
+        };
+        assert!(HttpHiveLifecycleClient::from_config(&invalid).is_err());
     }
 }

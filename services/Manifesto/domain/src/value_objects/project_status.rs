@@ -16,10 +16,11 @@ impl ProjectStatus {
     #[must_use]
     pub fn can_transition_to(&self, target: &Self) -> bool {
         match (self, target) {
-            // Draft→Active, Active→Archived|Suspended
-            (Self::Draft, Self::Active)
-            | (Self::Active, Self::Archived | Self::Suspended)
-            | (Self::Suspended, Self::Active | Self::Archived) => true,
+            // Draft→Active|Archived, Active→Archived|Suspended, Suspended→Active|Archived
+            // Allowing Draft→Archived lets project owners independently archive unpublished
+            // projects to resolve STORY-015/STORY-017 account lifecycle responsibilities.
+            (Self::Draft | Self::Suspended, Self::Active | Self::Archived)
+            | (Self::Active, Self::Archived | Self::Suspended) => true,
             // Same status is always allowed (no-op)
             (current, target) if current == target => true,
             // All other transitions are invalid
@@ -104,6 +105,7 @@ mod tests {
     #[test]
     fn test_valid_transitions() {
         assert!(ProjectStatus::Draft.can_transition_to(&ProjectStatus::Active));
+        assert!(ProjectStatus::Draft.can_transition_to(&ProjectStatus::Archived));
         assert!(ProjectStatus::Active.can_transition_to(&ProjectStatus::Archived));
         assert!(ProjectStatus::Active.can_transition_to(&ProjectStatus::Suspended));
     }

@@ -1187,6 +1187,18 @@ class Campaign:
             expected = self.state["name"] + "-hive-address." + NS + ".svc.cluster.local"
             require(peer == ["DNS:" + expected], "E2E_HIVE_ADDRESS_IDENTITY")
             iam_config = f'verified_address_hive_san = "{expected}"\n' + iam_config
+            iam_config += (
+                "\n[account_lifecycle.hive]\n"
+                f'url = "https://{pki.mesh_hostname(self.state["run_id"], "hive")}:8443"\n'
+                'ca_file = "/app/certs/ca.crt"\n'
+                'client_cert_file = "/app/certs/iam-service.crt"\n'
+                'client_key_file = "/app/certs/iam-service.key"\n'
+                "\n[account_lifecycle.manifesto]\n"
+                f'url = "https://{pki.mesh_hostname(self.state["run_id"], "manifesto")}:8443"\n'
+                'ca_file = "/app/certs/ca.crt"\n'
+                'client_cert_file = "/app/certs/iam-service.crt"\n'
+                'client_key_file = "/app/certs/iam-service.key"\n'
+            )
         if mail_enabled:
             mailbox = smtp_mailbox.provision(self)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
@@ -1206,16 +1218,6 @@ class Campaign:
         iam_env = {"DATABASE_URL": database_url, **replica.iam_secret()}
         if companion_mesh:
             iam_env["IAM_INTERNAL_TELEGRAPH_SAN"] = pki.mesh_hostname(self.state["run_id"], "telegraph")
-            iam_env.update({
-                "IAM_ACCOUNT_LIFECYCLE__HIVE__URL": f"https://{pki.mesh_hostname(self.state['run_id'], 'hive')}:8443",
-                "IAM_ACCOUNT_LIFECYCLE__HIVE__CA_FILE": "/app/certs/ca.crt",
-                "IAM_ACCOUNT_LIFECYCLE__HIVE__CLIENT_CERT_FILE": "/app/certs/iam-service.crt",
-                "IAM_ACCOUNT_LIFECYCLE__HIVE__CLIENT_KEY_FILE": "/app/certs/iam-service.key",
-                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__URL": f"https://{pki.mesh_hostname(self.state['run_id'], 'manifesto')}:8443",
-                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__CA_FILE": "/app/certs/ca.crt",
-                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__CLIENT_CERT_FILE": "/app/certs/iam-service.crt",
-                "IAM_ACCOUNT_LIFECYCLE__MANIFESTO__CLIENT_KEY_FILE": "/app/certs/iam-service.key",
-            })
         self.secret(self.state["name"] + "-iam-env", iam_env)
         browser_identity = (root / "browser-check.crt").read_bytes() + (root / "browser-check.key").read_bytes()
         gateway_fingerprint = sha256(ssl.PEM_cert_to_DER_cert(

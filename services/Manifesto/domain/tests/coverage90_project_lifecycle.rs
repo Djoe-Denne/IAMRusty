@@ -53,10 +53,19 @@ fn suspended_project_can_be_archived_without_changing_publication_date() {
 }
 
 #[test]
+fn draft_project_can_be_archived_without_setting_publication_date() {
+    let mut project = project();
+    project.transition_status(ProjectStatus::Archived).unwrap();
+
+    assert_eq!(project.status, ProjectStatus::Archived);
+    assert_eq!(project.revision, 1);
+    assert_eq!(project.published_at, None);
+}
+
+#[test]
 fn rejected_project_transitions_do_not_change_revision_or_timestamps() {
     use ProjectStatus::{Active, Archived, Draft, Suspended};
     for (source, target) in [
-        (Draft, Archived),
         (Draft, Suspended),
         (Active, Draft),
         (Archived, Active),

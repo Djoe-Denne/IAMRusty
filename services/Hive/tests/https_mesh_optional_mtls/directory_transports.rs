@@ -1,8 +1,8 @@
 //! Real TLS for both private directions. The directory decision and provider
 //! are scripted here; writer and browser assertions live in `organization_api_tests`.
 use super::{
-    app_state, dual_bind_config, ephemeral_port, generate_pki, http_client, install_crypto,
-    reserve_dual_bind, wait_until_ready, write_pem, TestPki,
+    app_state, dual_bind_config, ephemeral_port, generate_pki, install_crypto, reserve_dual_bind,
+    wait_dual_bind_ready, wait_until_ready, write_pem, TestPki,
 };
 use async_trait::async_trait;
 use axum::{
@@ -134,10 +134,10 @@ async fn control_requires_distinct_credentials_and_interprets_only_closed_replie
             ),
         );
     server.tls_require_client_cert = true;
-    let health = format!("http://127.0.0.1:{}/health", server.port);
+    let (http_port, tls_port) = (server.port, server.tls_port);
     drop(reservations);
     let handle = tokio::spawn(serve_router(router, server));
-    wait_until_ready(&handle, &http_client(), &health).await;
+    wait_dual_bind_ready(&handle, &pki, http_port, tls_port).await;
     let scope = Scope {
         organization: Uuid::new_v4(),
         population: Uuid::new_v4(),

@@ -1,6 +1,4 @@
-use super::{
-    generate_pki, http_client, install_crypto, reserve_dual_bind, wait_until_ready, TestPki,
-};
+use super::{generate_pki, install_crypto, reserve_dual_bind, wait_dual_bind_ready, TestPki};
 use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect},
@@ -71,10 +69,10 @@ async fn enrollment_https_uses_verified_client_and_never_redirects_close() {
                 },
             ),
         );
-    let health = format!("http://127.0.0.1:{}/health", server.port);
+    let http_port = server.port;
     drop(reservations);
     let handle = tokio::spawn(async move { serve_router(router, server).await });
-    wait_until_ready(&handle, &http_client(), &health).await;
+    wait_dual_bind_ready(&handle, &pki, http_port, tls_port).await;
     let client = HttpIamEnrollmentFence::from_config(&config).unwrap();
     let echo = client.close_s01(intent).await;
     let changed = IamFenceAcknowledgement {

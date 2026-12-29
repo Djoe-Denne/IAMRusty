@@ -1302,6 +1302,8 @@ impl HttpManifestoOrgArchiveClient {
             _ => return Err(OrgLifecycleError::CascadeUnavailable),
         };
         let mut builder = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
             .timeout(std::time::Duration::from_secs(timeout_secs.clamp(1, 5)))
             .redirect(reqwest::redirect::Policy::none());
         if require_https {
@@ -1310,9 +1312,15 @@ impl HttpManifestoOrgArchiveClient {
         if let Some(ca_path) = ca_file.filter(|s| !s.trim().is_empty()) {
             let bytes =
                 std::fs::read(ca_path).map_err(|_| OrgLifecycleError::CascadeUnavailable)?;
-            let cert = reqwest::Certificate::from_pem(&bytes)
+            let certs = reqwest::Certificate::from_pem_bundle(&bytes)
                 .map_err(|_| OrgLifecycleError::CascadeUnavailable)?;
-            builder = builder.add_root_certificate(cert);
+            if certs.is_empty() {
+                return Err(OrgLifecycleError::CascadeUnavailable);
+            }
+            builder = builder.tls_built_in_root_certs(false);
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
         }
         if let (Some(cert_path), Some(key_path)) = (
             client_cert_file.filter(|s| !s.trim().is_empty()),
@@ -1486,5 +1494,36 @@ mod tests {
                 .unwrap_err(),
             OrgLifecycleError::CascadeUnavailable
         );
+    }
+
+    #[test]
+    fn http_manifesto_cascade_client_accepts_valid_rustls_mtls_pem_and_rejects_empty_ca() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("cert");
+        let ca_path = dir.path().join("ca.crt");
+        let cert_path = dir.path().join("client.crt");
+        let key_path = dir.path().join("client.key");
+        let empty_ca = dir.path().join("empty.crt");
+        std::fs::write(&ca_path, cert.cert.pem()).expect("ca");
+        std::fs::write(&cert_path, cert.cert.pem()).expect("cert");
+        std::fs::write(&key_path, cert.key_pair.serialize_pem()).expect("key");
+        std::fs::write(&empty_ca, b"").expect("empty");
+
+        assert!(HttpManifestoOrgArchiveClient::new(
+            "https://manifesto.internal:8443",
+            3,
+            Some(ca_path.to_str().expect("ca")),
+            Some(cert_path.to_str().expect("cert")),
+            Some(key_path.to_str().expect("key")),
+        )
+        .is_ok());
+        assert!(HttpManifestoOrgArchiveClient::new(
+            "https://manifesto.internal:8443",
+            3,
+            Some(empty_ca.to_str().expect("empty")),
+            None,
+            None,
+        )
+        .is_err());
     }
 }
