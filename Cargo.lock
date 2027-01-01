@@ -251,7 +251,7 @@ dependencies = [
  "serde",
  "serde_jcs",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "sha2 0.10.9",
  "tempfile",
  "testcontainers 0.23.3",
@@ -666,7 +666,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "tempfile",
  "testcontainers 0.23.3",
  "testcontainers-modules 0.11.6",
@@ -3085,7 +3085,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3163,7 +3163,7 @@ dependencies = [
  "security-invariants",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "sha2 0.10.9",
  "sqlx",
  "tokio",
@@ -3789,7 +3789,7 @@ dependencies = [
  "security-invariants",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "sha2 0.10.9",
  "subtle",
  "tempfile",
@@ -3860,7 +3860,7 @@ dependencies = [
  "security-invariants",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "sha2 0.10.9",
  "tempfile",
  "testcontainers 0.23.3",
@@ -4357,7 +4357,7 @@ dependencies = [
  "security-invariants",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 3.5.0",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 1.0.69",
@@ -4428,7 +4428,7 @@ dependencies = [
  "security-invariants",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "sha2 0.10.9",
  "sqlx",
  "tempfile",
@@ -5353,7 +5353,7 @@ dependencies = [
  "security-invariants",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "tempfile",
  "testcontainers 0.23.3",
  "testcontainers-modules 0.11.6",
@@ -5819,7 +5819,7 @@ dependencies = [
  "sentinel-sync",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "sha2 0.10.9",
  "tempfile",
  "testcontainers 0.23.3",
@@ -6108,7 +6108,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7222,7 +7222,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.4",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7355,7 +7355,7 @@ dependencies = [
  "rcgen",
  "redis",
  "rustls",
- "serial_test",
+ "serial_test 4.0.1",
  "sha2 0.10.9",
  "tempfile",
  "testcontainers 0.23.3",
@@ -7770,7 +7770,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7851,7 +7851,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7979,15 +7979,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scc"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46e6f046b7fef48e2660c57ed794263155d713de679057f2d0c169bfc6e756cc"
-dependencies = [
- "sdd",
-]
-
-[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8037,12 +8028,6 @@ dependencies = [
  "salsa20",
  "sha2 0.11.3",
 ]
-
-[[package]]
-name = "sdd"
-version = "3.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "490dcfcbfef26be6800d11870ff2df8774fa6e86d047e3e8c8a76b25655e41ca"
 
 [[package]]
 name = "sea-bae"
@@ -8322,7 +8307,7 @@ dependencies = [
  "security-invariants",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "telegraph-events",
  "tempfile",
  "testcontainers 0.23.3",
@@ -8536,28 +8521,52 @@ dependencies = [
 
 [[package]]
 name = "serial_test"
-version = "3.4.0"
+version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "911bd979bf1070a3f3aa7b691a3b3e9968f339ceeec89e08c280a8a22207a32f"
+checksum = "699f4197115b8a7e7ff19c9a315a4bd6fffec26cc4626ef45ecaea389e081c6d"
 dependencies = [
  "futures-executor",
  "futures-util",
  "log",
  "once_cell",
  "parking_lot",
- "scc",
- "serial_test_derive",
+ "serial_test_derive 3.5.0",
+]
+
+[[package]]
+name = "serial_test"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6df5ed973ad8d834e09f824f9e9f449af6b9a3745f78dec7cc752770bd3bf11"
+dependencies = [
+ "futures-executor",
+ "futures-util",
+ "log",
+ "once_cell",
+ "parking_lot",
+ "serial_test_derive 4.0.1",
 ]
 
 [[package]]
 name = "serial_test_derive"
-version = "3.4.0"
+version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a7d91949b85b0d2fb687445e448b40d322b6b3e4af6b44a29b21d9a5f33e6d9"
+checksum = "94e153fc76e1c6a068703d6d29c508a0b15c061c4b7e43da59cc097bc342673c"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "serial_test_derive"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a22144e767da4ddd8416dbf383700542ffd8a5dc493dfecedfe1fe3ad03c98ae"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -9318,7 +9327,7 @@ dependencies = [
  "sentinel-sync",
  "serde",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "telegraph-application",
  "telegraph-configuration",
  "telegraph-domain",
@@ -9378,7 +9387,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10457,7 +10466,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10940,7 +10949,7 @@ dependencies = [
  "rustycog-framework",
  "security-invariants",
  "serde_json",
- "serial_test",
+ "serial_test 4.0.1",
  "sqlx",
  "tempfile",
  "tokio",
